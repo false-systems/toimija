@@ -1,0 +1,20 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "5fd183c2f93083f4d303e9400af6b862dc089c08",
+  "head": "186515c364ef8c923092e23b6346ac120a5bb4fd",
+  "base": "c07745b7e5355ded43f2044bdfa7ac029ba4e550",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:354: Converting a failed `git merge-base` to `None` reports `stale` without a warning and can exit 0 despite unreadable comparison data; return `Unreadable` so graph preserves its partial-result warning and exit code 4."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1794349646,
+  "overruled": null
+}
