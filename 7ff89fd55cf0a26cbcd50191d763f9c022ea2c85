@@ -1,0 +1,20 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "7ff89fd55cf0a26cbcd50191d763f9c022ea2c85",
+  "head": "c705eab668a22a3f806eef6e7cd6fe57a40a462f",
+  "base": "01a7c2499769370119853be6ca1933e513658686",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "AGENTS.md:22 The landing instructions now rely on sykli’s pre-push hook, but the contributor setup below installs only the xtask pre-commit hook; explicitly require `sykli hook install` so a fresh clone cannot push without the advertised proof and review enforcement."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1794474618,
+  "overruled": null
+}
