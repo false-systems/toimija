@@ -1,0 +1,20 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "5ef79b526d673417145532ae26dd7adb35840f48",
+  "head": "06131edd9772095c26e0f45d658b4e101ad3d239",
+  "base": "d8168b964d0cb1d759fa5d0e52defdc4b1f18d84",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "tests/docs.rs:8: The new `include_str!` inputs (`docs/reference.md`, `docs/first-loop.md` and `AGENTS.md`) are missing from clippy’s inputs in `sykli.json`, violating the contributor rule requiring every compilation input to invalidate cached checks."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1794445394,
+  "overruled": null
+}
