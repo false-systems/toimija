@@ -1,0 +1,27 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "f7554321b3f6533940695709290d9ff970d8d188",
+  "head": "c0f09728b310ec47f1d0ac62df7b2ed05c04340a",
+  "base": "7cfc08a0ce5d459f922d5702d5404ef4688d610c",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "docs/reference.md:738: This changes CLI behavior but leaves README.md unchanged, violating AGENTS.md’s explicit requirement to update both documents."
+    },
+    {
+      "level": "look",
+      "text": "docs/reference.md:739: Saying a failing command exits 1 is inaccurate because `run` preserves the wrapped command’s exit status, including failures such as exit 7."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1794493994,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
