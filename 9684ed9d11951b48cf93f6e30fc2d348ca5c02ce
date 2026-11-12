@@ -1,0 +1,20 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "9684ed9d11951b48cf93f6e30fc2d348ca5c02ce",
+  "head": "86fd0c33809cc8e996591efef2dd80ca46119b2d",
+  "base": "01a7c2499769370119853be6ca1933e513658686",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "docs/reference.md:900: `sykli hook install` also installs the pre-commit hook and refuses the xtask hook prescribed above; use `sykli hook install --pre-push` as AGENTS.md does."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1794474771,
+  "overruled": null
+}
