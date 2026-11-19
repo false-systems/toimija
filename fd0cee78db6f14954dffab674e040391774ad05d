@@ -1,0 +1,31 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "fd0cee78db6f14954dffab674e040391774ad05d",
+  "head": "353ac1b989438cb8d0cecc1bdc0996e761e3992e",
+  "base": "aa7c4d8031f36c47d2d01ec12f21b6a47d4da60b",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/workspace.rs:5 — The module doc still says the packet reads only the workspace file, `HEAD`, `repo.yaml`, session markers and handover. It now also reads each repository's `Cargo.toml`, `Cargo.lock`, `mix.lock` and `rebar.lock`, and checks for `mix.exs` and `rebar.config`, so the doc is out of date."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace.rs:31 — The JSON packet gains `relationships`, `relationship_coverage` and a per-session `scope`, but `SCHEMA` stays `toimija-workspace.v1`. The context packet's schema was bumped when it changed (it is now v4), so a consumer can't tell from the schema name which packet shape it is reading."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:292 — `public_git_url` splits off the host at the first `/` before stripping userinfo. A URL whose password contains an unencoded `/` (e.g. `https://u:pa/ss@host/x`) would therefore put part of the credential into the packet. No test covers this case."
+    }
+  ],
+  "reviewer": "claude",
+  "authors": [
+    "codex"
+  ],
+  "independent": "yes",
+  "at": 1795129723,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
