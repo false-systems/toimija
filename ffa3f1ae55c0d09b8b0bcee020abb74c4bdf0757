@@ -1,0 +1,31 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "ffa3f1ae55c0d09b8b0bcee020abb74c4bdf0757",
+  "head": "54bac0a504bba51a5898f9647c58bc89dc461803",
+  "base": "aa7c4d8031f36c47d2d01ec12f21b6a47d4da60b",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/workspace/relationships.rs:300: `public_git_url` finds the host after removing `?`/`#`, but checks for an `@` in the path using the raw URL, so a URL such as `https://user:123#secret@host/wire.git` passes both checks. It then appears in the packet as `https://user:123/`, which shows the username and the numeric start of the password and names the wrong URL, the leak the last commit set out to close."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace.rs:482: the new dependency read gaps put a TOML parser message, an I/O error and the repository folder name into **Not read** without escaping them. The relationship lines were escaped against forged headings, but this text is printed raw."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:158: any `mix.exs` or `rebar.config` without a lockfile produces a gap, even in a project with no dependencies. Such a project may never have a lockfile, so **Not read** gets an entry for every such repository."
+    }
+  ],
+  "reviewer": "claude",
+  "authors": [
+    "codex"
+  ],
+  "independent": "yes",
+  "at": 1795130006,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
