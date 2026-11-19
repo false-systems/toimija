@@ -1,0 +1,23 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "eae4afc2b3bf58c1d44363a0ed716cb098f93989",
+  "head": "91e39b369d51a2de795a973c2b2398dfd77e2ae6",
+  "base": "aa7c4d8031f36c47d2d01ec12f21b6a47d4da60b",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:378 — Any `{` followed by an atom that starts with `git_` makes the whole lockfile an error, not just Git source tuples, so ordinary hex dependency entries in mix.lock such as `{:git_cli, \"~> 0.2\", [hex: :git_cli, ...]}` (pulled in by the common `git_ops` package) turn a valid mix.lock into a read gap and drop all its real Git dependencies, and no test covers this."
+    }
+  ],
+  "reviewer": "claude",
+  "authors": [
+    "codex"
+  ],
+  "independent": "yes",
+  "at": 1795129388,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
