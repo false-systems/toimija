@@ -1,0 +1,31 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "fcf9b5e96bebfd058fa4f181088b3fe2a8cf74a5",
+  "head": "eaad61966087ef066eca4fac80a49c2fce080c7f",
+  "base": "aa7c4d8031f36c47d2d01ec12f21b6a47d4da60b",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:1: reading Cargo, Mix and Rebar manifests and lockfiles to infer a dependency graph (and adding the `toml` crate for it) goes beyond the job in AGENTS.md and `.toimija/repo.yaml`. That job is \"where the work stands\": Git state, changed files, who else is working here and the last handover, and repo.yaml says Toimija is \"not: graph database\". Yet the boundaries were not updated, so the owner should decide whether this belongs in scope."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:381: in a mix.lock, any tuple that starts with `:git` is treated as a Git source. That includes a Hex package's dependency spec for a package named `git` (`{:git, \"~> 1.0\", [hex: :git, ...]}`). That spec has 3 fields where 4 are expected, so the whole mix.lock becomes a read gap and its real Git sources are dropped. The `git_ops` fix and test do not cover this case."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace.rs:450: the relationship section in the markdown has no length limit. A Cargo.lock with many Git sources across several repositories adds one line per source, while roles, intents and handovers are capped at BRIEF_WIDTH. A large workspace's packet can grow a lot with no test pinning its size."
+    }
+  ],
+  "reviewer": "claude",
+  "authors": [
+    "codex"
+  ],
+  "independent": "yes",
+  "at": 1795129545,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
