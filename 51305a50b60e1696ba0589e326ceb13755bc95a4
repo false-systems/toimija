@@ -1,0 +1,27 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "51305a50b60e1696ba0589e326ceb13755bc95a4",
+  "head": "e438c87acbf1fd79a30a835aeb5786adc175e500",
+  "base": "aa7c4d8031f36c47d2d01ec12f21b6a47d4da60b",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:34-43 — If a listed repository's folder name isn't valid UTF-8, or its path can't be canonicalized, the code drops it from dependency inference without saying so. A declaration naming that repository is then reported as \"not present\", even though the packet lists it. This goes against the packet's rule that nothing is dropped silently."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:349 — Lock entries are matched only by the exact word `git`. A rebar `{git_subdir, …}` source, or any other Git-like tuple shape, is skipped without a Not read entry, so a real locked Git dependency can disappear without a trace beyond the general \"partial\" coverage line."
+    }
+  ],
+  "reviewer": "claude",
+  "authors": [
+    "codex"
+  ],
+  "independent": "yes",
+  "at": 1795129115,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
