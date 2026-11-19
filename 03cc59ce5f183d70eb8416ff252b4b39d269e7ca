@@ -1,0 +1,31 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "03cc59ce5f183d70eb8416ff252b4b39d269e7ca",
+  "head": "9ff49e164ab1843233b655f3eef1b12141a3b95d",
+  "base": "aa7c4d8031f36c47d2d01ec12f21b6a47d4da60b",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:362: one `git_subdir` entry, malformed tuple or interpolated URL makes `locked_git_sources` return `Err` for the whole lockfile, so every valid Git source in that `mix.lock`/`rebar.lock` is dropped too. The single read gap doesn't say that, and docs/reference.md doesn't mention that the rest of the file is lost."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:45: the non-UTF-8 gap source is already escaped by `path_codec::display`, and the new `escaped(&item.what)` at src/workspace.rs:482 escapes it again, so markdown shows `\\\\xff` while JSON shows `\\xff`. The source is also the full path, unlike the `name/file` sources used everywhere else."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace/relationships.rs:301: `ambiguous_userinfo` checks the whole raw URL, so an ordinary credential-free URL with `@` in its path or query (e.g. `https://host/org/repo@v1.git`) becomes a read gap instead of a dependency. No test covers that false negative."
+    }
+  ],
+  "reviewer": "claude",
+  "authors": [
+    "codex"
+  ],
+  "independent": "yes",
+  "at": 1795130196,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
