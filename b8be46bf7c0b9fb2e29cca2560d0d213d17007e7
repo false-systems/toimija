@@ -1,0 +1,1632 @@
+{
+  "schema": "sykli-receipt.v1",
+  "contract_hash": "4bcc7c11a1ce5cf2aa4c60fbe5fa9f0ab237b2693f613be01784736c57259637",
+  "lock_digest": "e4bb0339bd01e19013aa459207d2b94e47c4a063baf748fab22a99f9b8723fe5",
+  "started_at_ms": 1796160564577,
+  "subject": {
+    "repository": "/Users/yair/projects/_worktrees/toimija-align-landing-policy",
+    "tree_oid": "b8be46bf7c0b9fb2e29cca2560d0d213d17007e7",
+    "inputs_digest": "a78cdb851bf1bdf3bcefb3daa32d8bb15a75b10ca5e2ff433681d653cb74db66",
+    "head_tree_oid": "366f50c621881b68bf72e0c38c417973f75f7481",
+    "dirty": true
+  },
+  "tasks": [
+    {
+      "name": "fmt",
+      "command": "cargo fmt --check",
+      "runtime_fingerprint": "shell:/bin/sh:sha256:f338dc2ba97328cb8aa29c57a348abf3267de71ef42ee1adf293b179542f2962:env:sha256:4b21cf310fea2aac3e2c90418029225c0417bb20c74e109c5274a1c9ce5f68cd:rust:sha256:0271f1bb56b66f188d8f1bb3b634b44d5a7aa99bb25773dfd4c5fc735b6b06d5",
+      "exit_code": 0,
+      "started_at_ms": 1796160564957,
+      "duration_ms": 281,
+      "stdout": "",
+      "stdout_truncated": false,
+      "stdout_bytes_dropped": 0,
+      "stderr": "",
+      "stderr_truncated": false,
+      "stderr_bytes_dropped": 0,
+      "stdout_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_digests": {},
+      "outcome": "passed",
+      "importable": true,
+      "class": null,
+      "retryable": false,
+      "source": "task",
+      "error": null,
+      "provenance": null,
+      "inputs": {
+        "Cargo.toml": {
+          "sha256": "d3d4ecedcbc5e75635dee19d3ba388786dbf5d84c352f041fd79f83865e24768",
+          "mode": 0,
+          "object": "100644 58b41db3d0e5fbcdd174c6b2070d33f846c2b5fa"
+        },
+        "build.rs": {
+          "sha256": "6ff98566922aeba797a34a774f3931696a29d328305bd3a355d858b9ba7e1d18",
+          "mode": 0,
+          "object": "100644 2110175921c3d87e62c417cda2902fcdcfd75783"
+        },
+        "fixtures/rust_repo/Cargo.toml": {
+          "sha256": "60ff3da58cd7d6341db07c55e18422cc46bd7afb20c87ace80d2431f0fdd31e6",
+          "mode": 0,
+          "object": "100644 ae6f40057e59a80e81bad57e149c23b694f43cb9"
+        },
+        "fixtures/rust_repo/src/lib.rs": {
+          "sha256": "3cc6c1ab6ee629a0c6eed3ed5e22c13d62659a18bbf556351578d07cd5f2bf7e",
+          "mode": 0,
+          "object": "100644 6906932feb5eea110e95e107174ae70f84009abd"
+        },
+        "src/adapters/agents.rs": {
+          "sha256": "bea7001dfdf0a345e9271a0c049ff8c4476d4815a71d2ee1a7d15c27402a01fc",
+          "mode": 0,
+          "object": "100644 56b858a464aeb133fc14c429dadd938da5738a38"
+        },
+        "src/adapters/elixir.rs": {
+          "sha256": "9714c698152ea405f646dc4326d69ea5d369a065348ed9c0b04a3dae48f77343",
+          "mode": 0,
+          "object": "100644 4d575bd5675f557bb59e4d4586777c8e04ac06d5"
+        },
+        "src/adapters/generic.rs": {
+          "sha256": "a5eefe783bfd1caffe26c7603da64e358094b4917d32f66e1de4b1afb1681be5",
+          "mode": 0,
+          "object": "100644 781bfe0acc029059a398f75a2707d98f3e854a0a"
+        },
+        "src/adapters/mod.rs": {
+          "sha256": "a6859cb4e1359c24fc4241473d9375044324c51d26d586b70a1c29a09315f9e2",
+          "mode": 0,
+          "object": "100644 17b38b7064197bb99090e76da3f5dba66f70fec0"
+        },
+        "src/adapters/pack.rs": {
+          "sha256": "6f2d09d9a7a436f0b0c5df9574bff1c66bc4c150ed615eb14d6e34e647271a7e",
+          "mode": 0,
+          "object": "100644 ada2e6befb58d4035f57972300d49ef86717c4e9"
+        },
+        "src/adapters/rust.rs": {
+          "sha256": "4ca20759c62786affaa36293bdbb0baa5a1e2f81059056eb5999d4749016c842",
+          "mode": 0,
+          "object": "100644 153202eaeac1327137f5eeebc6343bfe45e44210"
+        },
+        "src/atomic_write.rs": {
+          "sha256": "8d568acb211dfbe6a9b0aaf10941b34308409c5cc7fe126210bd6253f9435419",
+          "mode": 0,
+          "object": "100644 5e4fba79bfd7b4f49203889e2b9b6c4552d7e45f"
+        },
+        "src/cli.rs": {
+          "sha256": "d88560788f601de2f1724648079bf3f34727fd19ea8ed6d551950a0f7185aba3",
+          "mode": 0,
+          "object": "100644 68b21784137be4d8d38d4b3abda01cb3f1940652"
+        },
+        "src/command.rs": {
+          "sha256": "c5e132751e6d7dba8d1598848e53ed8bc2e5c01085b7a8c5bbafde2f7b5f1ed8",
+          "mode": 0,
+          "object": "100644 9aa1880432ea107d65757c1da28db194d8899901"
+        },
+        "src/config.rs": {
+          "sha256": "3933ebb0301a1d4e021a3c2f95f9e9307fd4848539770521df2b70bc3d17f326",
+          "mode": 0,
+          "object": "100644 4d1139055cd12ac9f494d6144d0b0f967cb03eef"
+        },
+        "src/context.rs": {
+          "sha256": "172157cad49c3499f704be3c0aa097918c32da64ac7ce250cfbd86f4f98fa17c",
+          "mode": 0,
+          "object": "100644 d91e7eedd2bfeec369f15c9b9fc2562cd3cb6d71"
+        },
+        "src/coverage.rs": {
+          "sha256": "29f5df165f479f293cc4db03fa78ae7b5932f38080f76b7aca3a47ca8013f657",
+          "mode": 0,
+          "object": "100644 168a9a3706ba4997085aa1f9a76e2873ec726335"
+        },
+        "src/error.rs": {
+          "sha256": "18552842cf6373f36d0000942f3e4685fef031d8546969f77b7745ad0b3f3ac2",
+          "mode": 0,
+          "object": "100644 4a89196047c45476868cea54019921190aedfd55"
+        },
+        "src/git.rs": {
+          "sha256": "05557ba9f5dc40407e3e53bd1f65e8f4751635f8ef9a82446b9520625ae2161c",
+          "mode": 0,
+          "object": "100644 f5079135cc416127a56b7b653222f32b283dd2ab"
+        },
+        "src/graph.rs": {
+          "sha256": "b00440542d61341de10925787a4f1e5ff119419c4df9934fcd12e32beb1f3101",
+          "mode": 0,
+          "object": "100644 dd97a0b149f5eee50bf01b00de5ba12c9961cf69"
+        },
+        "src/lib.rs": {
+          "sha256": "96ca35e72a2f597fc08122b0732b17e9671d2a775959516fc720d9819d8bedcd",
+          "mode": 0,
+          "object": "100644 39416b15f5df8edd9b46870ba09818a8a5d68f15"
+        },
+        "src/logging.rs": {
+          "sha256": "0fa9d9aafaa83e047150ca00e0e9e1d2edd418ac7ce477bda37a62e837ceacc2",
+          "mode": 0,
+          "object": "100644 bb2c9cb67d142933e11a2a0bc4e96e225a75ac4e"
+        },
+        "src/main.rs": {
+          "sha256": "ebe50baee5d6672ab900d0860c4b2535d614a6722d2ee33428b6fcb939bed116",
+          "mode": 0,
+          "object": "100644 6a00bc6a1bdae20e74eea00c35dcc0ef2e894ee3"
+        },
+        "src/owned.rs": {
+          "sha256": "52da4fac46d3ca748c2c12033bbf8c7d7e6d4c1cde4a4f75653fea053749d468",
+          "mode": 0,
+          "object": "100644 54b69568b6b822b1b31b537bc0c2a5b9606bfd6a"
+        },
+        "src/path_codec.rs": {
+          "sha256": "66f6b9133ea1731384e05e2e409938ca7d3a4c45576895ce0f9c160dc17f72d8",
+          "mode": 0,
+          "object": "100644 98fd7df8f46f6ca31e17a78b1112fefd0428d11f"
+        },
+        "src/project.rs": {
+          "sha256": "ec09dbab684d38adff530ac5989d3db23c7fdb4d4bbedcde86ece1b32a9526bb",
+          "mode": 0,
+          "object": "100644 9493a06975a099780a49a4d5b282ffcf449f143b"
+        },
+        "src/render.rs": {
+          "sha256": "bc5c307acc572b8df1ba471868a5909fd94b254782dbfcabd01846e0b6982b38",
+          "mode": 0,
+          "object": "100644 176512642e7cb397c259cca66aeec6249507f418"
+        },
+        "src/repo.rs": {
+          "sha256": "6c88f0336b7324d4bf679bc918af47d64ebed254b78ba6b6e2153fbea513b228",
+          "mode": 0,
+          "object": "100644 aed459875ac44d68cfc8697b6c36c2060c0e84a6"
+        },
+        "src/session.rs": {
+          "sha256": "0dc37137065e05e29075911ce766346cef4c8308de3d03bdeddb6553f939ff8f",
+          "mode": 0,
+          "object": "100644 6b03412016eb5799b1183b27aae39224b7b05077"
+        },
+        "src/sessions.rs": {
+          "sha256": "31af708c5b21e432a746e5f3352d6ef928c815946f7ef69a74df34612b0010ff",
+          "mode": 0,
+          "object": "100644 96cf0df5837170a19f68c20869d58bfbe454f617"
+        },
+        "src/side.rs": {
+          "sha256": "904c547f8aaf20c773b56827763d6cceef938880bc7e04fc7a2d8369b7c52ae2",
+          "mode": 0,
+          "object": "100644 eb54587bcf2b7054dc172c668b19faf74acad9f4"
+        },
+        "src/side/follow.rs": {
+          "sha256": "a6f5454dfd62e0cf704168ca42759ce598ea19a8f4144a29cd79e1250af3ca71",
+          "mode": 0,
+          "object": "100644 aec96a321a403afab4e1cb010fef3ad073afa556"
+        },
+        "src/side/look.rs": {
+          "sha256": "ee1285814767375b8b877dc1351f3e3ea9be9bee2ca8bdec034a8e51dbd597a5",
+          "mode": 0,
+          "object": "100644 819dce274c38b528a27cc9916d72abad42327f91"
+        },
+        "src/side/tools.rs": {
+          "sha256": "e8f876b627a585458e650ae3f67c6fc28c6041f630578efa440671c72ce2fd06",
+          "mode": 0,
+          "object": "100644 50196cd39c992793982728227e360432cada9284"
+        },
+        "src/validate.rs": {
+          "sha256": "2c0ced442d3313bcd15da29b3311d2514c66c5b4877dc63b6700a3693964ee5d",
+          "mode": 0,
+          "object": "100644 7500d9a6c9b59cfe7fda1b9db89137b61cc11b06"
+        },
+        "src/workspace.rs": {
+          "sha256": "e64732dc3a6f6041f939c044795f955de2f3c872450750decbf358d89c85d71e",
+          "mode": 0,
+          "object": "100644 3533903ee74351345d49be42c70edf48990d9ac6"
+        },
+        "src/workspace/relationships.rs": {
+          "sha256": "db602501032c3cce0edc2bc95ec908368d38f4f00a0aedd579108015ce45d3a2",
+          "mode": 0,
+          "object": "100644 7da5c388b52c6b2460f87dde4fadaf98fb296027"
+        },
+        "src/worktrees.rs": {
+          "sha256": "685f6bf1c0c72f0165160bf8138d4d2624007336b4ea39f95f82c04e1d606260",
+          "mode": 0,
+          "object": "100644 c99161eb929c4ccab63a9596070dc7aca6a6d96d"
+        },
+        "tests/cli_budgets.rs": {
+          "sha256": "080bf46fd2542644e5a698084030454f47fa086b89c85ddfc22cb32a20498b3e",
+          "mode": 0,
+          "object": "100644 3be3ea4fc12981c59262e99ea2986b7a0771f526"
+        },
+        "tests/cli_enter.rs": {
+          "sha256": "ce9fdae7a95e02d11a64476cf2a6fe95765450ad8ed2d73d91f7148019adae0d",
+          "mode": 0,
+          "object": "100644 a28709034d3fc92bd3e138c7800b19b23354ce6a"
+        },
+        "tests/cli_graph.rs": {
+          "sha256": "e806b515ee5ad288e408ad1e2687dfc89048fa6ebf9e517b8d115e95a203039c",
+          "mode": 0,
+          "object": "100644 7a45ba3269b799132a8606af30d4a73fc48a2d09"
+        },
+        "tests/cli_help.rs": {
+          "sha256": "85686a3fcc3138a49725e804d08699a2c3e59b1592851fa4deb51308f3ff4295",
+          "mode": 0,
+          "object": "100644 adf756e3cef2ec25c2a4653e1afda2c92f10c10f"
+        },
+        "tests/cli_intent.rs": {
+          "sha256": "02c4a0f57552180afffd6591be46ab1f538dd1361d0ae27dac2888e75df7d8a3",
+          "mode": 0,
+          "object": "100644 cf48c15afbcd674d7971891b440db5bd20b5d083"
+        },
+        "tests/cli_langs.rs": {
+          "sha256": "46ebe78803ffac2fe9368a4a56f4b972675a6ea26d49919e48a74d8a1e5a4190",
+          "mode": 0,
+          "object": "100644 10da5b5857b30f6f177d092ee228d76edce91054"
+        },
+        "tests/cli_logging.rs": {
+          "sha256": "1ce176287da43a540388b40f8623634acdcf5076d85d6009c9ab86e043aba755",
+          "mode": 0,
+          "object": "100644 59d5a31b157eac7471b7a496c6d160625ff93ece"
+        },
+        "tests/cli_packet.rs": {
+          "sha256": "57f2c990889723f8129ec4f391ce24c4e3abcee99102023fe6fac89e7fc7669e",
+          "mode": 0,
+          "object": "100644 18ed1458434608ef934bbda0c60d131df27a2d14"
+        },
+        "tests/cli_run.rs": {
+          "sha256": "4203486e7e720d6c22e0736af41e89b2f26bcacc2ff756b0eaf6a3f56a96e9cb",
+          "mode": 0,
+          "object": "100644 52ddbef2e2925b6eb8af4f8654cf336a59159d1d"
+        },
+        "tests/cli_run_outside.rs": {
+          "sha256": "fa08562c50c860a48fc40a2165f008ef2a5ebc2f79d1569ebfaacfa9ccb21793",
+          "mode": 0,
+          "object": "100644 835b6d6357804416f71833eca4c6c513084dfebf"
+        },
+        "tests/cli_sessions.rs": {
+          "sha256": "e9686b84c86a8ee186becdbbbb7023a107c334e6eeff05aeedd23f34f8362cc2",
+          "mode": 0,
+          "object": "100644 94ecd9abf93e7d0d6d743cb6bf8c7d5330bf837b"
+        },
+        "tests/cli_workspace.rs": {
+          "sha256": "36e28784d387992c159987472619e4d045d09b18fd144597820fd01ba9d4ae62",
+          "mode": 0,
+          "object": "100644 3526d9dfa6450d074cc64ee648d41c81eb28c9ff"
+        },
+        "tests/common/fixture.rs": {
+          "sha256": "93949ff6564dbfdabc7769b0840ffb8e41a773f0b89347a03b813690bf50a7a9",
+          "mode": 0,
+          "object": "100644 fb9910881b7c118f5633a5ea079401f42f90996e"
+        },
+        "tests/common/mod.rs": {
+          "sha256": "75a124d29197a207b2a36c48da7dbb67f8b22e06bed0858b18ecea5aa25ffdc8",
+          "mode": 0,
+          "object": "100644 34696c55cc3f2f0944b02347e6cc4b0411f2294b"
+        },
+        "tests/common/scenarios.rs": {
+          "sha256": "d227622d55bea3fceedf66acd637bd745ff6ff804e324ba55f49142a0292905d",
+          "mode": 0,
+          "object": "100644 44d1b0f870a1f98e9183f171f3eac20e6e7b756a"
+        },
+        "tests/contract.rs": {
+          "sha256": "c7d6b714bb524bca9c0929e92c5c5d73c5b5ccda0d8c6b7f2ab80d88b5b80552",
+          "mode": 0,
+          "object": "100644 b91b9fa7d81eaa37e77ef542d2ed3c80bb019e62"
+        },
+        "tests/docs.rs": {
+          "sha256": "55dab418aea5c035cf40160da4d6529a35054dc7b9583837515a6fd0faf4091b",
+          "mode": 0,
+          "object": "100644 1bb55609fa3deb93d9b36a4695c785029cb2d5cf"
+        },
+        "tests/git_isolation.rs": {
+          "sha256": "1fdaf7a4207355268826f1e53752f6c8ae5aaf5993468d2edefb392082d0825a",
+          "mode": 0,
+          "object": "100644 9d4151d2539386ef47b96ea9be3d89c8ff0e6fa0"
+        },
+        "tests/git_state.rs": {
+          "sha256": "3cc0119aa129902650d3ecb88953f516b8483c7e22ca34679ffbe2150b40a7c1",
+          "mode": 0,
+          "object": "100644 793bc57edb99c927631b7f39eff7b25c8c792fd2"
+        },
+        "tests/instructions.rs": {
+          "sha256": "e48f6daafc6fd17ebca51ac623fd8dc6632ccd29753e67c1a5fdbed25cf3daa2",
+          "mode": 0,
+          "object": "100644 afb7eb5867bf97a66edc33b76f3c2dced420d063"
+        },
+        "tests/qa_p0.rs": {
+          "sha256": "9bad60cea93c08b8d9a89686b4f3f28290fffe0f8137794a61be2e557ca784b9",
+          "mode": 0,
+          "object": "100644 9e76e04675f51259426955bf25e61c4c69ceca2e"
+        },
+        "tests/symlink_escape.rs": {
+          "sha256": "001d45cf9f88e8d5a4ea4762ae335a921347f8e3bf75b177de116e5aeeeb5124",
+          "mode": 0,
+          "object": "100644 4e47bccdeeca742920caec1f3aa5fa97c3b56780"
+        },
+        "xtask/Cargo.toml": {
+          "sha256": "e1c121e5eb57fa360eebd018127416284cff28df452a3fad3b5ab1832350c0b4",
+          "mode": 0,
+          "object": "100644 f7bb11cee4c5ca492b6646a4765be87dc84b7ecd"
+        },
+        "xtask/src/main.rs": {
+          "sha256": "b6fa6d580b13ac1bc3ed1505b5e40f2417b2af9275ce7669b8b832643ae06e94",
+          "mode": 0,
+          "object": "100644 e8b748eb7fced62824e6b77340be86a2223a4cb2"
+        },
+        "xtask/tests/fail_closed.rs": {
+          "sha256": "0c013caa31a33b7d0c212fd08a7474207fa0c8747288fc40a18fd1eaf715b9a8",
+          "mode": 0,
+          "object": "100644 ac9edaf12ee4aa28332bde3545d071960d405f8b"
+        }
+      }
+    },
+    {
+      "name": "clippy",
+      "command": "cargo clippy --all-targets -- -D warnings",
+      "runtime_fingerprint": "shell:/bin/sh:sha256:f338dc2ba97328cb8aa29c57a348abf3267de71ef42ee1adf293b179542f2962:env:sha256:4b21cf310fea2aac3e2c90418029225c0417bb20c74e109c5274a1c9ce5f68cd:rust:sha256:0271f1bb56b66f188d8f1bb3b634b44d5a7aa99bb25773dfd4c5fc735b6b06d5",
+      "exit_code": 0,
+      "started_at_ms": 1796160565498,
+      "duration_ms": 6951,
+      "stdout": "",
+      "stdout_truncated": false,
+      "stdout_bytes_dropped": 0,
+      "stderr": "    Blocking waiting for file lock on build directory\n   Compiling proc-macro2 v1.0.106\n   Compiling quote v1.0.46\n   Compiling unicode-ident v1.0.24\n   Compiling serde_core v1.0.228\n   Compiling libc v0.2.186\n    Checking memchr v2.8.2\n    Checking regex-syntax v0.8.11\n    Checking once_cell v1.21.4\n   Compiling serde v1.0.228\n    Checking anstyle v1.0.14\n    Checking utf8parse v0.2.2\n    Checking cfg-if v1.0.4\n   Compiling zmij v1.0.21\n    Checking anstyle-parse v1.0.0\n   Compiling num-traits v0.2.19\n    Checking tracing-core v0.1.36\n    Checking is_terminal_polyfill v1.70.2\n    Checking colorchoice v1.0.5\n    Checking itoa v1.0.18\n    Checking anstyle-query v1.1.5\n   Compiling serde_json v1.0.150\n    Checking aho-corasick v1.1.4\n    Checking anstream v1.0.0\n   Compiling heck v0.5.0\n    Checking strsim v0.11.1\n   Compiling camino v1.2.3\n    Checking hashbrown v0.17.1\n    Checking clap_lex v1.1.0\n   Compiling signal-hook v0.3.18\n   Compiling thiserror v2.0.18\n    Checking winnow v1.0.5\n    Checking lazy_static v1.5.0\n    Checking equivalent v1.0.2\n    Checking pin-project-lite v0.2.17\n    Checking log v0.4.33\n    Checking sharded-slab v0.1.7\n    Checking tracing-log v0.2.0\n    Checking errno v0.3.14\n    Checking toml_parser v1.1.5+spec-1.1.0\n    Checking indexmap v2.14.0\n    Checking clap_builder v4.6.0\n    Checking signal-hook-registry v1.4.8\n    Checking thread_local v1.1.9\n    Checking regex-automata v0.4.14\n   Compiling getrandom v0.4.3\n    Checking smallvec v1.15.2\n   Compiling rustix v1.1.4\n    Checking unsafe-libyaml v0.2.11\n   Compiling syn v2.0.118\n    Checking nu-ansi-term v0.50.3\n   Compiling toimija v0.9.0 (/Users/yair/projects/_worktrees/toimija-align-landing-policy)\n    Checking ryu v1.0.23\n    Checking predicates-core v1.0.10\n    Checking float-cmp v0.10.0\n    Checking anyhow v1.0.102\n    Checking difflib v0.4.0\n    Checking normalize-line-endings v0.3.0\n    Checking termtree v0.5.1\n    Checking bitflags v2.13.0\n   Compiling assert_cmd v2.2.2\n    Checking wait-timeout v0.2.1\n    Checking predicates-tree v1.0.13\n    Checking fastrand v2.4.1\n    Checking serde_spanned v1.1.3\n    Checking toml_datetime v1.1.3+spec-1.1.0\n    Checking toml v1.2.1+spec-1.1.0\n    Checking tempfile v3.27.0\n    Checking matchers v0.2.0\n    Checking regex v1.12.4\n    Checking bstr v1.12.1\n    Checking predicates v3.1.4\n   Compiling serde_derive v1.0.228\n   Compiling tracing-attributes v0.1.31\n   Compiling clap_derive v4.6.1\n   Compiling thiserror-impl v2.0.18\n    Checking tracing v0.1.44\n    Checking clap v4.6.1\n    Checking tracing-serde v0.2.0\n    Checking serde_yaml v0.9.34+deprecated\n    Checking tracing-subscriber v0.3.23\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.87s\n",
+      "stderr_truncated": false,
+      "stderr_bytes_dropped": 0,
+      "stdout_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_digest": "1f782f06c29eb5dc3439553867c563df04a12a41b1379efd19c588c6de10ffa0",
+      "output_digests": {},
+      "outcome": "passed",
+      "importable": true,
+      "class": null,
+      "retryable": false,
+      "source": "task",
+      "error": null,
+      "provenance": null,
+      "inputs": {
+        ".cargo/config.toml": {
+          "sha256": "c620b310efdf7c5c1f0debe7013840f8832ef6ff1beb0a49a6bc316bff845e51",
+          "mode": 0,
+          "object": "100644 22713dd48a2a1643edfe3d789993f5ab0cd44a3c"
+        },
+        "AGENTS.md": {
+          "sha256": "4caa64ec1b187a3e81d44f27c56a039be86d7facb048691aa73a3e1ee3e15c82",
+          "mode": 0,
+          "object": "100644 1204fd5783f4dc5860f102846d5b90f9b960b99f"
+        },
+        "Cargo.lock": {
+          "sha256": "1f104df1e234729cec4458e69276813da48ced1e18e6b549238b3bc2f864be3d",
+          "mode": 0,
+          "object": "100644 7a87f8b5539dc9f5e35cc1739ad6b4b6135ec95b"
+        },
+        "Cargo.toml": {
+          "sha256": "d3d4ecedcbc5e75635dee19d3ba388786dbf5d84c352f041fd79f83865e24768",
+          "mode": 0,
+          "object": "100644 58b41db3d0e5fbcdd174c6b2070d33f846c2b5fa"
+        },
+        "README.md": {
+          "sha256": "e94c177bc19cd276e1dae00a418e3314b51fe250aafc16aae9ae2eba50c4157e",
+          "mode": 0,
+          "object": "100644 dc2d40fbd33e60d7adc3821d5b6be7e9d81bfca8"
+        },
+        "build.rs": {
+          "sha256": "6ff98566922aeba797a34a774f3931696a29d328305bd3a355d858b9ba7e1d18",
+          "mode": 0,
+          "object": "100644 2110175921c3d87e62c417cda2902fcdcfd75783"
+        },
+        "docs/first-loop.md": {
+          "sha256": "3c655f8f9144d1119978f5942a628e9ae55b8685ea2c44ae76877a0cc05254e8",
+          "mode": 0,
+          "object": "100644 beaf57c2527ef9823a39e126ee64110b47d3b5f2"
+        },
+        "docs/reference.md": {
+          "sha256": "ef1a7f5e100a2a06d6a1a03a58b062af801083347d0aaed98fff8659fbf6c590",
+          "mode": 0,
+          "object": "100644 3968c048a5858b33ce97c5100e140acc7947332d"
+        },
+        "fixtures/rust_repo/Cargo.toml": {
+          "sha256": "60ff3da58cd7d6341db07c55e18422cc46bd7afb20c87ace80d2431f0fdd31e6",
+          "mode": 0,
+          "object": "100644 ae6f40057e59a80e81bad57e149c23b694f43cb9"
+        },
+        "fixtures/rust_repo/src/lib.rs": {
+          "sha256": "3cc6c1ab6ee629a0c6eed3ed5e22c13d62659a18bbf556351578d07cd5f2bf7e",
+          "mode": 0,
+          "object": "100644 6906932feb5eea110e95e107174ae70f84009abd"
+        },
+        "rust-toolchain.toml": {
+          "sha256": "65bbb4ce11e08541b3f86e650602a9b3996dadaa5722822dcd7ae5c6c2af806b",
+          "mode": 0,
+          "object": "100644 ec7f985f520283460045dfc58ec8001d72dc1efa"
+        },
+        "src/adapters/agents.rs": {
+          "sha256": "bea7001dfdf0a345e9271a0c049ff8c4476d4815a71d2ee1a7d15c27402a01fc",
+          "mode": 0,
+          "object": "100644 56b858a464aeb133fc14c429dadd938da5738a38"
+        },
+        "src/adapters/elixir.rs": {
+          "sha256": "9714c698152ea405f646dc4326d69ea5d369a065348ed9c0b04a3dae48f77343",
+          "mode": 0,
+          "object": "100644 4d575bd5675f557bb59e4d4586777c8e04ac06d5"
+        },
+        "src/adapters/generic.rs": {
+          "sha256": "a5eefe783bfd1caffe26c7603da64e358094b4917d32f66e1de4b1afb1681be5",
+          "mode": 0,
+          "object": "100644 781bfe0acc029059a398f75a2707d98f3e854a0a"
+        },
+        "src/adapters/mod.rs": {
+          "sha256": "a6859cb4e1359c24fc4241473d9375044324c51d26d586b70a1c29a09315f9e2",
+          "mode": 0,
+          "object": "100644 17b38b7064197bb99090e76da3f5dba66f70fec0"
+        },
+        "src/adapters/pack.rs": {
+          "sha256": "6f2d09d9a7a436f0b0c5df9574bff1c66bc4c150ed615eb14d6e34e647271a7e",
+          "mode": 0,
+          "object": "100644 ada2e6befb58d4035f57972300d49ef86717c4e9"
+        },
+        "src/adapters/rust.rs": {
+          "sha256": "4ca20759c62786affaa36293bdbb0baa5a1e2f81059056eb5999d4749016c842",
+          "mode": 0,
+          "object": "100644 153202eaeac1327137f5eeebc6343bfe45e44210"
+        },
+        "src/atomic_write.rs": {
+          "sha256": "8d568acb211dfbe6a9b0aaf10941b34308409c5cc7fe126210bd6253f9435419",
+          "mode": 0,
+          "object": "100644 5e4fba79bfd7b4f49203889e2b9b6c4552d7e45f"
+        },
+        "src/cli.rs": {
+          "sha256": "d88560788f601de2f1724648079bf3f34727fd19ea8ed6d551950a0f7185aba3",
+          "mode": 0,
+          "object": "100644 68b21784137be4d8d38d4b3abda01cb3f1940652"
+        },
+        "src/command.rs": {
+          "sha256": "c5e132751e6d7dba8d1598848e53ed8bc2e5c01085b7a8c5bbafde2f7b5f1ed8",
+          "mode": 0,
+          "object": "100644 9aa1880432ea107d65757c1da28db194d8899901"
+        },
+        "src/config.rs": {
+          "sha256": "3933ebb0301a1d4e021a3c2f95f9e9307fd4848539770521df2b70bc3d17f326",
+          "mode": 0,
+          "object": "100644 4d1139055cd12ac9f494d6144d0b0f967cb03eef"
+        },
+        "src/context.rs": {
+          "sha256": "172157cad49c3499f704be3c0aa097918c32da64ac7ce250cfbd86f4f98fa17c",
+          "mode": 0,
+          "object": "100644 d91e7eedd2bfeec369f15c9b9fc2562cd3cb6d71"
+        },
+        "src/coverage.rs": {
+          "sha256": "29f5df165f479f293cc4db03fa78ae7b5932f38080f76b7aca3a47ca8013f657",
+          "mode": 0,
+          "object": "100644 168a9a3706ba4997085aa1f9a76e2873ec726335"
+        },
+        "src/error.rs": {
+          "sha256": "18552842cf6373f36d0000942f3e4685fef031d8546969f77b7745ad0b3f3ac2",
+          "mode": 0,
+          "object": "100644 4a89196047c45476868cea54019921190aedfd55"
+        },
+        "src/git.rs": {
+          "sha256": "05557ba9f5dc40407e3e53bd1f65e8f4751635f8ef9a82446b9520625ae2161c",
+          "mode": 0,
+          "object": "100644 f5079135cc416127a56b7b653222f32b283dd2ab"
+        },
+        "src/graph.rs": {
+          "sha256": "b00440542d61341de10925787a4f1e5ff119419c4df9934fcd12e32beb1f3101",
+          "mode": 0,
+          "object": "100644 dd97a0b149f5eee50bf01b00de5ba12c9961cf69"
+        },
+        "src/lib.rs": {
+          "sha256": "96ca35e72a2f597fc08122b0732b17e9671d2a775959516fc720d9819d8bedcd",
+          "mode": 0,
+          "object": "100644 39416b15f5df8edd9b46870ba09818a8a5d68f15"
+        },
+        "src/logging.rs": {
+          "sha256": "0fa9d9aafaa83e047150ca00e0e9e1d2edd418ac7ce477bda37a62e837ceacc2",
+          "mode": 0,
+          "object": "100644 bb2c9cb67d142933e11a2a0bc4e96e225a75ac4e"
+        },
+        "src/main.rs": {
+          "sha256": "ebe50baee5d6672ab900d0860c4b2535d614a6722d2ee33428b6fcb939bed116",
+          "mode": 0,
+          "object": "100644 6a00bc6a1bdae20e74eea00c35dcc0ef2e894ee3"
+        },
+        "src/owned.rs": {
+          "sha256": "52da4fac46d3ca748c2c12033bbf8c7d7e6d4c1cde4a4f75653fea053749d468",
+          "mode": 0,
+          "object": "100644 54b69568b6b822b1b31b537bc0c2a5b9606bfd6a"
+        },
+        "src/path_codec.rs": {
+          "sha256": "66f6b9133ea1731384e05e2e409938ca7d3a4c45576895ce0f9c160dc17f72d8",
+          "mode": 0,
+          "object": "100644 98fd7df8f46f6ca31e17a78b1112fefd0428d11f"
+        },
+        "src/project.rs": {
+          "sha256": "ec09dbab684d38adff530ac5989d3db23c7fdb4d4bbedcde86ece1b32a9526bb",
+          "mode": 0,
+          "object": "100644 9493a06975a099780a49a4d5b282ffcf449f143b"
+        },
+        "src/render.rs": {
+          "sha256": "bc5c307acc572b8df1ba471868a5909fd94b254782dbfcabd01846e0b6982b38",
+          "mode": 0,
+          "object": "100644 176512642e7cb397c259cca66aeec6249507f418"
+        },
+        "src/repo.rs": {
+          "sha256": "6c88f0336b7324d4bf679bc918af47d64ebed254b78ba6b6e2153fbea513b228",
+          "mode": 0,
+          "object": "100644 aed459875ac44d68cfc8697b6c36c2060c0e84a6"
+        },
+        "src/session.rs": {
+          "sha256": "0dc37137065e05e29075911ce766346cef4c8308de3d03bdeddb6553f939ff8f",
+          "mode": 0,
+          "object": "100644 6b03412016eb5799b1183b27aae39224b7b05077"
+        },
+        "src/sessions.rs": {
+          "sha256": "31af708c5b21e432a746e5f3352d6ef928c815946f7ef69a74df34612b0010ff",
+          "mode": 0,
+          "object": "100644 96cf0df5837170a19f68c20869d58bfbe454f617"
+        },
+        "src/side.rs": {
+          "sha256": "904c547f8aaf20c773b56827763d6cceef938880bc7e04fc7a2d8369b7c52ae2",
+          "mode": 0,
+          "object": "100644 eb54587bcf2b7054dc172c668b19faf74acad9f4"
+        },
+        "src/side/follow.rs": {
+          "sha256": "a6f5454dfd62e0cf704168ca42759ce598ea19a8f4144a29cd79e1250af3ca71",
+          "mode": 0,
+          "object": "100644 aec96a321a403afab4e1cb010fef3ad073afa556"
+        },
+        "src/side/look.rs": {
+          "sha256": "ee1285814767375b8b877dc1351f3e3ea9be9bee2ca8bdec034a8e51dbd597a5",
+          "mode": 0,
+          "object": "100644 819dce274c38b528a27cc9916d72abad42327f91"
+        },
+        "src/side/tools.rs": {
+          "sha256": "e8f876b627a585458e650ae3f67c6fc28c6041f630578efa440671c72ce2fd06",
+          "mode": 0,
+          "object": "100644 50196cd39c992793982728227e360432cada9284"
+        },
+        "src/validate.rs": {
+          "sha256": "2c0ced442d3313bcd15da29b3311d2514c66c5b4877dc63b6700a3693964ee5d",
+          "mode": 0,
+          "object": "100644 7500d9a6c9b59cfe7fda1b9db89137b61cc11b06"
+        },
+        "src/workspace.rs": {
+          "sha256": "e64732dc3a6f6041f939c044795f955de2f3c872450750decbf358d89c85d71e",
+          "mode": 0,
+          "object": "100644 3533903ee74351345d49be42c70edf48990d9ac6"
+        },
+        "src/workspace/relationships.rs": {
+          "sha256": "db602501032c3cce0edc2bc95ec908368d38f4f00a0aedd579108015ce45d3a2",
+          "mode": 0,
+          "object": "100644 7da5c388b52c6b2460f87dde4fadaf98fb296027"
+        },
+        "src/worktrees.rs": {
+          "sha256": "685f6bf1c0c72f0165160bf8138d4d2624007336b4ea39f95f82c04e1d606260",
+          "mode": 0,
+          "object": "100644 c99161eb929c4ccab63a9596070dc7aca6a6d96d"
+        },
+        "tests/cli_budgets.rs": {
+          "sha256": "080bf46fd2542644e5a698084030454f47fa086b89c85ddfc22cb32a20498b3e",
+          "mode": 0,
+          "object": "100644 3be3ea4fc12981c59262e99ea2986b7a0771f526"
+        },
+        "tests/cli_enter.rs": {
+          "sha256": "ce9fdae7a95e02d11a64476cf2a6fe95765450ad8ed2d73d91f7148019adae0d",
+          "mode": 0,
+          "object": "100644 a28709034d3fc92bd3e138c7800b19b23354ce6a"
+        },
+        "tests/cli_graph.rs": {
+          "sha256": "e806b515ee5ad288e408ad1e2687dfc89048fa6ebf9e517b8d115e95a203039c",
+          "mode": 0,
+          "object": "100644 7a45ba3269b799132a8606af30d4a73fc48a2d09"
+        },
+        "tests/cli_help.rs": {
+          "sha256": "85686a3fcc3138a49725e804d08699a2c3e59b1592851fa4deb51308f3ff4295",
+          "mode": 0,
+          "object": "100644 adf756e3cef2ec25c2a4653e1afda2c92f10c10f"
+        },
+        "tests/cli_intent.rs": {
+          "sha256": "02c4a0f57552180afffd6591be46ab1f538dd1361d0ae27dac2888e75df7d8a3",
+          "mode": 0,
+          "object": "100644 cf48c15afbcd674d7971891b440db5bd20b5d083"
+        },
+        "tests/cli_langs.rs": {
+          "sha256": "46ebe78803ffac2fe9368a4a56f4b972675a6ea26d49919e48a74d8a1e5a4190",
+          "mode": 0,
+          "object": "100644 10da5b5857b30f6f177d092ee228d76edce91054"
+        },
+        "tests/cli_logging.rs": {
+          "sha256": "1ce176287da43a540388b40f8623634acdcf5076d85d6009c9ab86e043aba755",
+          "mode": 0,
+          "object": "100644 59d5a31b157eac7471b7a496c6d160625ff93ece"
+        },
+        "tests/cli_packet.rs": {
+          "sha256": "57f2c990889723f8129ec4f391ce24c4e3abcee99102023fe6fac89e7fc7669e",
+          "mode": 0,
+          "object": "100644 18ed1458434608ef934bbda0c60d131df27a2d14"
+        },
+        "tests/cli_run.rs": {
+          "sha256": "4203486e7e720d6c22e0736af41e89b2f26bcacc2ff756b0eaf6a3f56a96e9cb",
+          "mode": 0,
+          "object": "100644 52ddbef2e2925b6eb8af4f8654cf336a59159d1d"
+        },
+        "tests/cli_run_outside.rs": {
+          "sha256": "fa08562c50c860a48fc40a2165f008ef2a5ebc2f79d1569ebfaacfa9ccb21793",
+          "mode": 0,
+          "object": "100644 835b6d6357804416f71833eca4c6c513084dfebf"
+        },
+        "tests/cli_sessions.rs": {
+          "sha256": "e9686b84c86a8ee186becdbbbb7023a107c334e6eeff05aeedd23f34f8362cc2",
+          "mode": 0,
+          "object": "100644 94ecd9abf93e7d0d6d743cb6bf8c7d5330bf837b"
+        },
+        "tests/cli_workspace.rs": {
+          "sha256": "36e28784d387992c159987472619e4d045d09b18fd144597820fd01ba9d4ae62",
+          "mode": 0,
+          "object": "100644 3526d9dfa6450d074cc64ee648d41c81eb28c9ff"
+        },
+        "tests/common/fixture.rs": {
+          "sha256": "93949ff6564dbfdabc7769b0840ffb8e41a773f0b89347a03b813690bf50a7a9",
+          "mode": 0,
+          "object": "100644 fb9910881b7c118f5633a5ea079401f42f90996e"
+        },
+        "tests/common/mod.rs": {
+          "sha256": "75a124d29197a207b2a36c48da7dbb67f8b22e06bed0858b18ecea5aa25ffdc8",
+          "mode": 0,
+          "object": "100644 34696c55cc3f2f0944b02347e6cc4b0411f2294b"
+        },
+        "tests/common/scenarios.rs": {
+          "sha256": "d227622d55bea3fceedf66acd637bd745ff6ff804e324ba55f49142a0292905d",
+          "mode": 0,
+          "object": "100644 44d1b0f870a1f98e9183f171f3eac20e6e7b756a"
+        },
+        "tests/contract.rs": {
+          "sha256": "c7d6b714bb524bca9c0929e92c5c5d73c5b5ccda0d8c6b7f2ab80d88b5b80552",
+          "mode": 0,
+          "object": "100644 b91b9fa7d81eaa37e77ef542d2ed3c80bb019e62"
+        },
+        "tests/docs.rs": {
+          "sha256": "55dab418aea5c035cf40160da4d6529a35054dc7b9583837515a6fd0faf4091b",
+          "mode": 0,
+          "object": "100644 1bb55609fa3deb93d9b36a4695c785029cb2d5cf"
+        },
+        "tests/git_isolation.rs": {
+          "sha256": "1fdaf7a4207355268826f1e53752f6c8ae5aaf5993468d2edefb392082d0825a",
+          "mode": 0,
+          "object": "100644 9d4151d2539386ef47b96ea9be3d89c8ff0e6fa0"
+        },
+        "tests/git_state.rs": {
+          "sha256": "3cc0119aa129902650d3ecb88953f516b8483c7e22ca34679ffbe2150b40a7c1",
+          "mode": 0,
+          "object": "100644 793bc57edb99c927631b7f39eff7b25c8c792fd2"
+        },
+        "tests/instructions.rs": {
+          "sha256": "e48f6daafc6fd17ebca51ac623fd8dc6632ccd29753e67c1a5fdbed25cf3daa2",
+          "mode": 0,
+          "object": "100644 afb7eb5867bf97a66edc33b76f3c2dced420d063"
+        },
+        "tests/qa_p0.rs": {
+          "sha256": "9bad60cea93c08b8d9a89686b4f3f28290fffe0f8137794a61be2e557ca784b9",
+          "mode": 0,
+          "object": "100644 9e76e04675f51259426955bf25e61c4c69ceca2e"
+        },
+        "tests/symlink_escape.rs": {
+          "sha256": "001d45cf9f88e8d5a4ea4762ae335a921347f8e3bf75b177de116e5aeeeb5124",
+          "mode": 0,
+          "object": "100644 4e47bccdeeca742920caec1f3aa5fa97c3b56780"
+        },
+        "xtask/Cargo.toml": {
+          "sha256": "e1c121e5eb57fa360eebd018127416284cff28df452a3fad3b5ab1832350c0b4",
+          "mode": 0,
+          "object": "100644 f7bb11cee4c5ca492b6646a4765be87dc84b7ecd"
+        },
+        "xtask/src/main.rs": {
+          "sha256": "b6fa6d580b13ac1bc3ed1505b5e40f2417b2af9275ce7669b8b832643ae06e94",
+          "mode": 0,
+          "object": "100644 e8b748eb7fced62824e6b77340be86a2223a4cb2"
+        },
+        "xtask/tests/fail_closed.rs": {
+          "sha256": "0c013caa31a33b7d0c212fd08a7474207fa0c8747288fc40a18fd1eaf715b9a8",
+          "mode": 0,
+          "object": "100644 ac9edaf12ee4aa28332bde3545d071960d405f8b"
+        }
+      }
+    },
+    {
+      "name": "test",
+      "command": "cargo test",
+      "runtime_fingerprint": "shell:/bin/sh:sha256:f338dc2ba97328cb8aa29c57a348abf3267de71ef42ee1adf293b179542f2962:env:sha256:4b21cf310fea2aac3e2c90418029225c0417bb20c74e109c5274a1c9ce5f68cd:rust:sha256:0271f1bb56b66f188d8f1bb3b634b44d5a7aa99bb25773dfd4c5fc735b6b06d5",
+      "exit_code": 0,
+      "started_at_ms": 1796160565499,
+      "duration_ms": 36579,
+      "stdout": "\nrunning 237 tests\ntest adapters::agents::tests::a_cut_alert_leaves_no_room_for_a_later_one ... ok\ntest adapters::agents::tests::images_take_every_value_up_to_the_next_flag ... ok\ntest adapters::agents::tests::the_launch_prompts_open_as_vessa_recognises_them ... ok\ntest adapters::agents::tests::known_agents_match_by_basename_only ... ok\ntest adapters::agents::tests::outside_prompt_defers_discovery_until_there_is_work ... ok\ntest adapters::agents::tests::composed_prompt_carries_contract_packet_and_task ... ok\ntest adapters::agents::tests::idle_codex_gets_only_the_prompt_and_starts_no_renderer ... ok\ntest adapters::agents::tests::a_users_own_developer_instructions_keep_the_packet_out_of_that_slot ... ok\ntest adapters::agents::tests::prompt_style_config_values_are_validated ... ok\ntest adapters::agents::tests::codex_carries_dynamic_handshake_without_changing_environment_policy ... ok\ntest adapters::agents::tests::values_are_toml_strings_even_with_a_delete_character ... ok\ntest adapters::agents::tests::configured_agents_extend_and_override_the_builtin_table ... ok\ntest adapters::agents::tests::opencode_run_gets_the_prompt_as_its_message ... ok\ntest adapters::agents::tests::idle_delivery_preserves_explicit_agent_configuration ... ok\ntest adapters::agents::tests::task_section_is_omitted_when_absent_and_unknown_agents_get_none ... ok\ntest adapters::pack::tests::node_commands_require_string_scripts ... ok\ntest adapters::elixir::tests::elixir_read_first_includes_test_helper_for_mix_file ... ok\ntest adapters::pack::tests::manifest_reads_are_bounded ... ok\ntest adapters::pack::tests::node_hints_test_and_spec_siblings_at_repo_root_too ... ok\ntest adapters::pack::tests::markers_are_anchored_not_substring ... ok\ntest adapters::elixir::tests::focused_is_empty_for_single_app_repo ... ok\ntest adapters::pack::tests::primary_detection_preserves_manifest_symlinks ... ok\ntest adapters::pack::tests::python_tables_are_section_aware ... ok\ntest adapters::elixir::tests::focused_maps_changed_source_to_owning_umbrella_app ... ok\ntest adapters::pack::tests::malformed_node_manifest_drops_each_candidate_once ... ok\ntest adapters::pack::tests::terraform_detection_accepts_any_root_tf_file ... ok\ntest adapters::pack::tests::companions_expand_exist_filter_and_skip_tests_themselves ... ok\ntest adapters::rust::tests::package_name_is_none_for_virtual_workspace ... ok\ntest adapters::rust::tests::package_name_reads_only_the_package_table ... ok\ntest adapters::pack::tests::detection_claims_by_manifest_in_table_order ... ok\ntest adapters::elixir::tests::elixir_read_first_maps_lib_file_to_test_file ... ok\ntest adapters::pack::tests::python_checks_both_sibling_and_tests_dir ... ok\ntest adapters::rust::tests::focused_is_empty_when_only_non_source_changed ... ok\ntest cli::tests::an_unreadable_folder_that_is_not_gone_keeps_the_os_reason ... ok\ntest cli::tests::run_help_names_every_builtin_agent ... ok\ntest cli::tests::short_oid_is_safe_for_short_input ... ok\ntest cli::tests::summary_flags_a_moved_head_and_branch_switch ... ok\ntest cli::tests::summary_omits_head_line_when_head_is_unchanged ... ok\ntest cli::tests::summary_reports_consumption_honestly_in_both_directions ... ok\ntest adapters::elixir::tests::focused_caps_and_falls_back_to_full_suite ... ok\ntest adapters::tests::registry_resolves_every_pack_and_preserves_smart_rust_behavior ... ok\ntest cli::tests::a_deleted_folder_is_named_from_pwd_only_when_that_path_is_gone ... ok\ntest command::tests::scrub_marks_every_repo_location_var_for_removal ... ok\ntest command::tests::runner_preserves_invalid_utf8_until_text_is_requested ... ok\ntest adapters::rust::tests::rust_mod_file_maps_to_module_integration_test ... ok\ntest adapters::pack::tests::python_commands_require_explicit_evidence ... ok\ntest context::tests::builtin_artifact_dirs_are_filtered_even_with_empty_config ... ok\ntest context::tests::context_ordering_rules_are_stable ... ok\ntest context::tests::ignore_matching_is_segment_aware_not_substring ... ok\ntest context::tests::multi_segment_rules_match_contiguous_sequence ... ok\ntest adapters::rust::tests::focused_maps_changed_source_to_owning_crate_test ... ok\ntest config::tests::a_config_with_retired_sections_still_loads ... ok\ntest context::tests::safe_to_ignore_filters_changed_paths_by_prefix ... ok\ntest coverage::tests::available_omits_reason ... ok\ntest coverage::tests::statuses_serialize_snake_case ... ok\ntest adapters::rust::tests::rust_read_first_finds_integration_and_sibling_tests ... ok\ntest atomic_write::tests::failure_before_rename_preserves_the_old_file ... ok\ntest git::tests::a_single_remote_not_named_origin_names_the_default_branch ... ok\ntest git::tests::an_answer_that_cannot_be_split_is_not_guessed_at ... ok\ntest git::tests::an_unborn_head_has_no_history_to_read ... ok\ntest git::tests::base_discovery_falls_back_to_common_branch_names ... ok\ntest git::tests::base_discovery_ignores_feature_upstream_and_prefers_trunk ... ok\ntest git::tests::base_discovery_uses_origin_head_before_fallbacks ... ok\ntest atomic_write::tests::the_temp_file_is_staged_apart_from_its_target ... ok\ntest git::tests::empty_branch_diff_is_an_available_observation ... ok\ntest git::tests::failed_branch_diff_is_a_blind_spot_not_an_empty_observation ... ok\ntest git::tests::name_status_keeps_new_path_for_renames ... ok\ntest git::tests::from_a_subdirectory_the_root_is_asked_again ... ok\ntest git::tests::missing_merge_base_degrades_branch_diff_coverage ... ok\ntest git::tests::nul_name_status_preserves_rename_and_copy_origins ... ok\ntest git::tests::nul_porcelain_preserves_control_bytes_and_conflict_spaces ... ok\ntest git::tests::one_rev_parse_names_the_whole_worktree ... ok\ntest git::tests::outside_a_repository_discovery_says_so_with_one_process ... ok\ntest git::tests::parses_ahead_and_behind_the_upstream ... ok\ntest git::tests::parses_branch_and_changes ... ok\ntest git::tests::parses_detached_and_conflict ... ok\ntest git::tests::run_git_observed_distinguishes_exit_and_spawn_failure ... ok\ntest git::tests::parses_rename_and_copy_paths_from_porcelain_v2 ... ok\ntest config::tests::invalid_yaml_is_actionable ... ok\ntest adapters::rust::tests::focused_caps_and_falls_back_to_full_suite ... ok\ntest config::tests::loads_config_context_rules ... ok\ntest graph::tests::a_long_intent_is_cut_and_only_its_first_line_is_shown ... ok\ntest config::tests::loads_and_validates_configured_agents ... ok\ntest config::tests::loads_config_with_defaults ... ok\ntest context::tests::read_first_includes_configured_paths_and_warns_when_missing ... ok\ntest graph::tests::a_proof_took_as_long_as_its_tasks_that_ran_and_a_cached_one_says_so ... ok\ntest context::tests::read_first_lists_configured_docs_before_changed_files ... ok\ntest graph::tests::a_verdict_short_of_passed_is_unknown_when_sykli_could_not_read_all_its_runs ... ok\ntest git::real_git_tests::dirty_leaves_out_generated_tool_state ... ok\ntest graph::tests::a_base_given_as_a_commit_id_is_still_a_tip_with_its_proof ... ok\ntest graph::tests::an_unreadable_session_marker_is_a_warning_not_silence ... ok\ntest graph::tests::a_branch_already_in_the_base_is_not_in_progress ... ok\ntest graph::tests::syklis_answer_says_what_the_gate_is_doing_and_silence_stays_silence ... ok\ntest graph::tests::a_sessions_folder_that_cannot_be_looked_at_is_a_warning ... ok\ntest graph::tests::tips_line_up_right_after_the_graph_and_edges_do_not_widen_it ... ok\ntest graph::tests::an_unknown_proof_and_an_unreadable_review_are_warnings ... ok\ntest graph::tests::a_commit_id_base_that_nothing_points_at_is_still_shown ... ok\ntest graph::tests::a_worktree_with_an_unusual_path_is_still_read ... ok\ntest owned::staging_tests::a_symlinked_staging_directory_is_refused_and_nothing_lands_behind_it ... ok\ntest graph::tests::a_blocking_review_and_a_failed_proof_stand_out_and_a_bad_note_is_not_a_review ... ok\ntest owned::staging_tests::an_emptied_staging_ignore_file_is_repaired_before_the_next_write ... ok\ntest owned::tests::a_file_symlink_is_replaced_not_written_through_and_a_missing_directory_reads_as_not_found ... ok\ntest graph::tests::a_base_that_cannot_be_compared_is_unreadable_not_stale ... ok\ntest owned::tests::a_symlink_anywhere_on_the_way_is_refused_and_nothing_is_created_behind_it ... ok\ntest owned::tests::only_paths_under_toimija_are_accepted ... ok\ntest path_codec::tests::invalid_utf8_round_trips_through_the_encoded_form ... ok\ntest project::tests::a_long_value_is_cut_with_an_ellipsis_and_a_short_one_is_left ... ok\ntest project::tests::a_rename_is_one_change_and_its_old_path_is_not_another ... ok\ntest project::tests::text_wraps_at_words_and_never_runs_past_the_width ... ok\ntest render::tests::budget_preserves_high_value_sections_over_raw_lists ... ok\ntest render::tests::every_configured_read_first_entry_renders_even_past_the_cap ... ok\ntest render::tests::failed_branch_diff_renders_unknown_not_zero ... ok\ntest render::tests::for_diff_markdown_includes_diff_focus_sections ... ok\ntest render::tests::generated_paths_are_counted_apart_from_the_work ... ok\ntest render::tests::json_context_snapshot_is_stable ... ok\ntest render::tests::large_worktree_does_not_starve_later_sections_at_default_budget ... ok\ntest render::tests::long_lists_are_capped_with_honest_remaining_count ... ok\ntest render::tests::markdown_context_snapshot_is_stable ... ok\ntest render::tests::markdown_includes_key_sections ... ok\ntest render::tests::markdown_read_first_lists_configured_docs_then_changed_files_and_tests ... ok\ntest render::tests::recent_commits_absent_renders_unavailable ... ok\ntest render::tests::recent_commits_render_capped_with_oid_and_summary ... ok\ntest render::tests::session_block_renders_identity_on_per_session_packets ... ok\ntest render::tests::session_drift_compares_entry_to_current_git_state ... ok\ntest render::tests::small_budget_preserves_mandatory_context_without_fake_omissions ... ok\ntest render::tests::unset_identity_fields_render_fillable_hint ... ok\ntest render::tests::utc_minute_is_the_civil_date_and_time ... ok\ntest render::tests::workset_contract_renders_on_every_packet ... ok\ntest repo::tests::detects_elixir_repo ... ok\ntest repo::tests::detects_rust_repo ... ok\ntest repo::tests::secondary_extension_detection_obeys_entry_budget ... ok\ntest repo::tests::secondary_walk_honors_configured_exclusions ... ok\ntest owned::tests::removing_a_directory_follows_no_symlink_on_the_way_or_inside ... ok\ntest owned::staging_tests::git_never_lists_a_replacement_in_flight ... ok\ntest repo::tests::secondary_walk_never_follows_symlinks ... ok\ntest atomic_write::tests::concurrent_readers_only_observe_complete_json ... ok\ntest repo::tests::secondary_walk_reports_entry_budget_exhaustion ... ok\ntest repo::tests::secondary_walk_is_bounded_and_suppresses_primary_kind ... ok\ntest session::tests::env_names_the_session_and_its_repository_and_no_packet_file ... ok\ntest session::tests::session_id_is_timestamp_dash_pid ... ok\ntest session::tests::session_id_validation_accepts_minted_ids_and_rejects_traversal ... ok\ntest session::tests::declare_intent_updates_the_marker_and_appends_scope_deduped ... ok\ntest session::tests::end_removes_the_marker_and_returns_what_the_session_declared_while_it_ran ... ok\ntest sessions::tests::a_process_start_is_stable_and_a_later_process_starts_later ... ok\ntest sessions::tests::a_session_seen_within_the_window_is_active_and_after_it_stale ... ok\ntest sessions::tests::empty_worktrees_are_not_grouped_as_shared ... ok\ntest sessions::tests::lone_live_session_warns_about_nothing ... ok\ntest session::tests::open_writes_the_marker_with_the_agent_intent_scope_and_worktree ... ok\ntest sessions::tests::nested_scope_paths_overlap ... ok\ntest sessions::tests::only_two_known_different_starts_prove_another_process ... ok\ntest sessions::tests::overlapping_declared_scope_warns ... ok\ntest sessions::tests::probe_eperm_means_alive_under_another_user ... ok\ntest sessions::tests::probe_esrch_is_the_only_dead_verdict ... ok\ntest sessions::tests::probe_exit_zero_is_alive ... ok\ntest sessions::tests::probe_pins_the_c_locale ... ok\ntest sessions::tests::probe_spawn_failure_is_unknown ... ok\ntest sessions::tests::probe_unrecognized_diagnostics_are_unknown ... ok\ntest sessions::tests::proc_stat_start_counts_fields_after_the_command_name ... ok\ntest sessions::tests::marker_scan_reports_malformed_markers_instead_of_skipping_them ... ok\ntest sessions::tests::prune_removes_only_markers_whose_process_is_provably_gone ... ok\ntest session::tests::touch_surfaces_a_corrupt_marker_instead_of_silently_skipping ... ok\ntest sessions::tests::sibling_prefix_paths_do_not_falsely_overlap ... ok\ntest sessions::tests::two_live_sessions_on_one_branch_warn_descriptively ... ok\ntest sessions::tests::stale_but_open_session_is_flagged ... ok\ntest sessions::tests::unknown_intent_among_branch_siblings_is_flagged ... ok\ntest side::follow::tests::a_shell_is_at_its_prompt_when_its_group_has_the_terminal ... ok\ntest session::tests::touch_stamps_last_seen_and_leaves_a_missing_marker_alone ... ok\ntest side::follow::tests::the_kernel_says_where_a_process_works ... ok\ntest side::look::tests::a_bar_lights_its_share_and_never_hides_a_little ... ok\ntest side::look::tests::a_card_is_as_wide_as_asked_whatever_is_in_it ... ok\ntest side::look::tests::a_click_on_a_repository_that_is_here_picks_it ... ok\ntest side::look::tests::a_failed_gate_names_the_task_that_failed ... ok\ntest sessions::tests::report_keeps_process_evidence_and_leaves_out_only_a_provably_ended_session ... ok\ntest side::look::tests::a_gate_that_is_running_turns_and_the_detail_says_what_sykli_knows ... ok\ntest side::look::tests::a_repository_whose_gate_is_running_turns_its_mark ... ok\ntest side::look::tests::a_repository_is_one_line_and_what_is_unknown_is_a_question_mark ... ok\ntest side::look::tests::a_tip_says_what_every_tool_knows_of_its_branch ... ok\ntest side::look::tests::a_view_that_could_not_all_be_read_says_so_in_its_card ... ok\ntest side::look::tests::a_tool_that_said_nothing_is_named_not_shown_as_an_empty_card ... ok\ntest side::look::tests::agents_show_who_is_live_what_was_written_and_what_is_not_known ... ok\ntest side::look::tests::ohjaas_numbers_are_laid_out_and_an_unexpected_line_is_shown_whole ... ok\ntest side::look::tests::text_is_cut_and_padded_as_characters_and_coloured_after ... ok\ntest side::look::tests::the_band_of_numbers_says_what_is_left_out_and_what_is_not_known_yet ... ok\ntest side::look::tests::the_first_view_keeps_a_tip_to_its_line_except_where_the_shell_is ... ok\ntest side::look::tests::the_name_carries_the_mark_that_turns_and_the_light_that_crosses_it ... ok\ntest side::look::tests::the_view_on_screen_is_lit_and_the_row_of_views_fits_the_pane ... ok\ntest side::look::tests::what_sykli_does_not_say_of_a_gate_is_not_made_up ... ok\ntest side::look::tests::what_needs_a_person_is_said_in_sentences_the_worst_first ... ok\ntest side::look::tests::where_the_shell_is_names_the_files_not_committed ... ok\ntest side::tests::a_click_and_a_turn_of_the_wheel_are_read_and_the_rest_is_not ... ok\ntest side::look::tests::with_little_room_subjects_give_way_first_and_then_tips_are_counted ... ok\ntest side::tests::a_jump_types_cd_only_where_it_can_and_says_what_it_did ... ok\ntest side::tests::a_project_name_cannot_become_shell_or_applescript ... ok\ntest side::tests::a_number_goes_straight_to_its_view ... ok\ntest side::tests::a_repository_is_shown_under_the_smallest_project_that_declares_it ... ok\ntest side::tests::a_terminal_that_cannot_be_asked_says_what_to_run ... ok\ntest side::tests::a_row_is_cleared_before_it_is_written_and_never_after ... ok\ntest side::tests::in_ghostty_the_pane_goes_beside_the_terminal_it_was_typed_in ... ok\ntest side::tests::inside_tmux_open_is_a_toggle_that_keeps_focus ... ok\ntest side::tests::keys_pick_a_repository_open_its_graph_and_come_back ... ok\ntest side::tests::p_steps_through_every_project_and_back_to_all ... ok\ntest side::tests::sykli_says_how_far_ahead_each_branch_is_and_silence_is_not_nought ... ok\ntest side::tests::the_ghostty_pane_is_given_the_path_that_finds_the_other_tools ... ok\ntest side::tests::the_pane_is_told_which_shell_to_follow_and_a_person_is_not ... ok\ntest side::tools::tests::a_partial_read_is_marked_and_a_failure_is_not_an_empty_day ... ok\ntest side::tools::tests::a_time_is_read_as_utc_and_another_offset_is_not_guessed ... ok\ntest side::tools::tests::an_age_is_short_and_an_unreadable_time_is_unknown ... ok\ntest side::tools::tests::ohjaas_summary_and_what_it_flagged_are_kept_as_it_wrote_them ... ok\ntest side::tools::tests::unknown_tokens_stay_unknown_and_never_become_zero ... ok\ntest side::follow::tests::a_directory_belongs_to_the_repository_above_it_or_the_one_it_is_a_worktree_of ... ok\ntest validate::tests::a_declared_sykli_gate_replaces_the_inferred_plan ... ok\ntest validate::tests::explicit_replacement_omits_inferred_validation ... ok\ntest validate::tests::an_unreadable_contract_still_names_the_gate_and_says_why_tasks_are_missing ... ok\ntest validate::tests::repo_config_adds_to_a_declared_gate_and_only_gate_false_removes_it ... ok\ntest validate::tests::repository_validation_is_additive_and_deduplicated ... ok\ntest validate::tests::validation_plan_inferred_for_elixir ... ok\ntest validate::tests::validation_plan_from_config ... ok\ntest validate::tests::validation_plan_inferred_for_rust ... ok\ntest workspace::tests::a_long_role_intent_or_handover_is_cut_to_one_short_line ... ok\ntest workspace::tests::a_file_of_comments_or_nothing_is_an_empty_workspace ... ok\ntest workspace::tests::a_session_folder_counts_only_outside_repositories_and_inside_the_workspace ... ok\ntest worktrees::tests::a_path_is_quoted_only_when_the_shell_would_split_or_expand_it ... ok\ntest worktrees::tests::only_a_gone_upstream_counts_as_gone ... ok\ntest worktrees::tests::the_base_is_origin_head_then_the_remote_default_branch ... ok\ntest worktrees::tests::the_packet_line_is_there_only_when_there_is_something_to_remove ... ok\ntest worktrees::tests::the_porcelain_listing_names_each_worktree_and_its_state ... ok\ntest workspace::tests::head_is_read_as_a_branch_a_detached_id_or_unknown ... ok\ntest side::tests::a_terminal_that_went_away_is_known_and_a_quiet_one_is_not ... ok\ntest side::tests::nothing_is_asked_again_until_a_repositorys_files_move ... ok\ntest graph::tests::branch_names_are_short_whatever_git_is_configured_to_print ... ok\ntest graph::tests::without_the_base_ref_the_graph_says_so_and_still_shows_the_branches ... ok\ntest graph::tests::without_sykli_a_commit_with_no_contract_has_no_gate_and_one_with_it_is_unknown ... ok\ntest graph::tests::a_review_read_against_another_base_is_stale_never_its_level ... ok\ntest graph::tests::the_base_is_shown_however_it_is_named ... ok\ntest graph::tests::reviews_are_read_from_syklis_notes_and_from_no_other_ref ... ok\ntest graph::tests::every_branch_not_in_the_base_is_a_tip_with_its_proof_and_review ... ok\ntest graph::tests::without_a_base_every_branch_is_shown_however_many_there_are ... ok\n\ntest result: ok. 237 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.90s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 8 tests\ntest a_sandbox_traces_its_own_git ... ok\ntest the_identity_costs_one_git_process ... ok\ntest the_reports_find_the_root_once ... ok\ntest handover_costs_two ... ok\ntest the_packet_commands_read_the_worktree_once ... ok\ntest what_the_packet_costs_depends_on_what_there_is_to_read ... ok\ntest finished_worktrees_cost_three_and_a_status_per_candidate ... ok\ntest run_costs_enter_and_one_however_long_the_agent_runs ... ok\n\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.02s\n\n\nrunning 6 tests\ntest a_packet_without_a_handover_has_no_section_for_it ... ok\ntest enter_renders_the_context_packet ... ok\ntest enter_json_is_valid ... ok\ntest enter_inside_a_run_session_names_the_session ... ok\ntest enter_writes_nothing ... ok\ntest a_handover_is_shown_to_the_next_agent_on_entering ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s\n\n\nrunning 6 tests\ntest graph_outside_a_repository_fails ... ok\ntest graph_exits_4_and_says_what_is_missing_when_a_session_marker_is_unreadable ... ok\ntest graph_json_names_its_schema_and_the_tips ... ok\ntest graph_lists_the_branch_and_the_base_with_no_review ... ok\ntest graph_shows_a_session_open_on_the_branch_with_its_intent ... ok\ntest the_base_check_costs_one_git_process_per_reviewed_tip_and_none_otherwise ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.31s\n\n\nrunning 9 tests\ntest top_level_help_shows_the_agent_workflow_and_boundaries ... ok\ntest enter_help_describes_every_flag ... ok\ntest top_level_help_describes_every_subcommand_and_no_other ... ok\ntest run_help_offers_alerts_for_launchers_to_detect ... ok\ntest every_command_the_source_names_exists ... ok\ntest version_names_the_commit_it_was_built_from ... ok\ntest every_subcommand_carries_examples ... ok\ntest every_subcommand_help_says_when_to_use_it ... ok\ntest a_build_names_only_its_own_repositorys_commit ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s\n\n\nrunning 4 tests\ntest intent_outside_a_run_session_fails_with_guidance ... ok\ntest intent_refuses_an_ended_session ... ok\ntest intent_rejects_a_traversal_shaped_session_id ... ok\ntest intent_updates_own_marker_via_the_env_handshake ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\n\n\nrunning 8 tests\ntest full_adapters_outrank_minimum_packs_in_polyglot_repos ... ok\ntest go_repo_gets_the_go_minimum_pack ... ok\ntest terraform_repo_gets_the_terraform_minimum_pack ... ok\ntest unproven_node_commands_are_dropped_with_notes ... ok\ntest python_repo_gets_the_python_minimum_pack ... ok\ntest node_repo_gets_the_node_minimum_pack ... ok\ntest repo_config_still_beats_minimum_inference ... ok\ntest secondary_languages_are_reported_without_changing_the_primary_plan ... ok\n\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s\n\n\nrunning 4 tests\ntest a_failure_is_said_once_and_its_finish_event_waits_for_verbose ... ok\ntest verbose_json_logs_go_to_stderr_and_keep_stdout_parseable ... ok\ntest quiet_mode_suppresses_logs_without_suppressing_stdout ... ok\ntest run_emits_the_command_finish_bookend_with_the_wrapped_exit_code ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s\n\n\nrunning 9 tests\ntest enter_outside_git_repo_fails_clearly ... ok\ntest the_json_packet_carries_the_repo_identity ... ok\ntest the_budget_truncates_markdown_output ... ok\ntest the_packet_reports_a_dirty_repo ... ok\ntest the_json_packet_names_its_schema_and_repo ... ok\ntest the_json_packet_has_stable_ordering_in_real_repo ... ok\ntest the_json_packet_applies_configured_read_first_and_ignore_rules ... ok\ntest enter_identity_prints_exactly_the_identity_document_and_touches_nothing ... ok\ntest toimijas_own_files_are_not_the_repositorys_work ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s\n\n\nrunning 36 tests\ntest an_interrupted_run_still_removes_its_session_marker ... ok\ntest alerts_open_the_prompt_above_the_packet_and_the_briefing_stays_last ... ok\ntest an_unknown_agent_without_task_or_briefing_still_hears_its_packet_was_not_delivered ... ok\ntest an_unknown_agent_is_told_its_briefing_was_not_delivered_and_the_session_records_it ... ok\ntest a_users_own_developer_instructions_survive_and_the_packet_goes_first ... ok\ntest a_flag_where_a_value_belongs_is_a_missing_value_and_nothing_launches ... ok\ntest interrupting_a_running_agent_still_removes_its_session_marker ... ok\ntest alerts_reach_idle_codex_and_sessions_outside_a_repository ... ok\ntest codex_receives_the_same_handshake_in_argv_inside_and_outside_repositories ... ok\ntest alerts_are_capped_near_a_kilobyte_and_an_unknown_agent_is_told_it_missed_them ... ok\ntest run_ends_the_session_when_the_child_fails_to_launch ... ok\ntest run_banners_env_var_only_delivery_for_unknown_agents ... ok\ntest run_does_not_execute_the_validation_plan ... ok\ntest opencode_run_gets_the_packet_as_its_message ... ok\ntest run_enters_then_launches_the_command ... ok\ntest run_exit_summary_reports_consumption ... ok\ntest a_briefing_may_start_with_a_hyphen_and_a_blank_one_is_dropped ... ok\ntest run_hands_the_child_a_per_session_handshake ... ok\ntest run_inlines_the_packet_for_an_agent_configured_in_repo_yaml ... ok\ntest run_inlines_the_packet_behind_a_configured_flag ... ok\ntest run_inlines_the_packet_into_a_known_agents_launch_prompt ... ok\ntest run_inlines_the_packet_for_gemini ... ok\ntest run_exits_with_the_wrapped_command_status ... ok\ntest pi_and_opencode_get_the_packet_in_their_launch_prompt ... ok\ntest run_launches_without_an_intent_and_says_none_was_given ... ok\ntest run_intent_reaches_the_packet_and_ends_with_the_session ... ok\ntest run_launches_mid_merge_and_the_packet_says_so ... ok\ntest run_launches_with_conflicted_files_and_the_packet_says_so ... ok\ntest idle_codex_gets_context_without_a_startup_message ... ok\ntest run_leaves_no_marker_or_packet_behind ... ok\ntest run_takes_the_agent_and_its_arguments_without_a_separator ... ok\ntest run_preserves_signal_termination_as_128_plus_signal ... ok\ntest the_equals_form_passes_any_text_even_a_flags_name ... ok\ntest run_launches_mid_rebase_and_the_packet_says_so ... ok\ntest run_takes_the_flags_ohjaa_launches_with_and_sessions_reports_what_it_reads ... ok\ntest the_exit_summary_does_not_count_toimijas_own_files ... ok\n\ntest result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.94s\n\n\nrunning 6 tests\ntest sessions_outside_a_repo_lists_the_state_directory_and_says_so ... ok\ntest run_outside_a_repo_refuses_what_needs_one_before_opening_a_session ... ok\ntest in_a_deleted_folder_every_command_says_so_once_and_starts_nothing ... ok\ntest a_known_agent_gets_its_task_and_no_packet_outside_a_repo ... ok\ntest run_outside_a_repo_opens_a_visible_session_and_leaves_no_folder_behind ... ok\ntest an_unknown_agent_outside_a_repo_is_told_its_briefing_was_not_delivered ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n\nrunning 11 tests\ntest a_healthy_scan_reports_available_coverage ... ok\ntest lists_a_live_marker_with_its_intent_and_scope ... ok\ntest a_session_not_seen_for_ninety_minutes_is_stale_and_warned ... ok\ntest a_malformed_sibling_marker_is_visible_not_silent ... ok\ntest a_session_whose_process_is_gone_is_not_listed ... ok\ntest run_removes_the_markers_of_sessions_that_ended_without_removing_them ... ok\ntest a_run_reads_as_live_while_it_runs_and_leaves_no_marker ... ok\ntest a_worktree_does_not_list_itself ... ok\ntest sessions_lists_the_finished_worktrees_and_only_those ... ok\ntest sessions_says_how_to_remove_each_and_removes_nothing ... ok\ntest the_packet_counts_finished_worktrees_in_one_line ... ok\n\ntest result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.22s\n\n\nrunning 35 tests\ntest dependency_read_gaps_cannot_forge_packet_headings ... ok\ntest a_project_that_is_not_declared_is_refused_with_the_ones_that_are ... ok\ntest a_workspace_without_projects_prints_no_projects_section ... ok\ntest dependency_evidence_handles_locks_comments_credentials_and_partial_reads ... ok\ntest dependency_read_limits_and_unresolved_declarations_remain_visible ... ok\ntest a_relationship_names_its_contract_and_says_when_a_file_is_missing ... ok\ntest git_named_mix_packages_do_not_hide_locked_git_sources ... ok\ntest a_repository_with_an_open_session_is_listed_first_with_that_session ... ok\ntest declared_connections_and_manifest_dependencies_are_distinct_and_cited ... ok\ntest an_empty_workspace_file_is_a_workspace_and_an_unknown_field_is_named ... ok\ntest enter_in_a_workspace_prints_the_workspace_packet ... ok\ntest outside_a_repository_and_a_workspace_enter_fails_and_names_the_way_in ... ok\ntest relationship_text_cannot_forge_packet_headings ... ok\ntest projects_say_what_each_group_of_repositories_is ... ok\ntest enter_in_a_workspace_prints_the_packet_and_writes_nothing ... ok\ntest ambiguous_git_urls_are_gaps_without_credential_fragments ... ok\ntest side_with_no_workspace_says_how_to_make_one ... ok\ntest malformed_git_locks_are_gaps_not_locked_dependencies ... ok\ntest the_json_packet_names_its_schema_and_holds_the_same_facts ... ok\ntest a_broken_workspace_file_does_not_break_a_repository_packet ... ok\ntest the_nearest_workspace_file_above_the_current_directory_wins ... ok\ntest unsupported_git_lock_sources_are_read_gaps ... ok\ntest unused_cargo_patches_and_workspace_templates_are_only_candidates ... ok\ntest a_linked_worktree_elsewhere_is_told_what_its_repository_is_part_of ... ok\ntest workspace_sessions_keep_their_declared_scope ... ok\ntest inside_a_repository_the_repository_wins_over_a_workspace_above_it ... ok\ntest a_repository_the_workspace_says_nothing_about_gets_no_project_section ... ok\ntest inside_a_member_repository_the_packet_says_what_it_is_part_of ... ok\ntest without_sykli_proof_is_unknown_never_a_pass ... ok\ntest run_in_a_folder_with_no_workspace_file_is_as_it_was ... ok\ntest run_in_a_workspace_puts_the_workspace_packet_in_the_launch_prompt ... ok\ntest graph_in_a_workspace_shows_each_repository_of_a_project_as_it_stands ... ok\ntest side_in_a_member_repository_shows_its_workspace_and_stays_narrow ... ok\ntest the_workspace_packet_starts_no_git_process_however_many_repositories ... ok\ntest the_project_section_costs_a_repository_packet_no_git_process ... ok\n\ntest result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s\n\n\nrunning 2 tests\ntest a_relative_include_resolves_to_the_contract_spelling ... ok\ntest every_included_file_is_an_input_of_the_tasks_that_compile_it ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 4 tests\ntest readme_states_the_git_state_thesis ... ok\ntest readme_states_git_is_the_substrate ... ok\ntest the_docs_check_refuses_what_help_does_not_have ... ok\ntest every_command_and_flag_the_docs_show_exists ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest git_at_scrubs_the_redirecting_environment ... ok\ntest a_child_git_never_sees_the_repository_its_environment_names ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s\n\n\nrunning 20 tests\ntest build_artifacts_are_filtered_live_without_config ... ok\ntest changed_surface_falls_back_to_working_tree_without_a_base ... ok\ntest detached_head_warns_and_renders ... ok\ntest committed_branch_change_appears_in_surface_with_clean_tree ... ok\ntest adversarial_git_paths_round_trip_without_forging_markdown ... ok\ntest ahead_and_behind_are_unknown_with_nothing_to_compare_against ... ok\ntest context_reads_the_changed_file_then_its_companion_test_first ... ok\ntest branch_surface_uses_trunk_not_feature_upstream ... ok\ntest conflict_json_keeps_index_stages_for_a_spaced_path ... ok\ntest staged_rename_keeps_old_and_new_paths_in_json ... ok\ntest staged_file_appears_in_context ... ok\ntest unborn_branch_reports_head_and_merge_base_unavailable ... ok\ntest the_validation_plan_is_printed_not_run ... ok\ntest untracked_file_warns ... ok\ntest working_tree_dirt_at_base_is_not_labelled_branch_diff ... ok\ntest read_first_keeps_the_configured_docs_first_on_a_wide_branch ... ok\ntest a_shallow_repository_leaves_ahead_and_behind_unknown ... ok\ntest without_an_upstream_ahead_and_behind_use_the_remote_default_branch ... ok\ntest ahead_and_behind_are_counted_against_the_upstream_without_fetching ... ok\ntest a_remote_not_named_origin_is_the_base_and_counts_ahead_and_behind ... ok\n\ntest result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s\n\n\nrunning 2 tests\ntest an_import_inside_code_does_not_count ... ok\ntest claude_code_loads_agents_md_and_both_stay_small ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 4 tests\ntest json_stdout_stays_parseable_when_diagnostics_are_enabled ... ok\ntest public_json_preserves_staged_unstaged_and_untracked_intent ... ok\ntest identical_context_json_has_stable_semantic_ordering ... ok\ntest an_interrupted_merge_is_visible_in_the_packet ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s\n\n\nrunning 4 tests\ntest a_symlinked_session_dir_is_refused_by_intent ... ok\ntest a_symlinked_sessions_dir_is_refused_by_run ... ok\ntest a_symlinked_toimija_dir_is_refused_by_every_writer ... ok\ntest an_ended_session_behind_a_symlink_is_never_removed_through_it ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+      "stdout_truncated": false,
+      "stdout_bytes_dropped": 0,
+      "stderr": "    Blocking waiting for file lock on build directory\n   Compiling memchr v2.8.2\n   Compiling regex-syntax v0.8.11\n   Compiling once_cell v1.21.4\n   Compiling anstyle v1.0.14\n   Compiling cfg-if v1.0.4\n   Compiling utf8parse v0.2.2\n   Compiling serde_core v1.0.228\n   Compiling libc v0.2.186\n   Compiling colorchoice v1.0.5\n   Compiling is_terminal_polyfill v1.70.2\n   Compiling anstyle-query v1.1.5\n   Compiling itoa v1.0.18\n   Compiling anstyle-parse v1.0.0\n   Compiling zmij v1.0.21\n   Compiling lazy_static v1.5.0\n   Compiling hashbrown v0.17.1\n   Compiling strsim v0.11.1\n   Compiling tracing-core v0.1.36\n   Compiling pin-project-lite v0.2.17\n   Compiling winnow v1.0.5\n   Compiling log v0.4.33\n   Compiling anstream v1.0.0\n   Compiling clap_lex v1.1.0\n   Compiling aho-corasick v1.1.4\n   Compiling equivalent v1.0.2\n   Compiling errno v0.3.14\n   Compiling clap_builder v4.6.0\n   Compiling sharded-slab v0.1.7\n   Compiling tracing-log v0.2.0\n   Compiling tracing v0.1.44\n   Compiling indexmap v2.14.0\n   Compiling signal-hook-registry v1.4.8\n   Compiling toml_parser v1.1.5+spec-1.1.0\n   Compiling num-traits v0.2.19\n   Compiling thread_local v1.1.9\n   Compiling ryu v1.0.23\n   Compiling predicates-core v1.0.10\n   Compiling unsafe-libyaml v0.2.11\n   Compiling toimija v0.9.0 (/Users/yair/projects/_worktrees/toimija-align-landing-policy)\n   Compiling smallvec v1.15.2\n   Compiling nu-ansi-term v0.50.3\n   Compiling signal-hook v0.3.18\n   Compiling thiserror v2.0.18\n   Compiling difflib v0.4.0\n   Compiling float-cmp v0.10.0\n   Compiling normalize-line-endings v0.3.0\n   Compiling bitflags v2.13.0\n   Compiling termtree v0.5.1\n   Compiling getrandom v0.4.3\n   Compiling wait-timeout v0.2.1\n   Compiling fastrand v2.4.1\n   Compiling predicates-tree v1.0.13\n   Compiling rustix v1.1.4\n   Compiling regex-automata v0.4.14\n   Compiling serde v1.0.228\n   Compiling serde_spanned v1.1.3\n   Compiling serde_json v1.0.150\n   Compiling toml_datetime v1.1.3+spec-1.1.0\n   Compiling camino v1.2.3\n   Compiling toml v1.2.1+spec-1.1.0\n   Compiling clap v4.6.1\n   Compiling tempfile v3.27.0\n   Compiling tracing-serde v0.2.0\n   Compiling serde_yaml v0.9.34+deprecated\n   Compiling matchers v0.2.0\n   Compiling regex v1.12.4\n   Compiling bstr v1.12.1\n   Compiling tracing-subscriber v0.3.23\n   Compiling predicates v3.1.4\n   Compiling assert_cmd v2.2.2\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.76s\n     Running unittests src/lib.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/toimija-b2910ecb84292b80)\n     Running unittests src/main.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/toimija-731704b6f16712c7)\n     Running tests/cli_budgets.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_budgets-f2e988582f48458d)\n     Running tests/cli_enter.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_enter-8df7224f8e8445a8)\n     Running tests/cli_graph.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_graph-43018ef606048c82)\n     Running tests/cli_help.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_help-7593fed6574f4a11)\n     Running tests/cli_intent.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_intent-3cb7bf5696b3dd78)\n     Running tests/cli_langs.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_langs-bc346a8d6e5b4d6c)\n     Running tests/cli_logging.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_logging-fb95d1459be2794f)\n     Running tests/cli_packet.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_packet-a6e94b7826d6e187)\n     Running tests/cli_run.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_run-f3117a0914387c13)\n     Running tests/cli_run_outside.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_run_outside-62b0412aa684f951)\n     Running tests/cli_sessions.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_sessions-a8cd2e218ad0e8da)\n     Running tests/cli_workspace.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/cli_workspace-266233bb9c1f8948)\n     Running tests/contract.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/contract-2f7fc8fb03d92dd9)\n     Running tests/docs.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/docs-a5226d609c099cbe)\n     Running tests/git_isolation.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/git_isolation-e95701e6a1d90eb0)\n     Running tests/git_state.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/git_state-cbb1b6991e4b5ac4)\n     Running tests/instructions.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/instructions-427d8666a65cb592)\n     Running tests/qa_p0.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/qa_p0-c4cf0c8e54e9823b)\n     Running tests/symlink_escape.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/symlink_escape-1a8a9b60fe0b2f40)\n   Doc-tests toimija\n",
+      "stderr_truncated": false,
+      "stderr_bytes_dropped": 0,
+      "stdout_digest": "dcacc510799bd84d11d9abb1fb1beb3882493960be5bb17405508cd269f77613",
+      "stderr_digest": "7c144d0edec81f1b61a55a93a33ed88e3c30d42b7e15e4e473228ac48a370bbc",
+      "output_digests": {},
+      "outcome": "passed",
+      "importable": true,
+      "class": null,
+      "retryable": false,
+      "source": "task",
+      "error": null,
+      "provenance": null,
+      "inputs": {
+        ".cargo/config.toml": {
+          "sha256": "c620b310efdf7c5c1f0debe7013840f8832ef6ff1beb0a49a6bc316bff845e51",
+          "mode": 0,
+          "object": "100644 22713dd48a2a1643edfe3d789993f5ab0cd44a3c"
+        },
+        ".github/workflows/ci.yml": {
+          "sha256": "1d9994be2532dae43b25b04cbb2189b6187a78c908305c4acc75322b708751de",
+          "mode": 0,
+          "object": "100644 8ef7409d4a1fa7883b0f3bfd5416d1611a33dbc3"
+        },
+        ".github/workflows/release.yml": {
+          "sha256": "53a2b66a2b205bfa5821a6d52f06b1c8e3533e998d9707966c44bb12f7a52cce",
+          "mode": 0,
+          "object": "100644 ad9663c8035df1e697fddacbe8472c8a6e27a816"
+        },
+        ".gitignore": {
+          "sha256": "b7a349ca77902c5a0363d494eb4e35f188ff9fa68f05a5c47d5b2b315edb5508",
+          "mode": 0,
+          "object": "100644 dfb2f637fbd9287668d2a73681e4c1226afa0b15"
+        },
+        ".toimija/repo.yaml": {
+          "sha256": "1f8df71a151481200fa8478fc27a0a08a88782ee6ee8223df25dfbaa677888f1",
+          "mode": 0,
+          "object": "100644 ffe1ad5d7895fc9b048719187c28fa37b46874c2"
+        },
+        "AGENTS.md": {
+          "sha256": "4caa64ec1b187a3e81d44f27c56a039be86d7facb048691aa73a3e1ee3e15c82",
+          "mode": 0,
+          "object": "100644 1204fd5783f4dc5860f102846d5b90f9b960b99f"
+        },
+        "CLAUDE.md": {
+          "sha256": "336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49",
+          "mode": 0,
+          "object": "100644 43c994c2d3617f947bcb5adf1933e21dabe46bb5"
+        },
+        "Cargo.lock": {
+          "sha256": "1f104df1e234729cec4458e69276813da48ced1e18e6b549238b3bc2f864be3d",
+          "mode": 0,
+          "object": "100644 7a87f8b5539dc9f5e35cc1739ad6b4b6135ec95b"
+        },
+        "Cargo.toml": {
+          "sha256": "d3d4ecedcbc5e75635dee19d3ba388786dbf5d84c352f041fd79f83865e24768",
+          "mode": 0,
+          "object": "100644 58b41db3d0e5fbcdd174c6b2070d33f846c2b5fa"
+        },
+        "LICENSE": {
+          "sha256": "58785fba262d6b8f74f7f0ed9a3c94769bd75d9f88a20d6223977134cf118efc",
+          "mode": 0,
+          "object": "100644 bc7b079a19756d059329c94f45b32f63555b4141"
+        },
+        "README.md": {
+          "sha256": "e94c177bc19cd276e1dae00a418e3314b51fe250aafc16aae9ae2eba50c4157e",
+          "mode": 0,
+          "object": "100644 dc2d40fbd33e60d7adc3821d5b6be7e9d81bfca8"
+        },
+        "build.rs": {
+          "sha256": "6ff98566922aeba797a34a774f3931696a29d328305bd3a355d858b9ba7e1d18",
+          "mode": 0,
+          "object": "100644 2110175921c3d87e62c417cda2902fcdcfd75783"
+        },
+        "docs/assets/loop.svg": {
+          "sha256": "ee3e66b2d349e8ade95edc7d463925e6d2a9f9c1f16787f6b2c863367be22c8d",
+          "mode": 0,
+          "object": "100644 dfbb9351cfdd85645ab7ec7a1a91f2c67f64eaef"
+        },
+        "docs/assets/see-it.svg": {
+          "sha256": "55654ab46f50d3c23f3072b1b4eab09fad487807b6228400d1391f6a097ddf9f",
+          "mode": 0,
+          "object": "100644 9f63f05cbd76f002270e531c6d7412713dfbb2c4"
+        },
+        "docs/assets/toimija.svg": {
+          "sha256": "028a31349536b1f676f632348822b141a231f8c3244b66efbbfbdaca9edd9318",
+          "mode": 0,
+          "object": "100644 6ebbe9b2fa5654076a1f844b5e65056e3e81dd24"
+        },
+        "docs/first-loop.md": {
+          "sha256": "3c655f8f9144d1119978f5942a628e9ae55b8685ea2c44ae76877a0cc05254e8",
+          "mode": 0,
+          "object": "100644 beaf57c2527ef9823a39e126ee64110b47d3b5f2"
+        },
+        "docs/reference.md": {
+          "sha256": "ef1a7f5e100a2a06d6a1a03a58b062af801083347d0aaed98fff8659fbf6c590",
+          "mode": 0,
+          "object": "100644 3968c048a5858b33ce97c5100e140acc7947332d"
+        },
+        "fixtures/elixir_repo/lib/fixture_elixir_repo.ex": {
+          "sha256": "3c100f0f6081c0ba318e1dcf0b6cbd747aebb5fdb1300fe7c6f04c9e77029132",
+          "mode": 0,
+          "object": "100644 8d6bea0e3d4e5d9841fadc6f15564600d6d9f40d"
+        },
+        "fixtures/elixir_repo/mix.exs": {
+          "sha256": "da86ae4737e5efd690f884a8a233a33c1ea4a86a6514c629be758e1632c6f8a4",
+          "mode": 0,
+          "object": "100644 ef5f12f7572d2d8614b36be92ddf0d421dc40ba3"
+        },
+        "fixtures/rust_repo/Cargo.toml": {
+          "sha256": "60ff3da58cd7d6341db07c55e18422cc46bd7afb20c87ace80d2431f0fdd31e6",
+          "mode": 0,
+          "object": "100644 ae6f40057e59a80e81bad57e149c23b694f43cb9"
+        },
+        "fixtures/rust_repo/src/lib.rs": {
+          "sha256": "3cc6c1ab6ee629a0c6eed3ed5e22c13d62659a18bbf556351578d07cd5f2bf7e",
+          "mode": 0,
+          "object": "100644 6906932feb5eea110e95e107174ae70f84009abd"
+        },
+        "install.sh": {
+          "sha256": "18a84f973ca509e78910cfea8e403654f6f14f07205345af632cbda7a73e5634",
+          "mode": 73,
+          "object": "100755 71563dc238848fbbcbd4ba5bba7bae23df26a3f9"
+        },
+        "installer/test.sh": {
+          "sha256": "75e9cfa75bc116727a1d4d40e1d1dae0a861abdc5f4353caee1a8ab7cba2be26",
+          "mode": 0,
+          "object": "100644 80638c1c40c7acc25b6a5f72ccc0fac7fced6078"
+        },
+        "rust-toolchain.toml": {
+          "sha256": "65bbb4ce11e08541b3f86e650602a9b3996dadaa5722822dcd7ae5c6c2af806b",
+          "mode": 0,
+          "object": "100644 ec7f985f520283460045dfc58ec8001d72dc1efa"
+        },
+        "src/adapters/agents.rs": {
+          "sha256": "bea7001dfdf0a345e9271a0c049ff8c4476d4815a71d2ee1a7d15c27402a01fc",
+          "mode": 0,
+          "object": "100644 56b858a464aeb133fc14c429dadd938da5738a38"
+        },
+        "src/adapters/elixir.rs": {
+          "sha256": "9714c698152ea405f646dc4326d69ea5d369a065348ed9c0b04a3dae48f77343",
+          "mode": 0,
+          "object": "100644 4d575bd5675f557bb59e4d4586777c8e04ac06d5"
+        },
+        "src/adapters/generic.rs": {
+          "sha256": "a5eefe783bfd1caffe26c7603da64e358094b4917d32f66e1de4b1afb1681be5",
+          "mode": 0,
+          "object": "100644 781bfe0acc029059a398f75a2707d98f3e854a0a"
+        },
+        "src/adapters/mod.rs": {
+          "sha256": "a6859cb4e1359c24fc4241473d9375044324c51d26d586b70a1c29a09315f9e2",
+          "mode": 0,
+          "object": "100644 17b38b7064197bb99090e76da3f5dba66f70fec0"
+        },
+        "src/adapters/pack.rs": {
+          "sha256": "6f2d09d9a7a436f0b0c5df9574bff1c66bc4c150ed615eb14d6e34e647271a7e",
+          "mode": 0,
+          "object": "100644 ada2e6befb58d4035f57972300d49ef86717c4e9"
+        },
+        "src/adapters/rust.rs": {
+          "sha256": "4ca20759c62786affaa36293bdbb0baa5a1e2f81059056eb5999d4749016c842",
+          "mode": 0,
+          "object": "100644 153202eaeac1327137f5eeebc6343bfe45e44210"
+        },
+        "src/atomic_write.rs": {
+          "sha256": "8d568acb211dfbe6a9b0aaf10941b34308409c5cc7fe126210bd6253f9435419",
+          "mode": 0,
+          "object": "100644 5e4fba79bfd7b4f49203889e2b9b6c4552d7e45f"
+        },
+        "src/cli.rs": {
+          "sha256": "d88560788f601de2f1724648079bf3f34727fd19ea8ed6d551950a0f7185aba3",
+          "mode": 0,
+          "object": "100644 68b21784137be4d8d38d4b3abda01cb3f1940652"
+        },
+        "src/command.rs": {
+          "sha256": "c5e132751e6d7dba8d1598848e53ed8bc2e5c01085b7a8c5bbafde2f7b5f1ed8",
+          "mode": 0,
+          "object": "100644 9aa1880432ea107d65757c1da28db194d8899901"
+        },
+        "src/config.rs": {
+          "sha256": "3933ebb0301a1d4e021a3c2f95f9e9307fd4848539770521df2b70bc3d17f326",
+          "mode": 0,
+          "object": "100644 4d1139055cd12ac9f494d6144d0b0f967cb03eef"
+        },
+        "src/context.rs": {
+          "sha256": "172157cad49c3499f704be3c0aa097918c32da64ac7ce250cfbd86f4f98fa17c",
+          "mode": 0,
+          "object": "100644 d91e7eedd2bfeec369f15c9b9fc2562cd3cb6d71"
+        },
+        "src/coverage.rs": {
+          "sha256": "29f5df165f479f293cc4db03fa78ae7b5932f38080f76b7aca3a47ca8013f657",
+          "mode": 0,
+          "object": "100644 168a9a3706ba4997085aa1f9a76e2873ec726335"
+        },
+        "src/error.rs": {
+          "sha256": "18552842cf6373f36d0000942f3e4685fef031d8546969f77b7745ad0b3f3ac2",
+          "mode": 0,
+          "object": "100644 4a89196047c45476868cea54019921190aedfd55"
+        },
+        "src/git.rs": {
+          "sha256": "05557ba9f5dc40407e3e53bd1f65e8f4751635f8ef9a82446b9520625ae2161c",
+          "mode": 0,
+          "object": "100644 f5079135cc416127a56b7b653222f32b283dd2ab"
+        },
+        "src/graph.rs": {
+          "sha256": "b00440542d61341de10925787a4f1e5ff119419c4df9934fcd12e32beb1f3101",
+          "mode": 0,
+          "object": "100644 dd97a0b149f5eee50bf01b00de5ba12c9961cf69"
+        },
+        "src/lib.rs": {
+          "sha256": "96ca35e72a2f597fc08122b0732b17e9671d2a775959516fc720d9819d8bedcd",
+          "mode": 0,
+          "object": "100644 39416b15f5df8edd9b46870ba09818a8a5d68f15"
+        },
+        "src/logging.rs": {
+          "sha256": "0fa9d9aafaa83e047150ca00e0e9e1d2edd418ac7ce477bda37a62e837ceacc2",
+          "mode": 0,
+          "object": "100644 bb2c9cb67d142933e11a2a0bc4e96e225a75ac4e"
+        },
+        "src/main.rs": {
+          "sha256": "ebe50baee5d6672ab900d0860c4b2535d614a6722d2ee33428b6fcb939bed116",
+          "mode": 0,
+          "object": "100644 6a00bc6a1bdae20e74eea00c35dcc0ef2e894ee3"
+        },
+        "src/owned.rs": {
+          "sha256": "52da4fac46d3ca748c2c12033bbf8c7d7e6d4c1cde4a4f75653fea053749d468",
+          "mode": 0,
+          "object": "100644 54b69568b6b822b1b31b537bc0c2a5b9606bfd6a"
+        },
+        "src/path_codec.rs": {
+          "sha256": "66f6b9133ea1731384e05e2e409938ca7d3a4c45576895ce0f9c160dc17f72d8",
+          "mode": 0,
+          "object": "100644 98fd7df8f46f6ca31e17a78b1112fefd0428d11f"
+        },
+        "src/project.rs": {
+          "sha256": "ec09dbab684d38adff530ac5989d3db23c7fdb4d4bbedcde86ece1b32a9526bb",
+          "mode": 0,
+          "object": "100644 9493a06975a099780a49a4d5b282ffcf449f143b"
+        },
+        "src/render.rs": {
+          "sha256": "bc5c307acc572b8df1ba471868a5909fd94b254782dbfcabd01846e0b6982b38",
+          "mode": 0,
+          "object": "100644 176512642e7cb397c259cca66aeec6249507f418"
+        },
+        "src/repo.rs": {
+          "sha256": "6c88f0336b7324d4bf679bc918af47d64ebed254b78ba6b6e2153fbea513b228",
+          "mode": 0,
+          "object": "100644 aed459875ac44d68cfc8697b6c36c2060c0e84a6"
+        },
+        "src/session.rs": {
+          "sha256": "0dc37137065e05e29075911ce766346cef4c8308de3d03bdeddb6553f939ff8f",
+          "mode": 0,
+          "object": "100644 6b03412016eb5799b1183b27aae39224b7b05077"
+        },
+        "src/sessions.rs": {
+          "sha256": "31af708c5b21e432a746e5f3352d6ef928c815946f7ef69a74df34612b0010ff",
+          "mode": 0,
+          "object": "100644 96cf0df5837170a19f68c20869d58bfbe454f617"
+        },
+        "src/side.rs": {
+          "sha256": "904c547f8aaf20c773b56827763d6cceef938880bc7e04fc7a2d8369b7c52ae2",
+          "mode": 0,
+          "object": "100644 eb54587bcf2b7054dc172c668b19faf74acad9f4"
+        },
+        "src/side/follow.rs": {
+          "sha256": "a6f5454dfd62e0cf704168ca42759ce598ea19a8f4144a29cd79e1250af3ca71",
+          "mode": 0,
+          "object": "100644 aec96a321a403afab4e1cb010fef3ad073afa556"
+        },
+        "src/side/look.rs": {
+          "sha256": "ee1285814767375b8b877dc1351f3e3ea9be9bee2ca8bdec034a8e51dbd597a5",
+          "mode": 0,
+          "object": "100644 819dce274c38b528a27cc9916d72abad42327f91"
+        },
+        "src/side/tools.rs": {
+          "sha256": "e8f876b627a585458e650ae3f67c6fc28c6041f630578efa440671c72ce2fd06",
+          "mode": 0,
+          "object": "100644 50196cd39c992793982728227e360432cada9284"
+        },
+        "src/validate.rs": {
+          "sha256": "2c0ced442d3313bcd15da29b3311d2514c66c5b4877dc63b6700a3693964ee5d",
+          "mode": 0,
+          "object": "100644 7500d9a6c9b59cfe7fda1b9db89137b61cc11b06"
+        },
+        "src/workspace.rs": {
+          "sha256": "e64732dc3a6f6041f939c044795f955de2f3c872450750decbf358d89c85d71e",
+          "mode": 0,
+          "object": "100644 3533903ee74351345d49be42c70edf48990d9ac6"
+        },
+        "src/workspace/relationships.rs": {
+          "sha256": "db602501032c3cce0edc2bc95ec908368d38f4f00a0aedd579108015ce45d3a2",
+          "mode": 0,
+          "object": "100644 7da5c388b52c6b2460f87dde4fadaf98fb296027"
+        },
+        "src/worktrees.rs": {
+          "sha256": "685f6bf1c0c72f0165160bf8138d4d2624007336b4ea39f95f82c04e1d606260",
+          "mode": 0,
+          "object": "100644 c99161eb929c4ccab63a9596070dc7aca6a6d96d"
+        },
+        "tests/cli_budgets.rs": {
+          "sha256": "080bf46fd2542644e5a698084030454f47fa086b89c85ddfc22cb32a20498b3e",
+          "mode": 0,
+          "object": "100644 3be3ea4fc12981c59262e99ea2986b7a0771f526"
+        },
+        "tests/cli_enter.rs": {
+          "sha256": "ce9fdae7a95e02d11a64476cf2a6fe95765450ad8ed2d73d91f7148019adae0d",
+          "mode": 0,
+          "object": "100644 a28709034d3fc92bd3e138c7800b19b23354ce6a"
+        },
+        "tests/cli_graph.rs": {
+          "sha256": "e806b515ee5ad288e408ad1e2687dfc89048fa6ebf9e517b8d115e95a203039c",
+          "mode": 0,
+          "object": "100644 7a45ba3269b799132a8606af30d4a73fc48a2d09"
+        },
+        "tests/cli_help.rs": {
+          "sha256": "85686a3fcc3138a49725e804d08699a2c3e59b1592851fa4deb51308f3ff4295",
+          "mode": 0,
+          "object": "100644 adf756e3cef2ec25c2a4653e1afda2c92f10c10f"
+        },
+        "tests/cli_intent.rs": {
+          "sha256": "02c4a0f57552180afffd6591be46ab1f538dd1361d0ae27dac2888e75df7d8a3",
+          "mode": 0,
+          "object": "100644 cf48c15afbcd674d7971891b440db5bd20b5d083"
+        },
+        "tests/cli_langs.rs": {
+          "sha256": "46ebe78803ffac2fe9368a4a56f4b972675a6ea26d49919e48a74d8a1e5a4190",
+          "mode": 0,
+          "object": "100644 10da5b5857b30f6f177d092ee228d76edce91054"
+        },
+        "tests/cli_logging.rs": {
+          "sha256": "1ce176287da43a540388b40f8623634acdcf5076d85d6009c9ab86e043aba755",
+          "mode": 0,
+          "object": "100644 59d5a31b157eac7471b7a496c6d160625ff93ece"
+        },
+        "tests/cli_packet.rs": {
+          "sha256": "57f2c990889723f8129ec4f391ce24c4e3abcee99102023fe6fac89e7fc7669e",
+          "mode": 0,
+          "object": "100644 18ed1458434608ef934bbda0c60d131df27a2d14"
+        },
+        "tests/cli_run.rs": {
+          "sha256": "4203486e7e720d6c22e0736af41e89b2f26bcacc2ff756b0eaf6a3f56a96e9cb",
+          "mode": 0,
+          "object": "100644 52ddbef2e2925b6eb8af4f8654cf336a59159d1d"
+        },
+        "tests/cli_run_outside.rs": {
+          "sha256": "fa08562c50c860a48fc40a2165f008ef2a5ebc2f79d1569ebfaacfa9ccb21793",
+          "mode": 0,
+          "object": "100644 835b6d6357804416f71833eca4c6c513084dfebf"
+        },
+        "tests/cli_sessions.rs": {
+          "sha256": "e9686b84c86a8ee186becdbbbb7023a107c334e6eeff05aeedd23f34f8362cc2",
+          "mode": 0,
+          "object": "100644 94ecd9abf93e7d0d6d743cb6bf8c7d5330bf837b"
+        },
+        "tests/cli_workspace.rs": {
+          "sha256": "36e28784d387992c159987472619e4d045d09b18fd144597820fd01ba9d4ae62",
+          "mode": 0,
+          "object": "100644 3526d9dfa6450d074cc64ee648d41c81eb28c9ff"
+        },
+        "tests/common/fixture.rs": {
+          "sha256": "93949ff6564dbfdabc7769b0840ffb8e41a773f0b89347a03b813690bf50a7a9",
+          "mode": 0,
+          "object": "100644 fb9910881b7c118f5633a5ea079401f42f90996e"
+        },
+        "tests/common/mod.rs": {
+          "sha256": "75a124d29197a207b2a36c48da7dbb67f8b22e06bed0858b18ecea5aa25ffdc8",
+          "mode": 0,
+          "object": "100644 34696c55cc3f2f0944b02347e6cc4b0411f2294b"
+        },
+        "tests/common/scenarios.rs": {
+          "sha256": "d227622d55bea3fceedf66acd637bd745ff6ff804e324ba55f49142a0292905d",
+          "mode": 0,
+          "object": "100644 44d1b0f870a1f98e9183f171f3eac20e6e7b756a"
+        },
+        "tests/contract.rs": {
+          "sha256": "c7d6b714bb524bca9c0929e92c5c5d73c5b5ccda0d8c6b7f2ab80d88b5b80552",
+          "mode": 0,
+          "object": "100644 b91b9fa7d81eaa37e77ef542d2ed3c80bb019e62"
+        },
+        "tests/docs.rs": {
+          "sha256": "55dab418aea5c035cf40160da4d6529a35054dc7b9583837515a6fd0faf4091b",
+          "mode": 0,
+          "object": "100644 1bb55609fa3deb93d9b36a4695c785029cb2d5cf"
+        },
+        "tests/git_isolation.rs": {
+          "sha256": "1fdaf7a4207355268826f1e53752f6c8ae5aaf5993468d2edefb392082d0825a",
+          "mode": 0,
+          "object": "100644 9d4151d2539386ef47b96ea9be3d89c8ff0e6fa0"
+        },
+        "tests/git_state.rs": {
+          "sha256": "3cc0119aa129902650d3ecb88953f516b8483c7e22ca34679ffbe2150b40a7c1",
+          "mode": 0,
+          "object": "100644 793bc57edb99c927631b7f39eff7b25c8c792fd2"
+        },
+        "tests/instructions.rs": {
+          "sha256": "e48f6daafc6fd17ebca51ac623fd8dc6632ccd29753e67c1a5fdbed25cf3daa2",
+          "mode": 0,
+          "object": "100644 afb7eb5867bf97a66edc33b76f3c2dced420d063"
+        },
+        "tests/qa_p0.rs": {
+          "sha256": "9bad60cea93c08b8d9a89686b4f3f28290fffe0f8137794a61be2e557ca784b9",
+          "mode": 0,
+          "object": "100644 9e76e04675f51259426955bf25e61c4c69ceca2e"
+        },
+        "tests/symlink_escape.rs": {
+          "sha256": "001d45cf9f88e8d5a4ea4762ae335a921347f8e3bf75b177de116e5aeeeb5124",
+          "mode": 0,
+          "object": "100644 4e47bccdeeca742920caec1f3aa5fa97c3b56780"
+        },
+        "xtask/Cargo.toml": {
+          "sha256": "e1c121e5eb57fa360eebd018127416284cff28df452a3fad3b5ab1832350c0b4",
+          "mode": 0,
+          "object": "100644 f7bb11cee4c5ca492b6646a4765be87dc84b7ecd"
+        },
+        "xtask/src/main.rs": {
+          "sha256": "b6fa6d580b13ac1bc3ed1505b5e40f2417b2af9275ce7669b8b832643ae06e94",
+          "mode": 0,
+          "object": "100644 e8b748eb7fced62824e6b77340be86a2223a4cb2"
+        },
+        "xtask/tests/fail_closed.rs": {
+          "sha256": "0c013caa31a33b7d0c212fd08a7474207fa0c8747288fc40a18fd1eaf715b9a8",
+          "mode": 0,
+          "object": "100644 ac9edaf12ee4aa28332bde3545d071960d405f8b"
+        }
+      }
+    },
+    {
+      "name": "xtask-test",
+      "command": "cargo test -p xtask",
+      "runtime_fingerprint": "shell:/bin/sh:sha256:f338dc2ba97328cb8aa29c57a348abf3267de71ef42ee1adf293b179542f2962:env:sha256:4b21cf310fea2aac3e2c90418029225c0417bb20c74e109c5274a1c9ce5f68cd:rust:sha256:0271f1bb56b66f188d8f1bb3b634b44d5a7aa99bb25773dfd4c5fc735b6b06d5",
+      "exit_code": 0,
+      "started_at_ms": 1796160565497,
+      "duration_ms": 1682,
+      "stdout": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest unknown_task_exits_nonzero_and_names_the_task ... ok\ntest bare_invocation_prints_the_task_list_and_succeeds ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s\n\n",
+      "stdout_truncated": false,
+      "stdout_bytes_dropped": 0,
+      "stderr": "   Compiling autocfg v1.5.1\n   Compiling anyhow v1.0.102\n   Compiling log v0.4.33\n   Compiling devx-cmd v0.5.0\n   Compiling fs-err v2.11.0\n   Compiling devx-pre-commit v0.5.0\n   Compiling xtask v0.0.0 (/Users/yair/projects/_worktrees/toimija-align-landing-policy/xtask)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.16s\n     Running unittests src/main.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/xtask-68c3bd466153d31e)\n     Running tests/fail_closed.rs (/Users/yair/projects/toimija/.git/sykli/worktrees/a24a6f7bfe8f4493/cache/cargo-build/debug/deps/fail_closed-0cf661e1b7eef997)\n",
+      "stderr_truncated": false,
+      "stderr_bytes_dropped": 0,
+      "stdout_digest": "ce8dae270dbd2f49aba05d52227022d1ff6163af0cf7c0c86bfe2efd2366181b",
+      "stderr_digest": "b977245eb7c30c08bda0cd07bf36b1d03e44bb15cd812e3c2987414a9883821a",
+      "output_digests": {},
+      "outcome": "passed",
+      "importable": true,
+      "class": null,
+      "retryable": false,
+      "source": "task",
+      "error": null,
+      "provenance": null,
+      "inputs": {
+        ".cargo/config.toml": {
+          "sha256": "c620b310efdf7c5c1f0debe7013840f8832ef6ff1beb0a49a6bc316bff845e51",
+          "mode": 0,
+          "object": "100644 22713dd48a2a1643edfe3d789993f5ab0cd44a3c"
+        },
+        ".github/workflows/ci.yml": {
+          "sha256": "1d9994be2532dae43b25b04cbb2189b6187a78c908305c4acc75322b708751de",
+          "mode": 0,
+          "object": "100644 8ef7409d4a1fa7883b0f3bfd5416d1611a33dbc3"
+        },
+        ".github/workflows/release.yml": {
+          "sha256": "53a2b66a2b205bfa5821a6d52f06b1c8e3533e998d9707966c44bb12f7a52cce",
+          "mode": 0,
+          "object": "100644 ad9663c8035df1e697fddacbe8472c8a6e27a816"
+        },
+        ".gitignore": {
+          "sha256": "b7a349ca77902c5a0363d494eb4e35f188ff9fa68f05a5c47d5b2b315edb5508",
+          "mode": 0,
+          "object": "100644 dfb2f637fbd9287668d2a73681e4c1226afa0b15"
+        },
+        ".toimija/repo.yaml": {
+          "sha256": "1f8df71a151481200fa8478fc27a0a08a88782ee6ee8223df25dfbaa677888f1",
+          "mode": 0,
+          "object": "100644 ffe1ad5d7895fc9b048719187c28fa37b46874c2"
+        },
+        "AGENTS.md": {
+          "sha256": "4caa64ec1b187a3e81d44f27c56a039be86d7facb048691aa73a3e1ee3e15c82",
+          "mode": 0,
+          "object": "100644 1204fd5783f4dc5860f102846d5b90f9b960b99f"
+        },
+        "CLAUDE.md": {
+          "sha256": "336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49",
+          "mode": 0,
+          "object": "100644 43c994c2d3617f947bcb5adf1933e21dabe46bb5"
+        },
+        "Cargo.lock": {
+          "sha256": "1f104df1e234729cec4458e69276813da48ced1e18e6b549238b3bc2f864be3d",
+          "mode": 0,
+          "object": "100644 7a87f8b5539dc9f5e35cc1739ad6b4b6135ec95b"
+        },
+        "Cargo.toml": {
+          "sha256": "d3d4ecedcbc5e75635dee19d3ba388786dbf5d84c352f041fd79f83865e24768",
+          "mode": 0,
+          "object": "100644 58b41db3d0e5fbcdd174c6b2070d33f846c2b5fa"
+        },
+        "LICENSE": {
+          "sha256": "58785fba262d6b8f74f7f0ed9a3c94769bd75d9f88a20d6223977134cf118efc",
+          "mode": 0,
+          "object": "100644 bc7b079a19756d059329c94f45b32f63555b4141"
+        },
+        "README.md": {
+          "sha256": "e94c177bc19cd276e1dae00a418e3314b51fe250aafc16aae9ae2eba50c4157e",
+          "mode": 0,
+          "object": "100644 dc2d40fbd33e60d7adc3821d5b6be7e9d81bfca8"
+        },
+        "build.rs": {
+          "sha256": "6ff98566922aeba797a34a774f3931696a29d328305bd3a355d858b9ba7e1d18",
+          "mode": 0,
+          "object": "100644 2110175921c3d87e62c417cda2902fcdcfd75783"
+        },
+        "docs/assets/loop.svg": {
+          "sha256": "ee3e66b2d349e8ade95edc7d463925e6d2a9f9c1f16787f6b2c863367be22c8d",
+          "mode": 0,
+          "object": "100644 dfbb9351cfdd85645ab7ec7a1a91f2c67f64eaef"
+        },
+        "docs/assets/see-it.svg": {
+          "sha256": "55654ab46f50d3c23f3072b1b4eab09fad487807b6228400d1391f6a097ddf9f",
+          "mode": 0,
+          "object": "100644 9f63f05cbd76f002270e531c6d7412713dfbb2c4"
+        },
+        "docs/assets/toimija.svg": {
+          "sha256": "028a31349536b1f676f632348822b141a231f8c3244b66efbbfbdaca9edd9318",
+          "mode": 0,
+          "object": "100644 6ebbe9b2fa5654076a1f844b5e65056e3e81dd24"
+        },
+        "docs/first-loop.md": {
+          "sha256": "3c655f8f9144d1119978f5942a628e9ae55b8685ea2c44ae76877a0cc05254e8",
+          "mode": 0,
+          "object": "100644 beaf57c2527ef9823a39e126ee64110b47d3b5f2"
+        },
+        "docs/reference.md": {
+          "sha256": "ef1a7f5e100a2a06d6a1a03a58b062af801083347d0aaed98fff8659fbf6c590",
+          "mode": 0,
+          "object": "100644 3968c048a5858b33ce97c5100e140acc7947332d"
+        },
+        "fixtures/elixir_repo/lib/fixture_elixir_repo.ex": {
+          "sha256": "3c100f0f6081c0ba318e1dcf0b6cbd747aebb5fdb1300fe7c6f04c9e77029132",
+          "mode": 0,
+          "object": "100644 8d6bea0e3d4e5d9841fadc6f15564600d6d9f40d"
+        },
+        "fixtures/elixir_repo/mix.exs": {
+          "sha256": "da86ae4737e5efd690f884a8a233a33c1ea4a86a6514c629be758e1632c6f8a4",
+          "mode": 0,
+          "object": "100644 ef5f12f7572d2d8614b36be92ddf0d421dc40ba3"
+        },
+        "fixtures/rust_repo/Cargo.toml": {
+          "sha256": "60ff3da58cd7d6341db07c55e18422cc46bd7afb20c87ace80d2431f0fdd31e6",
+          "mode": 0,
+          "object": "100644 ae6f40057e59a80e81bad57e149c23b694f43cb9"
+        },
+        "fixtures/rust_repo/src/lib.rs": {
+          "sha256": "3cc6c1ab6ee629a0c6eed3ed5e22c13d62659a18bbf556351578d07cd5f2bf7e",
+          "mode": 0,
+          "object": "100644 6906932feb5eea110e95e107174ae70f84009abd"
+        },
+        "install.sh": {
+          "sha256": "18a84f973ca509e78910cfea8e403654f6f14f07205345af632cbda7a73e5634",
+          "mode": 73,
+          "object": "100755 71563dc238848fbbcbd4ba5bba7bae23df26a3f9"
+        },
+        "installer/test.sh": {
+          "sha256": "75e9cfa75bc116727a1d4d40e1d1dae0a861abdc5f4353caee1a8ab7cba2be26",
+          "mode": 0,
+          "object": "100644 80638c1c40c7acc25b6a5f72ccc0fac7fced6078"
+        },
+        "rust-toolchain.toml": {
+          "sha256": "65bbb4ce11e08541b3f86e650602a9b3996dadaa5722822dcd7ae5c6c2af806b",
+          "mode": 0,
+          "object": "100644 ec7f985f520283460045dfc58ec8001d72dc1efa"
+        },
+        "src/adapters/agents.rs": {
+          "sha256": "bea7001dfdf0a345e9271a0c049ff8c4476d4815a71d2ee1a7d15c27402a01fc",
+          "mode": 0,
+          "object": "100644 56b858a464aeb133fc14c429dadd938da5738a38"
+        },
+        "src/adapters/elixir.rs": {
+          "sha256": "9714c698152ea405f646dc4326d69ea5d369a065348ed9c0b04a3dae48f77343",
+          "mode": 0,
+          "object": "100644 4d575bd5675f557bb59e4d4586777c8e04ac06d5"
+        },
+        "src/adapters/generic.rs": {
+          "sha256": "a5eefe783bfd1caffe26c7603da64e358094b4917d32f66e1de4b1afb1681be5",
+          "mode": 0,
+          "object": "100644 781bfe0acc029059a398f75a2707d98f3e854a0a"
+        },
+        "src/adapters/mod.rs": {
+          "sha256": "a6859cb4e1359c24fc4241473d9375044324c51d26d586b70a1c29a09315f9e2",
+          "mode": 0,
+          "object": "100644 17b38b7064197bb99090e76da3f5dba66f70fec0"
+        },
+        "src/adapters/pack.rs": {
+          "sha256": "6f2d09d9a7a436f0b0c5df9574bff1c66bc4c150ed615eb14d6e34e647271a7e",
+          "mode": 0,
+          "object": "100644 ada2e6befb58d4035f57972300d49ef86717c4e9"
+        },
+        "src/adapters/rust.rs": {
+          "sha256": "4ca20759c62786affaa36293bdbb0baa5a1e2f81059056eb5999d4749016c842",
+          "mode": 0,
+          "object": "100644 153202eaeac1327137f5eeebc6343bfe45e44210"
+        },
+        "src/atomic_write.rs": {
+          "sha256": "8d568acb211dfbe6a9b0aaf10941b34308409c5cc7fe126210bd6253f9435419",
+          "mode": 0,
+          "object": "100644 5e4fba79bfd7b4f49203889e2b9b6c4552d7e45f"
+        },
+        "src/cli.rs": {
+          "sha256": "d88560788f601de2f1724648079bf3f34727fd19ea8ed6d551950a0f7185aba3",
+          "mode": 0,
+          "object": "100644 68b21784137be4d8d38d4b3abda01cb3f1940652"
+        },
+        "src/command.rs": {
+          "sha256": "c5e132751e6d7dba8d1598848e53ed8bc2e5c01085b7a8c5bbafde2f7b5f1ed8",
+          "mode": 0,
+          "object": "100644 9aa1880432ea107d65757c1da28db194d8899901"
+        },
+        "src/config.rs": {
+          "sha256": "3933ebb0301a1d4e021a3c2f95f9e9307fd4848539770521df2b70bc3d17f326",
+          "mode": 0,
+          "object": "100644 4d1139055cd12ac9f494d6144d0b0f967cb03eef"
+        },
+        "src/context.rs": {
+          "sha256": "172157cad49c3499f704be3c0aa097918c32da64ac7ce250cfbd86f4f98fa17c",
+          "mode": 0,
+          "object": "100644 d91e7eedd2bfeec369f15c9b9fc2562cd3cb6d71"
+        },
+        "src/coverage.rs": {
+          "sha256": "29f5df165f479f293cc4db03fa78ae7b5932f38080f76b7aca3a47ca8013f657",
+          "mode": 0,
+          "object": "100644 168a9a3706ba4997085aa1f9a76e2873ec726335"
+        },
+        "src/error.rs": {
+          "sha256": "18552842cf6373f36d0000942f3e4685fef031d8546969f77b7745ad0b3f3ac2",
+          "mode": 0,
+          "object": "100644 4a89196047c45476868cea54019921190aedfd55"
+        },
+        "src/git.rs": {
+          "sha256": "05557ba9f5dc40407e3e53bd1f65e8f4751635f8ef9a82446b9520625ae2161c",
+          "mode": 0,
+          "object": "100644 f5079135cc416127a56b7b653222f32b283dd2ab"
+        },
+        "src/graph.rs": {
+          "sha256": "b00440542d61341de10925787a4f1e5ff119419c4df9934fcd12e32beb1f3101",
+          "mode": 0,
+          "object": "100644 dd97a0b149f5eee50bf01b00de5ba12c9961cf69"
+        },
+        "src/lib.rs": {
+          "sha256": "96ca35e72a2f597fc08122b0732b17e9671d2a775959516fc720d9819d8bedcd",
+          "mode": 0,
+          "object": "100644 39416b15f5df8edd9b46870ba09818a8a5d68f15"
+        },
+        "src/logging.rs": {
+          "sha256": "0fa9d9aafaa83e047150ca00e0e9e1d2edd418ac7ce477bda37a62e837ceacc2",
+          "mode": 0,
+          "object": "100644 bb2c9cb67d142933e11a2a0bc4e96e225a75ac4e"
+        },
+        "src/main.rs": {
+          "sha256": "ebe50baee5d6672ab900d0860c4b2535d614a6722d2ee33428b6fcb939bed116",
+          "mode": 0,
+          "object": "100644 6a00bc6a1bdae20e74eea00c35dcc0ef2e894ee3"
+        },
+        "src/owned.rs": {
+          "sha256": "52da4fac46d3ca748c2c12033bbf8c7d7e6d4c1cde4a4f75653fea053749d468",
+          "mode": 0,
+          "object": "100644 54b69568b6b822b1b31b537bc0c2a5b9606bfd6a"
+        },
+        "src/path_codec.rs": {
+          "sha256": "66f6b9133ea1731384e05e2e409938ca7d3a4c45576895ce0f9c160dc17f72d8",
+          "mode": 0,
+          "object": "100644 98fd7df8f46f6ca31e17a78b1112fefd0428d11f"
+        },
+        "src/project.rs": {
+          "sha256": "ec09dbab684d38adff530ac5989d3db23c7fdb4d4bbedcde86ece1b32a9526bb",
+          "mode": 0,
+          "object": "100644 9493a06975a099780a49a4d5b282ffcf449f143b"
+        },
+        "src/render.rs": {
+          "sha256": "bc5c307acc572b8df1ba471868a5909fd94b254782dbfcabd01846e0b6982b38",
+          "mode": 0,
+          "object": "100644 176512642e7cb397c259cca66aeec6249507f418"
+        },
+        "src/repo.rs": {
+          "sha256": "6c88f0336b7324d4bf679bc918af47d64ebed254b78ba6b6e2153fbea513b228",
+          "mode": 0,
+          "object": "100644 aed459875ac44d68cfc8697b6c36c2060c0e84a6"
+        },
+        "src/session.rs": {
+          "sha256": "0dc37137065e05e29075911ce766346cef4c8308de3d03bdeddb6553f939ff8f",
+          "mode": 0,
+          "object": "100644 6b03412016eb5799b1183b27aae39224b7b05077"
+        },
+        "src/sessions.rs": {
+          "sha256": "31af708c5b21e432a746e5f3352d6ef928c815946f7ef69a74df34612b0010ff",
+          "mode": 0,
+          "object": "100644 96cf0df5837170a19f68c20869d58bfbe454f617"
+        },
+        "src/side.rs": {
+          "sha256": "904c547f8aaf20c773b56827763d6cceef938880bc7e04fc7a2d8369b7c52ae2",
+          "mode": 0,
+          "object": "100644 eb54587bcf2b7054dc172c668b19faf74acad9f4"
+        },
+        "src/side/follow.rs": {
+          "sha256": "a6f5454dfd62e0cf704168ca42759ce598ea19a8f4144a29cd79e1250af3ca71",
+          "mode": 0,
+          "object": "100644 aec96a321a403afab4e1cb010fef3ad073afa556"
+        },
+        "src/side/look.rs": {
+          "sha256": "ee1285814767375b8b877dc1351f3e3ea9be9bee2ca8bdec034a8e51dbd597a5",
+          "mode": 0,
+          "object": "100644 819dce274c38b528a27cc9916d72abad42327f91"
+        },
+        "src/side/tools.rs": {
+          "sha256": "e8f876b627a585458e650ae3f67c6fc28c6041f630578efa440671c72ce2fd06",
+          "mode": 0,
+          "object": "100644 50196cd39c992793982728227e360432cada9284"
+        },
+        "src/validate.rs": {
+          "sha256": "2c0ced442d3313bcd15da29b3311d2514c66c5b4877dc63b6700a3693964ee5d",
+          "mode": 0,
+          "object": "100644 7500d9a6c9b59cfe7fda1b9db89137b61cc11b06"
+        },
+        "src/workspace.rs": {
+          "sha256": "e64732dc3a6f6041f939c044795f955de2f3c872450750decbf358d89c85d71e",
+          "mode": 0,
+          "object": "100644 3533903ee74351345d49be42c70edf48990d9ac6"
+        },
+        "src/workspace/relationships.rs": {
+          "sha256": "db602501032c3cce0edc2bc95ec908368d38f4f00a0aedd579108015ce45d3a2",
+          "mode": 0,
+          "object": "100644 7da5c388b52c6b2460f87dde4fadaf98fb296027"
+        },
+        "src/worktrees.rs": {
+          "sha256": "685f6bf1c0c72f0165160bf8138d4d2624007336b4ea39f95f82c04e1d606260",
+          "mode": 0,
+          "object": "100644 c99161eb929c4ccab63a9596070dc7aca6a6d96d"
+        },
+        "tests/cli_budgets.rs": {
+          "sha256": "080bf46fd2542644e5a698084030454f47fa086b89c85ddfc22cb32a20498b3e",
+          "mode": 0,
+          "object": "100644 3be3ea4fc12981c59262e99ea2986b7a0771f526"
+        },
+        "tests/cli_enter.rs": {
+          "sha256": "ce9fdae7a95e02d11a64476cf2a6fe95765450ad8ed2d73d91f7148019adae0d",
+          "mode": 0,
+          "object": "100644 a28709034d3fc92bd3e138c7800b19b23354ce6a"
+        },
+        "tests/cli_graph.rs": {
+          "sha256": "e806b515ee5ad288e408ad1e2687dfc89048fa6ebf9e517b8d115e95a203039c",
+          "mode": 0,
+          "object": "100644 7a45ba3269b799132a8606af30d4a73fc48a2d09"
+        },
+        "tests/cli_help.rs": {
+          "sha256": "85686a3fcc3138a49725e804d08699a2c3e59b1592851fa4deb51308f3ff4295",
+          "mode": 0,
+          "object": "100644 adf756e3cef2ec25c2a4653e1afda2c92f10c10f"
+        },
+        "tests/cli_intent.rs": {
+          "sha256": "02c4a0f57552180afffd6591be46ab1f538dd1361d0ae27dac2888e75df7d8a3",
+          "mode": 0,
+          "object": "100644 cf48c15afbcd674d7971891b440db5bd20b5d083"
+        },
+        "tests/cli_langs.rs": {
+          "sha256": "46ebe78803ffac2fe9368a4a56f4b972675a6ea26d49919e48a74d8a1e5a4190",
+          "mode": 0,
+          "object": "100644 10da5b5857b30f6f177d092ee228d76edce91054"
+        },
+        "tests/cli_logging.rs": {
+          "sha256": "1ce176287da43a540388b40f8623634acdcf5076d85d6009c9ab86e043aba755",
+          "mode": 0,
+          "object": "100644 59d5a31b157eac7471b7a496c6d160625ff93ece"
+        },
+        "tests/cli_packet.rs": {
+          "sha256": "57f2c990889723f8129ec4f391ce24c4e3abcee99102023fe6fac89e7fc7669e",
+          "mode": 0,
+          "object": "100644 18ed1458434608ef934bbda0c60d131df27a2d14"
+        },
+        "tests/cli_run.rs": {
+          "sha256": "4203486e7e720d6c22e0736af41e89b2f26bcacc2ff756b0eaf6a3f56a96e9cb",
+          "mode": 0,
+          "object": "100644 52ddbef2e2925b6eb8af4f8654cf336a59159d1d"
+        },
+        "tests/cli_run_outside.rs": {
+          "sha256": "fa08562c50c860a48fc40a2165f008ef2a5ebc2f79d1569ebfaacfa9ccb21793",
+          "mode": 0,
+          "object": "100644 835b6d6357804416f71833eca4c6c513084dfebf"
+        },
+        "tests/cli_sessions.rs": {
+          "sha256": "e9686b84c86a8ee186becdbbbb7023a107c334e6eeff05aeedd23f34f8362cc2",
+          "mode": 0,
+          "object": "100644 94ecd9abf93e7d0d6d743cb6bf8c7d5330bf837b"
+        },
+        "tests/cli_workspace.rs": {
+          "sha256": "36e28784d387992c159987472619e4d045d09b18fd144597820fd01ba9d4ae62",
+          "mode": 0,
+          "object": "100644 3526d9dfa6450d074cc64ee648d41c81eb28c9ff"
+        },
+        "tests/common/fixture.rs": {
+          "sha256": "93949ff6564dbfdabc7769b0840ffb8e41a773f0b89347a03b813690bf50a7a9",
+          "mode": 0,
+          "object": "100644 fb9910881b7c118f5633a5ea079401f42f90996e"
+        },
+        "tests/common/mod.rs": {
+          "sha256": "75a124d29197a207b2a36c48da7dbb67f8b22e06bed0858b18ecea5aa25ffdc8",
+          "mode": 0,
+          "object": "100644 34696c55cc3f2f0944b02347e6cc4b0411f2294b"
+        },
+        "tests/common/scenarios.rs": {
+          "sha256": "d227622d55bea3fceedf66acd637bd745ff6ff804e324ba55f49142a0292905d",
+          "mode": 0,
+          "object": "100644 44d1b0f870a1f98e9183f171f3eac20e6e7b756a"
+        },
+        "tests/contract.rs": {
+          "sha256": "c7d6b714bb524bca9c0929e92c5c5d73c5b5ccda0d8c6b7f2ab80d88b5b80552",
+          "mode": 0,
+          "object": "100644 b91b9fa7d81eaa37e77ef542d2ed3c80bb019e62"
+        },
+        "tests/docs.rs": {
+          "sha256": "55dab418aea5c035cf40160da4d6529a35054dc7b9583837515a6fd0faf4091b",
+          "mode": 0,
+          "object": "100644 1bb55609fa3deb93d9b36a4695c785029cb2d5cf"
+        },
+        "tests/git_isolation.rs": {
+          "sha256": "1fdaf7a4207355268826f1e53752f6c8ae5aaf5993468d2edefb392082d0825a",
+          "mode": 0,
+          "object": "100644 9d4151d2539386ef47b96ea9be3d89c8ff0e6fa0"
+        },
+        "tests/git_state.rs": {
+          "sha256": "3cc0119aa129902650d3ecb88953f516b8483c7e22ca34679ffbe2150b40a7c1",
+          "mode": 0,
+          "object": "100644 793bc57edb99c927631b7f39eff7b25c8c792fd2"
+        },
+        "tests/instructions.rs": {
+          "sha256": "e48f6daafc6fd17ebca51ac623fd8dc6632ccd29753e67c1a5fdbed25cf3daa2",
+          "mode": 0,
+          "object": "100644 afb7eb5867bf97a66edc33b76f3c2dced420d063"
+        },
+        "tests/qa_p0.rs": {
+          "sha256": "9bad60cea93c08b8d9a89686b4f3f28290fffe0f8137794a61be2e557ca784b9",
+          "mode": 0,
+          "object": "100644 9e76e04675f51259426955bf25e61c4c69ceca2e"
+        },
+        "tests/symlink_escape.rs": {
+          "sha256": "001d45cf9f88e8d5a4ea4762ae335a921347f8e3bf75b177de116e5aeeeb5124",
+          "mode": 0,
+          "object": "100644 4e47bccdeeca742920caec1f3aa5fa97c3b56780"
+        },
+        "xtask/Cargo.toml": {
+          "sha256": "e1c121e5eb57fa360eebd018127416284cff28df452a3fad3b5ab1832350c0b4",
+          "mode": 0,
+          "object": "100644 f7bb11cee4c5ca492b6646a4765be87dc84b7ecd"
+        },
+        "xtask/src/main.rs": {
+          "sha256": "b6fa6d580b13ac1bc3ed1505b5e40f2417b2af9275ce7669b8b832643ae06e94",
+          "mode": 0,
+          "object": "100644 e8b748eb7fced62824e6b77340be86a2223a4cb2"
+        },
+        "xtask/tests/fail_closed.rs": {
+          "sha256": "0c013caa31a33b7d0c212fd08a7474207fa0c8747288fc40a18fd1eaf715b9a8",
+          "mode": 0,
+          "object": "100644 ac9edaf12ee4aa28332bde3545d071960d405f8b"
+        }
+      }
+    },
+    {
+      "name": "installer",
+      "command": "sh -n install.sh && sh installer/test.sh",
+      "runtime_fingerprint": "shell:/bin/sh:sha256:f338dc2ba97328cb8aa29c57a348abf3267de71ef42ee1adf293b179542f2962:env:sha256:4b21cf310fea2aac3e2c90418029225c0417bb20c74e109c5274a1c9ce5f68cd:rust:sha256:0271f1bb56b66f188d8f1bb3b634b44d5a7aa99bb25773dfd4c5fc735b6b06d5",
+      "exit_code": 0,
+      "started_at_ms": 1796160564956,
+      "duration_ms": 517,
+      "stdout": "install.sh: ok\n",
+      "stdout_truncated": false,
+      "stdout_bytes_dropped": 0,
+      "stderr": "",
+      "stderr_truncated": false,
+      "stderr_bytes_dropped": 0,
+      "stdout_digest": "539a4e04ac73269cc92b9072a0dd07047708d4192ea329f794c59ceeac4bd239",
+      "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_digests": {},
+      "outcome": "passed",
+      "importable": true,
+      "class": null,
+      "retryable": false,
+      "source": "task",
+      "error": null,
+      "provenance": null,
+      "inputs": {
+        "install.sh": {
+          "sha256": "18a84f973ca509e78910cfea8e403654f6f14f07205345af632cbda7a73e5634",
+          "mode": 73,
+          "object": "100755 71563dc238848fbbcbd4ba5bba7bae23df26a3f9"
+        },
+        "installer/test.sh": {
+          "sha256": "75e9cfa75bc116727a1d4d40e1d1dae0a861abdc5f4353caee1a8ab7cba2be26",
+          "mode": 0,
+          "object": "100644 80638c1c40c7acc25b6a5f72ccc0fac7fced6078"
+        }
+      }
+    }
+  ],
+  "outcome": "passed",
+  "run": "320d5037ff8cd7ef128ce7dfc418a5a52c6982a3a884593e8bffb5b1493057f9"
+}
