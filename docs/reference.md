@@ -1199,7 +1199,8 @@ clippy and the tests, and blocks the commit when either fails.
 
 ### Landing
 
-Work lands with sykli's checks and a plain push, on the committed branch:
+Follow the [landing policy in the agent guide](../AGENTS.md#checks). Work lands
+with sykli's checks and a plain push, on the committed branch:
 
 ```bash
 sykli run                   # prove the commit: run the declared checks, keep the receipt
@@ -1217,8 +1218,6 @@ git push origin HEAD:main   # sykli's pre-push hook lets it through when proven 
   unless the remote's tip is an ancestor of the commit, its tree has a passing
   receipt, and the review of that tree against that tip is not blocking. It
   shares the receipt and the review as git notes, then lets the push through.
-  A push to `main` lands the work, so push only when the person you work for
-  says so.
 
 A tag `v*` builds the release binaries in CI.
 
