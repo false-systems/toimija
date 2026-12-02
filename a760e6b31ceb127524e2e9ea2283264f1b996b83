@@ -1,0 +1,35 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "a760e6b31ceb127524e2e9ea2283264f1b996b83",
+  "head": "a2472b42a58f0a8e8f8e52b7779f35a6bac5ed01",
+  "base": "df92e37efd95cd477395f7a2fab0b41c00d60208",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "`src/work.rs:245` — From a linked worktree of a clone with a separately named Git directory, the scan silently misses the main checkout, so Toimija can recommend removing a worktree that a live session in the main checkout names in its scope."
+    },
+    {
+      "level": "blocking",
+      "text": "`src/sessions.rs:457` — Trimming a declared scope path changes valid filesystem paths with leading or trailing spaces, so a session naming such a worktree can fail to protect it from a removal recommendation."
+    },
+    {
+      "level": "look",
+      "text": "`src/workspace.rs:376` — When a workspace entry is a linked worktree, the JSON `handover` describes that checkout’s branch even though the reference says it describes the main checkout’s branch."
+    },
+    {
+      "level": "look",
+      "text": "`src/sessions.rs:1070` — An empty scan with degraded coverage still opens with “No open sessions,” presenting an unknown result as an absence before listing the gaps."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796185482,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
