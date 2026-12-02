@@ -376,6 +376,7 @@
       "src/render.rs",
       "src/validate.rs",
       "src/land.rs",
+      "src/path_codec.rs",
       "src/adapters/agents.rs"
     ]
   }

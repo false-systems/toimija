@@ -1465,9 +1465,11 @@ git push origin HEAD:main   # sykli's pre-push hook lets it through when proven 
 person's approval of a change that touches what other tools read (the
 commands and flags in `src/cli.rs`, `src/sessions.rs`, `src/repo.rs`, the
 packet's `src/context.rs`, `src/render.rs`, `src/validate.rs` and
-`src/land.rs`, the launch prompt's `src/adapters/agents.rs`), the agent
-instructions (`AGENTS.md`, `CLAUDE.md`, `.toimija/repo.yaml`) or CI
-(`.github/**`), or that changes `land` itself. A person gives it at a terminal, on the committed branch:
+`src/land.rs`, the encoder of its paths `src/path_codec.rs`, the launch
+prompt's `src/adapters/agents.rs`), the agent instructions (`AGENTS.md`,
+`CLAUDE.md`, `.toimija/repo.yaml`) or CI (`.github/**`), or that changes
+`land` itself. The rule for the list: what other tools read (the JSON and
+text contracts and their encoders), agent instructions, and CI. A person gives it at a terminal, on the committed branch:
 `sykli approve "<why>"`; an agent never does. `toimija enter` names the
 changed paths that wait for it, and `sykli status` what the hook will ask of
 each branch.
