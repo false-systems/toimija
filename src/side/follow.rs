@@ -193,8 +193,23 @@ pub fn working_copies(repo: &Path) -> Vec<WorkingCopy> {
         return Vec::new();
     };
     let common = crate::work::common_dir_of(&git_dir);
-    crate::work::checkouts(&common)
-        .0
+    let mut copies = crate::work::checkouts(&common).0;
+    // The repository's own folder is always its first working copy, also
+    // where the common git dir cannot name it (a git dir kept elsewhere
+    // under another name than `.git`).
+    let own = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let at = copies
+        .iter()
+        .position(|copy| copy.dir.canonicalize().is_ok_and(|dir| dir == own));
+    let first = match at {
+        Some(at) => copies.remove(at),
+        None => crate::work::Checkout {
+            dir: repo.to_path_buf(),
+            branch: crate::work::branch_at(&git_dir),
+        },
+    };
+    copies.insert(0, first);
+    copies
         .into_iter()
         .map(|copy| WorkingCopy {
             handover: copy
@@ -326,6 +341,31 @@ mod tests {
             Some("fix/one")
         );
         assert_eq!(copy_of(&copies, temp.path()), None);
+
+        // A repository whose git dir is kept elsewhere under another name
+        // (`git clone --separate-git-dir`) is still its own first working
+        // copy, with its branch and that branch's handover.
+        let store = root.join("store/delta.git");
+        write(&store.join("HEAD"), "ref: refs/heads/main\n");
+        write(
+            &root.join("delta/.git"),
+            &format!("gitdir: {}\n", store.display()),
+        );
+        write(
+            &crate::work::handover_path(&store, "main"),
+            r#"{"written_at": 7, "branch": "main", "next": "kept apart"}"#,
+        );
+        let copies = working_copies(&root.join("delta"));
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies[0].dir, root.join("delta"));
+        assert_eq!(copies[0].branch.as_deref(), Some("main"));
+        assert_eq!(
+            copies[0]
+                .handover
+                .as_ref()
+                .and_then(|left| left.next.as_deref()),
+            Some("kept apart")
+        );
 
         // The workspace folder itself, and a repository outside it, are no
         // repository of the workspace.
