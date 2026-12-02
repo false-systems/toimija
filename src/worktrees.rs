@@ -15,8 +15,8 @@
 //! - it is not locked, and its folder is there;
 //! - no session that is not provably over uses it or names it in its
 //!   declared scope: none has a marker in it, none in another worktree or
-//!   outside any repository works in it or declares a path in it. Where a
-//!   marker outside any repository cannot be read, none is listed.
+//!   outside any repository works in it or declares a path in it. Where any
+//!   marker cannot be read, none is listed.
 //!
 //! "Branch gone on origin" is what Git shows, never "merged": a deleted branch
 //! is no proof of a merge. Toimija lists finished worktrees with the command

@@ -195,8 +195,8 @@ pub struct SessionsReport {
 
 /// The folders sessions use or name in their declared scope: a worktree
 /// that holds one, or lies above one, is in use. `unknown` says why some
-/// cannot be known (a marker outside any repository that cannot be read
-/// could name any of them).
+/// cannot be known: a marker that cannot be read, in any worktree or
+/// outside any repository, could name any of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Held {
     pub paths: Vec<PathBuf>,
@@ -243,10 +243,12 @@ pub fn report(runner: &dyn CommandRunner, root: &Path) -> Result<SessionsReport>
         warnings = warnings.len(),
         unreadable = scan.unreadable.len()
     );
-    // An unreadable marker may be a session in this folder.
+    // An unreadable marker may be a session in this folder, whose scope may
+    // name any other.
     let mut held = Held::default();
     if !scan.unreadable.is_empty() {
         held.paths.push(canonical(root));
+        held.unknown = Some(unreadable_reason(scan.unreadable.len()));
     }
     held.paths.extend(scan.views.iter().flat_map(used_by));
     Ok(SessionsReport {
@@ -362,6 +364,11 @@ pub fn clone_report(
             .then_with(|| a.view.marker.id.cmp(&b.view.marker.id))
     });
     unreadable.sort();
+    // An unreadable marker, in any worktree, may be a session whose scope
+    // names any of them.
+    if !unreadable.is_empty() && held.unknown.is_none() {
+        held.unknown = Some(unreadable_reason(unreadable.len()));
+    }
 
     let all: Vec<SessionView> = sessions
         .iter()
@@ -520,6 +527,11 @@ fn read_views(runner: &dyn CommandRunner, root: &Path) -> Result<Views> {
         views,
         unreadable: scan.unreadable,
     })
+}
+
+/// Why the folders sessions hold cannot be known whole.
+fn unreadable_reason(count: usize) -> String {
+    format!("{count} session marker(s) unreadable, and any of them may name a worktree")
 }
 
 /// How every unreadable marker is named in the warnings.

@@ -659,9 +659,9 @@ A worktree is listed when all of these hold:
 - It is not locked, and its folder is there.
 - No session that is not provably over uses it or names it: none has a marker
   in it, and none in another worktree or outside any repository works in it
-  or declares a scope path in it. While a marker outside any repository
-  cannot be read, it could name any of them, so none is listed and a warning
-  says why.
+  or declares a scope path in it. While any marker, in a worktree or outside
+  any repository, cannot be read, it could name any of them, so none is
+  listed and a warning says why.
 
 Toimija removes nothing. `--json` lists them under `finished_worktrees`, each
 with `path`, `branch`, `reason` (`branch_gone` or

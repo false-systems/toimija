@@ -711,3 +711,27 @@ fn an_unreadable_worktree_is_a_gap_not_a_failure() {
         "{packet}"
     );
 }
+
+/// A marker that cannot be read, in any worktree, could be a session whose
+/// scope names any other worktree: while there is one, no worktree is
+/// offered for removal, and a warning says why.
+#[test]
+fn an_unreadable_marker_anywhere_withholds_every_removal() {
+    if !git_available() {
+        return;
+    }
+    let (_temp, root, repo) = finished_scenario();
+    let state = root.join("state");
+    write_marker(&repo, "100-9", "{corrupt");
+    let value: serde_json::Value =
+        serde_json::from_str(&toimija_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
+    assert!(value.get("finished_worktrees").is_none(), "{value:#}");
+    assert!(
+        value["warnings"]
+            .to_string()
+            .contains("none is listed while sessions cannot all be read"),
+        "{value:#}"
+    );
+    let packet = toimija_out_with(&repo, &["enter"], &state);
+    assert!(!packet.contains("- finished worktrees:"), "{packet}");
+}
