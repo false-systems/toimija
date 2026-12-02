@@ -1066,7 +1066,8 @@ workspace folder or any of its repositories:
   needs you and everything it rests on was read.
 - `HERE` shows when your shell is in a working copy with files changed and
   not committed, and names them, from `git status --porcelain`, asked
-  when you change directory and every twenty seconds.
+  when you change directory and every twenty seconds. Toimija's and
+  sykli's own files are left out, as everywhere.
 - Each tip of the graph says how long since its branch got a commit, and a
   branch left for two weeks is drawn faint.
 - One key for the pane, in Ghostty: add

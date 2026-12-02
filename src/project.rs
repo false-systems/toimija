@@ -135,23 +135,36 @@ pub fn ask_with(runner: &dyn CommandRunner, dir: &Path, sykli: &str) -> Asked {
     asked
 }
 
-/// The paths `git status --porcelain=v2 -z` lists. A rename's entry is
+/// The paths `git status --porcelain=v2 -z` lists that are the
+/// repository's work: not Toimija's or sykli's own files, which the packet
+/// does not count either ([`crate::git::is_work`]). A rename's entry is
 /// followed by its old path as a field of its own, which is not a second
-/// change.
+/// change. An entry whose path cannot be found in it is counted.
 fn changed_paths(porcelain: &[u8]) -> usize {
     let mut count = 0;
     let mut fields = porcelain.split(|byte| *byte == 0).filter(|f| !f.is_empty());
     while let Some(field) = fields.next() {
-        match field.first() {
+        let path = match field.first() {
             Some(b'2') => {
-                count += 1;
                 fields.next();
+                after_spaces(field, 9)
             }
-            Some(b'1' | b'u' | b'?') => count += 1,
-            _ => {}
+            Some(b'1') => after_spaces(field, 8),
+            Some(b'u') => after_spaces(field, 10),
+            Some(b'?') => after_spaces(field, 1),
+            _ => continue,
+        };
+        if path.is_none_or(|path| crate::git::is_work(&crate::path_codec::from_git_bytes(path))) {
+            count += 1;
         }
     }
     count
+}
+
+/// What follows the `spaces`th space of a porcelain v2 entry: its path,
+/// which may itself hold spaces.
+fn after_spaces(field: &[u8], spaces: usize) -> Option<&[u8]> {
+    field.splitn(spaces + 1, |byte| *byte == b' ').nth(spaces)
 }
 
 /// Ask git and sykli about each of `names`, repositories directly inside
@@ -522,6 +535,19 @@ mod tests {
             ? notes.txt\0u UU N... 1 1 1 1 a a a both.rs\0";
         assert_eq!(changed_paths(porcelain), 4);
         assert_eq!(changed_paths(b""), 0);
+    }
+
+    /// Toimija's and sykli's own files are not the repository's work, here as
+    /// in the packet: only `.toimija/repo.yaml` is.
+    #[test]
+    fn toimija_s_and_sykli_s_own_files_are_not_counted_as_work() {
+        let porcelain = b"? .toimija/\0? .sykli/\0? .toimija/repo.yaml\0\
+            1 .M N... 100644 100644 100644 a a .sykli/receipt.json\0\
+            2 R. N... 100644 100644 100644 a a R100 .toimija/x\0src/x.rs\0\
+            1 .M N... 100644 100644 100644 a a src/a b.rs\0? .toimija.md\0";
+        // repo.yaml, the rename away from src/x.rs is .toimija's, so not;
+        // src/a b.rs and .toimija.md are.
+        assert_eq!(changed_paths(porcelain), 3);
     }
 
     #[test]

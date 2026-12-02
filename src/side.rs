@@ -704,11 +704,28 @@ fn changed_in(runner: &impl CommandRunner, top: &Path) -> Result<Vec<String>, St
     if output.status != 0 {
         return Err(format!("git status failed (exit {})", output.status));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    Ok(work_lines(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The lines of `git status --porcelain` output whose path is the
+/// repository's work: not Toimija's or sykli's own files, which the packet
+/// does not count either ([`crate::git::is_work`]). A rename is read by the
+/// path it now has.
+fn work_lines(porcelain: &str) -> Vec<String> {
+    porcelain
         .lines()
         .filter(|line| !line.trim().is_empty())
+        .filter(|line| {
+            let path = line.get(3..).unwrap_or_default();
+            let path = path.rsplit_once(" -> ").map_or(path, |(_, to)| to);
+            let path = path
+                .strip_prefix('"')
+                .and_then(|quoted| quoted.strip_suffix('"'))
+                .unwrap_or(path);
+            crate::git::is_work(Path::new(path))
+        })
         .map(str::to_string)
-        .collect())
+        .collect()
 }
 
 /// `git status --porcelain` line by line, or why it could not be read.
@@ -1826,6 +1843,26 @@ fn applescript_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the shell is, Toimija's and sykli's own files are not listed as
+    /// work not committed, as the packet does not count them: only
+    /// `.toimija/repo.yaml` is.
+    #[test]
+    fn here_lists_the_repository_s_work_and_not_tool_state() {
+        let porcelain = "?? .toimija/\n?? .sykli/\n M .toimija/repo.yaml\n M src/side.rs\n\
+                         R  old.rs -> .sykli/new.rs\nR  .sykli/a -> src/b.rs\n\
+                         ?? \"a b/.toimija/x\"\n?? .toimija.md\n";
+        assert_eq!(
+            work_lines(porcelain),
+            [
+                " M .toimija/repo.yaml",
+                " M src/side.rs",
+                "R  .sykli/a -> src/b.rs",
+                "?? \"a b/.toimija/x\"",
+                "?? .toimija.md",
+            ]
+        );
+    }
 
     /// The pane reads a working copy beside an agent that may be committing:
     /// its `git status` must not take the index lock to refresh the index,
