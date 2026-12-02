@@ -13,6 +13,7 @@ use crate::logging::LogFormat;
 use crate::render;
 use crate::session;
 use crate::sessions;
+use crate::work;
 use crate::workspace;
 use crate::worktrees;
 
@@ -34,16 +35,18 @@ const VERSION: &str = concat!(
         Toimija reads Git's state — branch, HEAD, merge-base, staged, unstaged and \
         untracked files — and works out a short packet an agent reads before it \
         touches the repository: what changed, what to read first, who else is \
-        working here and why, and the last handover.",
+        working on it and why, and the last handover on the branch. A work is \
+        its branch.",
     after_help = "Typical agent workflow:\n  \
         toimija run claude                         # start an agent with the packet in its prompt\n  \
         toimija enter --for-diff --budget 4000     # an agent started another way: the packet\n  \
-        toimija sessions                           # who else is working here, and why\n  \
+        toimija sessions                           # who is working on this repository, by branch, and why\n  \
         toimija intent \"<why>\" --scope <path>      # a session says why it is here\n  \
-        toimija handover --next \"<note>\"           # a note for the next agent\n\n\
+        toimija handover --next \"<note>\"           # a note for the next agent on this branch\n\n\
         Boundaries: Toimija reports facts and refuses to decide. It is local-only: \
-        it writes only under .toimija/ (session markers and the handover) and, for \
-        sessions outside any repository, its state directory; it runs no checks, \
+        it writes only under .toimija/ (session markers), under .toimija/ in the \
+        clone's common git dir (the handovers, one per branch) and, for sessions \
+        outside any repository, its state directory; it runs no checks, \
         starts no daemons, and makes no network calls of its own."
 )]
 pub struct Cli {
@@ -70,7 +73,8 @@ pub enum Command {
     ///
     /// Use this to start any agent command: `toimija run claude`. It works out
     /// the packet, writes a session marker under `.toimija/sessions/<id>/` so
-    /// other sessions see this one, starts the agent, and exits with the
+    /// `toimija sessions` in any worktree of the repository lists this one,
+    /// starts the agent, and exits with the
     /// agent's status (128+signal preserved). While the agent runs, toimija
     /// starts no git process: it stamps the marker once a minute, and removes
     /// it when the agent exits. Known agents (claude, codex, gemini, pi,
@@ -99,7 +103,9 @@ pub enum Command {
     /// Use this as an agent's first step when `toimija run` did not start it,
     /// and again whenever it needs the state as it is now: branch, HEAD,
     /// merge-base, changed files, what to read first, the validation plan and
-    /// the last handover. The packet is worked out each time it is asked for
+    /// the last handover on the branch checked out here, dated. In the main
+    /// working copy it also lists the repository's works: the branches with a
+    /// handover or an open session, newest first. The packet is worked out each time it is asked for
     /// and never written to disk, so it cannot go stale. Under `toimija run`
     /// it carries the session's intent and scope. In a workspace folder it
     /// prints the workspace packet. Read-only; runs no checks, no network.
@@ -109,15 +115,18 @@ pub enum Command {
         toimija enter --identity --json          # only what the repository says it is"
     )]
     Enter(EnterArgs),
-    /// List the sessions working here: who, on which branch and worktree, with
-    /// what intent and scope, and where they overlap.
+    /// List the sessions working on this repository, by work (branch): who, in
+    /// which worktree, with what intent and scope, and where they overlap.
     ///
     /// Use this before starting work in a shared repository: it lists the live
-    /// sessions, and stale ones (open, but not seen for 90 minutes), with
-    /// descriptive overlap warnings. A session whose process is gone is over
-    /// and is not listed. Read-only: assigns nothing, signals nothing, no
-    /// network. Outside a repository, or with `--outside-repos`, it lists the
-    /// sessions `run` opened outside any repository instead.
+    /// sessions, and stale ones (open, but not seen for 90 minutes), of every
+    /// worktree of the repository, grouped by the branch each has checked out,
+    /// and the sessions opened outside any repository whose declared scope
+    /// names it or one of its worktrees, with descriptive overlap warnings. A
+    /// session whose process is gone is over and is not listed. Read-only:
+    /// assigns nothing, signals nothing, no network. Outside a repository, or
+    /// with `--outside-repos`, it lists the sessions `run` opened outside any
+    /// repository instead.
     #[command(
         after_help = "Examples:\n  toimija sessions                   # LIVE / STALE listing + warnings\n  \
         toimija sessions --json            # machine-readable report\n  \
@@ -173,14 +182,18 @@ pub enum Command {
         toimija intent \"fix the redirect\" --scope src/cli.rs --scope tests/cli_run.rs"
     )]
     Intent(IntentArgs),
-    /// Leave a handover for the next agent in this working copy.
+    /// Leave a handover for the next agent on this work, the branch checked
+    /// out here.
     ///
     /// Use this before you finish: what is unfinished, what the next agent
-    /// should know, what surprised you. It replaces the handover before it,
-    /// and every packet worked out here shows it under "Last handover", so the
-    /// next agent reads it on entering (`toimija enter`, or the launch prompt
-    /// of `toimija run`). Works with or without a session. Writes one file,
-    /// `.toimija/handover.json`; no network.
+    /// should know, what surprised you. It replaces the branch's handover
+    /// before it, and the packet of any worktree with the branch checked out
+    /// shows it under "Last handover", so the next agent reads it on entering
+    /// (`toimija enter`, or the launch prompt of `toimija run`). Works with or
+    /// without a session; refused on a detached HEAD, which is no work. Writes
+    /// one file in the clone's common git dir,
+    /// `.git/.toimija/handovers/<branch>.json`, which removing a worktree
+    /// keeps; no network.
     #[command(
         after_help = "Examples:\n  toimija handover --unfinished \"the parser's error tests\" \
         --next \"the lexer is done; start at src/parse.rs\"\n  \
@@ -1515,41 +1528,50 @@ fn run_sessions(args: SessionsArgs) -> Result<()> {
     // so the other worktrees can be seen.
     let discovered = (!args.outside_repos).then(|| git::locate(&runner, &cwd));
     let outside = matches!(discovered, None | Some(Err(ToimijaError::NotGitRepo)));
-    let here = if outside {
-        None
-    } else {
-        Some(
-            discovered
-                .expect("a repository was looked for")
-                .context("not a Git repository")?,
-        )
+    let print = |report: &sessions::SessionsReport, empty: &str| -> Result<()> {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(report)?);
+        } else {
+            print!("{}", sessions::render_text(report, empty));
+        }
+        Ok(())
     };
-    let root = if let Some(here) = &here {
-        here.root.clone()
-    } else {
+    if outside {
         // Sessions `run` opened outside any repository. Reading them never
         // creates the state directory; an absent one holds none.
-        session::outside_root().with_context(|| {
+        let root = session::outside_root().with_context(|| {
             format!(
                 "no state directory for sessions outside repositories: set {} or HOME to an \
                  absolute path",
                 session::STATE_DIR_ENV
             )
-        })?
-    };
-    if outside && !args.json {
-        println!("Sessions outside any Git repository ({}):", root.display());
+        })?;
+        if !args.json {
+            println!("Sessions outside any Git repository ({}):", root.display());
+        }
+        return print(
+            &sessions::report(&runner, &root)?,
+            "No open sessions there.",
+        );
     }
-    let mut report = sessions::report(&runner, &root)?;
-    if let Some(here) = &here {
-        report = report.with_finished(worktrees::find(&runner, here));
-    }
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        print!("{}", sessions::render_text(&report));
-    }
-    Ok(())
+    let here = discovered
+        .expect("a repository was looked for")
+        .context("not a Git repository")?;
+    // Every worktree of the clone, by work, and the sessions outside any
+    // repository that name it: file reads, no git process.
+    let report = sessions::clone_report(
+        &runner,
+        &here.root,
+        here.common_dir.as_deref(),
+        &sessions::outside(&runner),
+    )?;
+    let held = report.held.clone();
+    let report = report.with_finished(worktrees::find(&runner, &here, || held));
+    print(
+        &report,
+        "No open sessions in any worktree of this repository, nor outside any repository \
+         naming it in scope.",
+    )
 }
 
 fn run_intent(args: IntentArgs) -> Result<()> {
@@ -1618,11 +1640,17 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
     );
     let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
-    let repo_root = git::discover_repo_root(&runner, &cwd).context("not a Git repository")?;
+    // One git process names the root and the clone's common git dir, where
+    // the handover of each work is kept.
+    let here = git::locate(&runner, &cwd).context("not a Git repository")?;
+    let common = here
+        .common_dir
+        .clone()
+        .context("the repository's common git dir could not be read")?;
     // HEAD's id, then its branch: `--abbrev-ref` applies to the arguments
     // after it. An unborn HEAD answers neither; a detached one names no branch.
     let (head, branch) = match runner.run(
-        &repo_root,
+        &here.root,
         "git",
         &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
     ) {
@@ -1641,20 +1669,32 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
         }
         _ => (None, None),
     };
-    let handover = session::Handover {
+    // A branch with no commit yet: Git names no HEAD, and the HEAD file
+    // still names the branch.
+    let branch = branch.or_else(|| {
+        head.is_none()
+            .then(|| here.absolute_git_dir.as_deref().and_then(work::branch_at))
+            .flatten()
+    });
+    let Some(branch) = branch else {
+        anyhow::bail!(
+            "HEAD is detached, and a handover belongs to a work, which is a branch: switch to \
+             the branch the work is on (`git switch <branch>`) and write it again"
+        );
+    };
+    let handover = work::Handover {
         written_at: session::now_secs(),
-        session: session::ambient_session(&repo_root).map(|(id, _)| id),
-        branch,
+        session: session::ambient_session(&here.root).map(|(id, _)| id),
+        branch: Some(branch.clone()),
         head,
         unfinished,
         next,
         surprised,
     };
-    session::write_handover(&repo_root, &handover)?;
-    info!(event = "toimija.handover.written", path = %repo_root.join(session::HANDOVER_FILE).display());
+    work::write_handover(&common, &handover)?;
+    info!(event = "toimija.handover.written", path = %work::handover_path(&common, &branch).display());
     println!(
-        "Handover written for the next agent in {}: {}",
-        repo_root.display(),
+        "Handover written for the next agent on {branch}: {}",
         [
             handover.unfinished.as_ref().map(|_| "unfinished"),
             handover.next.as_ref().map(|_| "for the next agent"),

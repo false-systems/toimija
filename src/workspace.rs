@@ -3,8 +3,9 @@
 //!
 //! Outside any Git repository, the nearest such file above the current
 //! directory names the workspace. Its packet is built by reading files only:
-//! the workspace file, each repository's `HEAD`, `.toimija/repo.yaml`,
-//! session markers, handover and bounded root dependency manifests and
+//! the workspace file, each repository's `HEAD`, `.toimija/repo.yaml`, the
+//! session markers of each of its worktrees, the handovers its common git dir
+//! keeps per work, and bounded root dependency manifests and
 //! lockfiles. Build definitions are never executed. No git process is started, so the
 //! cost does not grow with a git call per repository. What a file cannot
 //! tell (uncommitted work, validation) is not in the packet; `toimija
@@ -20,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::CommandRunner;
 use crate::config::RepoConfig;
-use crate::session::{self, Handover};
-use crate::sessions::{self, Liveness, SessionView};
+use crate::sessions::{self, Found, Liveness, SessionView};
+use crate::work::{self, Work};
 
 mod relationships;
 pub use relationships::Contract;
@@ -135,7 +136,7 @@ pub struct WorkspacePacket {
     /// The named groups of repositories the workspace file declares.
     pub projects: Vec<Project>,
     /// The repositories directly inside the folder: those with an open
-    /// session or a waiting handover first, then by name.
+    /// session or a work with a handover first, then by name.
     pub repositories: Vec<Repository>,
     /// Sessions open in the workspace folder itself, outside any repository.
     pub sessions: Vec<OpenSession>,
@@ -168,12 +169,27 @@ pub struct Repository {
     /// The branch `HEAD` names, or `detached at <short id>`. `None` when
     /// `HEAD` cannot be read: unknown, never a guess.
     pub branch: Option<String>,
+    /// The open sessions of every worktree of the repository, and those
+    /// opened outside any repository whose declared scope names it.
     pub sessions: Vec<OpenSession>,
+    /// The handover of the work (branch) its main working copy has checked
+    /// out.
     pub handover: Option<WaitingHandover>,
+    /// Its works (branches) with a handover or an open session, newest
+    /// first, at most [`work::SHOWN`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub works: Vec<Work>,
+    /// How many more works than `works` shows there are.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_works: usize,
     /// Whether `role` is unknown because its file could not be read, as
     /// opposed to not set. Rendered, not serialized twice.
     #[serde(skip)]
     role_unreadable: bool,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -184,6 +200,17 @@ pub struct OpenSession {
     pub liveness: &'static str,
     pub intent: Option<String>,
     pub scope: Vec<String>,
+    /// The work: the branch its worktree has checked out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    /// For a session of a repository not in its main working copy: `worktree`
+    /// (another worktree of the repository) or `scope` (opened outside any
+    /// repository, naming it in scope).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<Found>,
+    /// Unix seconds its `run` last stamped its marker.
+    #[serde(skip)]
+    pub seen_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -232,22 +259,22 @@ pub fn build(runner: &dyn CommandRunner, root: &Path) -> Result<WorkspacePacket>
         }
     };
     entries.sort();
+    // The sessions outside any repository, read once: the folder's own, and
+    // those that name a repository in scope.
+    let outside = sessions::outside(runner);
     for dir in &entries {
         if fs::symlink_metadata(dir.join(".git")).is_err() {
             continue;
         }
-        repositories.push(repository(runner, dir, &mut not_read));
+        repositories.push(repository(runner, dir, &outside, &mut not_read));
     }
     repositories.sort_by(|a, b| {
-        let waiting = |repository: &Repository| {
-            repository.sessions.is_empty() && repository.handover.is_none()
-        };
-        waiting(a)
-            .cmp(&waiting(b))
-            .then_with(|| a.name.cmp(&b.name))
+        let quiet =
+            |repository: &Repository| repository.sessions.is_empty() && repository.works.is_empty();
+        quiet(a).cmp(&quiet(b)).then_with(|| a.name.cmp(&b.name))
     });
 
-    let sessions = folder_sessions(runner, root, &mut not_read);
+    let sessions = folder_sessions(&outside, root, &mut not_read);
     let relationships = relationships::collect(root, &entries, &file.relationships, &mut not_read);
     let listed: BTreeSet<&str> = repositories
         .iter()
@@ -272,7 +299,12 @@ pub fn build(runner: &dyn CommandRunner, root: &Path) -> Result<WorkspacePacket>
     })
 }
 
-fn repository(runner: &dyn CommandRunner, dir: &Path, not_read: &mut Vec<NotRead>) -> Repository {
+fn repository(
+    runner: &dyn CommandRunner,
+    dir: &Path,
+    outside: &sessions::Outside,
+    not_read: &mut Vec<NotRead>,
+) -> Repository {
     let name = dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -305,25 +337,59 @@ fn repository(runner: &dyn CommandRunner, dir: &Path, not_read: &mut Vec<NotRead
         }
     };
 
-    let sessions = match sessions::report(runner, dir) {
+    // The clone's common git dir names its worktrees and keeps its handovers.
+    let common = work::git_dir_of(dir).map(|git_dir| work::common_dir_of(&git_dir));
+    let report = match sessions::clone_report(runner, dir, common.as_deref(), outside) {
         Ok(report) => {
             if let Some(reason) = report.coverage.reason.as_deref() {
                 note("sessions", reason.to_string());
             }
-            report.sessions.iter().map(open_session).collect()
+            Some(report)
         }
         Err(error) => {
             note("sessions", format!("{error:#}"));
-            Vec::new()
-        }
-    };
-
-    let handover = match read_handover(dir) {
-        Ok(handover) => handover,
-        Err(reason) => {
-            note("handover", reason);
             None
         }
+    };
+    let sessions = report
+        .iter()
+        .flat_map(|report| {
+            report
+                .sessions
+                .iter()
+                .map(|view| open_session(view, None))
+                .chain(
+                    report
+                        .elsewhere
+                        .iter()
+                        .map(|other| open_session(&other.view, Some(other.found))),
+                )
+        })
+        .collect();
+
+    let (works, more_works, handover) = match (&common, &report) {
+        (Some(common), Some(report)) => {
+            let (works, more, unreadable) = work::of_clone(report, common);
+            for reason in unreadable {
+                note("handover", reason);
+            }
+            let handover = work::git_dir_of(dir)
+                .and_then(|git_dir| work::branch_at(&git_dir))
+                .and_then(|branch| work::read_handover(common, &branch))
+                .map(|handover| WaitingHandover {
+                    written_at: handover.written_at,
+                    first_line: handover.first_line(),
+                });
+            (works, more, handover)
+        }
+        (None, _) => {
+            note(
+                "handovers",
+                "the common git dir could not be found".to_string(),
+            );
+            (Vec::new(), 0, None)
+        }
+        (_, None) => (Vec::new(), 0, None),
     };
 
     Repository {
@@ -332,6 +398,8 @@ fn repository(runner: &dyn CommandRunner, dir: &Path, not_read: &mut Vec<NotRead
         branch,
         sessions,
         handover,
+        works,
+        more_works,
         role_unreadable,
     }
 }
@@ -375,7 +443,7 @@ fn branch(dir: &Path) -> std::result::Result<String, String> {
 }
 
 /// A listed session: live or stale.
-fn open_session(view: &SessionView) -> OpenSession {
+fn open_session(view: &SessionView, found: Option<Found>) -> OpenSession {
     OpenSession {
         id: view.marker.id.clone(),
         agent: view.agent_label().to_string(),
@@ -385,60 +453,29 @@ fn open_session(view: &SessionView) -> OpenSession {
         },
         intent: view.marker.intent.clone(),
         scope: view.marker.scope.clone(),
+        work: view.work.clone(),
+        found,
+        seen_at: view.marker.last_seen_at.unwrap_or(view.marker.started_at),
     }
-}
-
-/// The handover waiting in `dir`, with its first line. A missing file is no
-/// handover; one that cannot be read is an error with its reason.
-fn read_handover(dir: &Path) -> std::result::Result<Option<WaitingHandover>, String> {
-    let path = dir.join(session::HANDOVER_FILE);
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{error}")),
-    };
-    let handover: Handover =
-        serde_json::from_str(&raw).map_err(|error| format!("malformed JSON: {error}"))?;
-    let first_line = [&handover.unfinished, &handover.next, &handover.surprised]
-        .into_iter()
-        .flatten()
-        .flat_map(|text| text.lines())
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
-        .to_string();
-    Ok(Some(WaitingHandover {
-        written_at: handover.written_at,
-        first_line,
-    }))
 }
 
 /// Sessions `run` opened outside any repository whose folder is this
 /// workspace or below it, and not inside a repository.
 fn folder_sessions(
-    runner: &dyn CommandRunner,
+    outside: &sessions::Outside,
     root: &Path,
     not_read: &mut Vec<NotRead>,
 ) -> Vec<OpenSession> {
-    let Some(state) = session::outside_root() else {
-        not_read.push(NotRead {
-            what: "sessions in this folder".to_string(),
-            reason: format!(
-                "no state directory: set {} or HOME to an absolute path",
-                session::STATE_DIR_ENV
-            ),
-        });
-        return Vec::new();
-    };
-    let report = match sessions::report(runner, &state) {
-        Ok(report) => report,
-        Err(error) => {
+    let report = match outside {
+        sessions::Outside::Read(report) => report,
+        sessions::Outside::NotRead(reason) => {
             not_read.push(NotRead {
                 what: "sessions in this folder".to_string(),
-                reason: format!("{error:#}"),
+                reason: reason.clone(),
             });
             return Vec::new();
         }
+        sessions::Outside::Skipped => return Vec::new(),
     };
     if let Some(reason) = report.coverage.reason.as_deref() {
         not_read.push(NotRead {
@@ -450,7 +487,7 @@ fn folder_sessions(
         .sessions
         .iter()
         .filter(|view| in_workspace_outside_repositories(Path::new(&view.marker.worktree), root))
-        .map(open_session)
+        .map(|view| open_session(view, None))
         .collect()
 }
 
@@ -511,18 +548,25 @@ pub fn render_markdown(packet: &WorkspacePacket) -> String {
         };
         writeln!(out, "  - role: {}", brief(&or(&repository.role, no_role))).unwrap();
         writeln!(out, "  - branch: {}", or(&repository.branch, "unknown")).unwrap();
-        if repository.sessions.is_empty() {
-            writeln!(out, "  - sessions: none").unwrap();
+        let named: Vec<&OpenSession> = repository
+            .sessions
+            .iter()
+            .filter(|session| session.found == Some(Found::Scope))
+            .collect();
+        if repository.works.is_empty() && named.is_empty() {
+            writeln!(out, "  - works: none").unwrap();
         }
-        for session in &repository.sessions {
-            writeln!(out, "  - session: {}", session_line(session)).unwrap();
-            render_scope(&mut out, session, "    ");
-        }
-        match &repository.handover {
-            Some(handover) => {
-                writeln!(out, "  - handover: {}", brief(&handover.first_line)).unwrap()
-            }
-            None => writeln!(out, "  - handover: none").unwrap(),
+        work::render_works(&mut out, &repository.works, repository.more_works, "  ");
+        for session in named {
+            writeln!(
+                out,
+                "  - named in scope from outside any repository: {} ({}), seen {}: {}",
+                session.agent,
+                session.liveness,
+                work::utc_minute(session.seen_at),
+                brief(session.intent.as_deref().unwrap_or("unknown"))
+            )
+            .unwrap();
         }
     }
 
@@ -786,7 +830,7 @@ const BRIEF_WIDTH: usize = 100;
 
 /// One line of a repository's entry, short enough that a folder of many
 /// repositories stays a packet an agent reads whole.
-fn brief(text: &str) -> String {
+pub(crate) fn brief(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     match line.char_indices().nth(BRIEF_WIDTH) {
         Some((at, _)) => format!("{}…", &line[..at]),

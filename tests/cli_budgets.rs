@@ -50,12 +50,22 @@ impl Sandbox {
     /// Every git process `toimija <args>` starts, each argv without the
     /// program, and what it printed on stderr. The exit code must be `code`.
     fn git_processes(&self, args: &[&str], code: i32) -> (Vec<Vec<String>>, String) {
+        self.git_processes_in(&self.cwd, args, code).0
+    }
+
+    /// The same, in `dir`, with what it printed on stdout too.
+    fn git_processes_in(
+        &self,
+        dir: &std::path::Path,
+        args: &[&str],
+        code: i32,
+    ) -> ((Vec<Vec<String>>, String), String) {
         let trace = self.home.join(format!("trace-{}.json", self.traces.get()));
         self.traces.set(self.traces.get() + 1);
         let output = Command::new(env!("CARGO_BIN_EXE_toimija"))
             .arg("-q")
             .args(args)
-            .current_dir(&self.cwd)
+            .current_dir(dir)
             .envs(HERMETIC_GIT_ENV)
             .env("HOME", &self.home)
             .env("XDG_STATE_HOME", self.home.join("state"))
@@ -84,7 +94,10 @@ impl Sandbox {
                     .collect()
             })
             .collect();
-        (calls, stderr)
+        (
+            (calls, stderr),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
     }
 
     fn assert_budget(&self, args: &[&str], code: i32, budget: usize) -> Vec<Vec<String>> {
@@ -275,7 +288,8 @@ fn a_sandbox_traces_its_own_git() {
     assert_eq!(starts, 1);
 }
 
-/// `handover` finds the root, and reads HEAD and its branch in one process.
+/// `handover` finds the root and the common git dir its handovers are kept
+/// in, and reads HEAD and its branch in one process.
 #[test]
 fn handover_costs_two() {
     if !git_available() {
@@ -283,10 +297,119 @@ fn handover_costs_two() {
     }
     let sandbox = Sandbox::new("dirty");
     let calls = sandbox.assert_budget(&["handover", "--next", "the lexer is done"], 0, 2);
-    assert_eq!(calls[0], ["rev-parse", "--show-toplevel"], "{calls:#?}");
+    assert_eq!(calls[0], LOCATE, "{calls:#?}");
     assert_eq!(
         calls[1],
         ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+        "{calls:#?}"
+    );
+}
+
+/// A live marker for this test process in `dir`'s sessions folder (or the
+/// state directory's), on `branch`, declaring `scope`.
+fn live_marker(dir: &std::path::Path, id: &str, worktree: &std::path::Path, scope: &[String]) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let marker = dir.join(".toimija/sessions").join(id);
+    std::fs::create_dir_all(&marker).unwrap();
+    std::fs::write(
+        marker.join("session.json"),
+        serde_json::json!({
+            "id": id,
+            "pid": std::process::id(),
+            "agent": ["codex"],
+            "worktree": worktree.display().to_string(),
+            "branch": null,
+            "head": null,
+            "intent": "budget",
+            "scope": scope,
+            "started_at": now,
+            "last_seen_at": now,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A work's handover and the sessions of the clone's other worktrees, and of
+/// sessions outside any repository that name it, are read from files: the
+/// same git processes whether there are any or not. The listings saw them,
+/// so the counts are not of a blind read.
+#[test]
+fn works_and_the_clones_sessions_cost_no_git_process() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new("linked-worktree");
+    let linked = sandbox.cwd.clone();
+    let repo = linked.parent().unwrap().join("repo");
+    let calls = |dir: &std::path::Path, args: &[&str]| sandbox.git_processes_in(dir, args, 0);
+    let ((sessions_before, _), _) = calls(&linked, &["sessions", "--json"]);
+    let ((enter_before, _), _) = calls(&repo, &["enter", "--json"]);
+
+    live_marker(&repo, "100-1", &repo, &[]);
+    live_marker(&linked, "100-2", &linked, &[]);
+    live_marker(
+        &sandbox.home.join("toimija"),
+        "100-3",
+        &sandbox.home,
+        &[linked.join("src").display().to_string()],
+    );
+    for dir in [&repo, &linked] {
+        calls(dir, &["handover", "--next", "budget"]);
+    }
+
+    let ((sessions_after, _), listed) = calls(&linked, &["sessions", "--json"]);
+    assert_eq!(sessions_after, sessions_before);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    let found: Vec<&str> = listed["elsewhere"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["found"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["worktree", "scope"], "{listed:#}");
+    let ((enter_after, _), packet) = calls(&repo, &["enter", "--json"]);
+    assert_eq!(enter_after, enter_before);
+    let packet: serde_json::Value = serde_json::from_str(&packet).unwrap();
+    assert_eq!(
+        packet["works"].as_array().map(Vec::len),
+        Some(2),
+        "{packet:#}"
+    );
+    assert_eq!(packet["handover"]["next"], "budget");
+}
+
+/// A worktree a session outside any repository names in its scope is held:
+/// it is read from that session's marker, costs no git process, and spares
+/// the `git status` the worktree would otherwise cost.
+#[test]
+fn a_worktree_named_in_scope_costs_no_status() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new("finished-worktrees");
+    let gone = sandbox.cwd.parent().unwrap().join("wt/gone");
+    live_marker(
+        &sandbox.home.join("toimija"),
+        "100-1",
+        &sandbox.home,
+        &[gone.display().to_string()],
+    );
+    let calls = sandbox.assert_budget(&["sessions", "--json"], 0, 8);
+    assert_eq!(
+        verbs(&calls)[1..],
+        [
+            "worktree",
+            "for-each-ref",
+            "rev-list",
+            "status",
+            "status",
+            "status",
+            "status"
+        ],
         "{calls:#?}"
     );
 }

@@ -110,8 +110,8 @@ pub struct Memory {
 }
 
 /// The file times a view of these repositories rests on: the workspace
-/// file, and for each repository its git files, its sessions and its
-/// handover.
+/// file, and for each repository its git files, the sessions of each of its
+/// worktrees and the folder its clone keeps its handovers in.
 fn stamps(root: &Path, names: &[String]) -> Vec<Fingerprint> {
     let stamp = |path: PathBuf| {
         std::fs::metadata(path)
@@ -124,10 +124,17 @@ fn stamps(root: &Path, names: &[String]) -> Vec<Fingerprint> {
     for name in names {
         let dir = root.join(name);
         all.push(fingerprint(&dir));
-        all.push(Fingerprint(vec![
+        let common = common_dir(&git_dir(&dir));
+        let mut held = vec![
+            stamp(common.join(crate::work::HANDOVERS_DIR)),
             stamp(dir.join(".toimija/sessions")),
-            stamp(dir.join(".toimija/handover.json")),
-        ]));
+        ];
+        held.extend(
+            crate::work::checkouts(&common)
+                .iter()
+                .map(|copy| stamp(copy.dir.join(".toimija/sessions"))),
+        );
+        all.push(Fingerprint(held));
     }
     all
 }
@@ -1891,6 +1898,38 @@ mod tests {
         assert!(memory.moved(&root));
         look(&mut memory, &mut asked, start + TICK * 2);
         assert_eq!(asked.last().unwrap(), &["two"]);
+
+        // A handover left on a work, kept in the clone's common git dir, and
+        // a session opened in another worktree of the clone are both seen.
+        crate::work::write_handover(
+            &root.join("one/.git"),
+            &crate::work::Handover {
+                written_at: 1,
+                session: None,
+                branch: Some("main".to_string()),
+                head: None,
+                unfinished: None,
+                next: Some("seen".to_string()),
+                surprised: None,
+            },
+        )
+        .unwrap();
+        assert!(memory.moved(&root));
+        look(&mut memory, &mut asked, start + TICK * 2);
+        assert!(!memory.moved(&root));
+        let linked = root.join("one-linked");
+        std::fs::create_dir_all(root.join("one/.git/worktrees/linked")).unwrap();
+        std::fs::write(
+            root.join("one/.git/worktrees/linked/gitdir"),
+            format!("{}\n", linked.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(linked.join(".toimija")).unwrap();
+        look(&mut memory, &mut asked, start + TICK * 2);
+        assert!(!memory.moved(&root));
+        std::fs::create_dir_all(linked.join(".toimija/sessions/1-1")).unwrap();
+        assert!(memory.moved(&root));
+        look(&mut memory, &mut asked, start + TICK * 2);
 
         // Uncommitted edits touch no file git keeps, so a quiet repository
         // is still asked again after the slow timer.

@@ -129,12 +129,20 @@ fn a_symlinked_toimija_dir_is_refused_by_every_writer() {
     }
     let fx = fixture();
     fx.link(".toimija", "");
+    fx.assert_refused(&["run", "--intent", "test", "--", "true"], &[]);
+}
 
-    for args in [
-        &["run", "--intent", "test", "--", "true"][..],
-        &["handover", "--next", "hijacked"],
-    ] {
-        fx.assert_refused(args, &[]);
+/// The handovers live in the common git dir, under its own `.toimija/`: a
+/// symlink there, or at the handovers folder, is refused the same way.
+#[test]
+fn a_symlinked_handovers_dir_is_refused() {
+    if !git_available() {
+        return;
+    }
+    for link in [".git/.toimija", ".git/.toimija/handovers"] {
+        let fx = fixture();
+        fx.link(link, "");
+        fx.assert_refused(&["handover", "--next", "hijacked"], &[]);
     }
 }
 

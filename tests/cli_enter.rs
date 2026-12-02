@@ -165,9 +165,34 @@ fn enter_inside_a_run_session_names_the_session() {
         .stdout(predicate::str::contains("## Session").not());
 }
 
-/// `toimija handover` leaves a note for the next agent in this working copy:
-/// no session needed, shown under "Last handover" in every packet worked out
-/// here, and replaced by the next one.
+/// `toimija <args>` in `dir`, outside any session: whether it succeeded, its
+/// stdout and its stderr.
+fn toimija_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(dir)
+        .env_remove("TOIMIJA_SESSION")
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// Fixture git's trimmed stdout in `dir`.
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = common::git_at(dir).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// `toimija handover` leaves a note for the next agent on this work, the
+/// branch checked out here: no session needed, kept in the clone's common
+/// git dir, shown under "Last handover" in the packet, and replaced by the
+/// next one.
 #[test]
 fn a_handover_is_shown_to_the_next_agent_on_entering() {
     if !git_available() {
@@ -176,25 +201,16 @@ fn a_handover_is_shown_to_the_next_agent_on_entering() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path();
     init_git_repo(repo);
-    let toimija = |args: &[&str]| {
-        let output = Command::cargo_bin("toimija")
-            .unwrap()
-            .current_dir(repo)
-            .env_remove("TOIMIJA_SESSION")
-            .args(args)
-            .output()
-            .unwrap();
-        (
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
-    };
+    let toimija = |args: &[&str]| toimija_in(repo, args);
+    let branch = git_out(repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let kept = repo
+        .join(".git/.toimija/handovers")
+        .join(format!("{branch}.json"));
     // Nothing to say is refused, and nothing is written.
     let (ok, _, stderr) = toimija(&["handover", "--next", "  "]);
     assert!(!ok);
     assert!(stderr.contains("say at least one thing"), "{stderr}");
-    assert!(!repo.join(".toimija/handover.json").exists());
+    assert!(!repo.join(".git/.toimija").exists());
 
     let (ok, stdout, stderr) = toimija(&[
         "handover",
@@ -204,34 +220,29 @@ fn a_handover_is_shown_to_the_next_agent_on_entering() {
         "the lexer is done; start at src/parse.rs",
     ]);
     assert!(ok, "{stderr}");
-    assert!(
-        stdout.contains("Handover written for the next agent in")
-            && stdout.contains(": unfinished, for the next agent"),
-        "{stdout}"
+    assert_eq!(
+        stdout,
+        format!(
+            "Handover written for the next agent on {branch}: unfinished, for the next agent\n"
+        )
     );
+    // In the common git dir, never in the working tree.
+    assert!(!repo.join(".toimija/handover.json").exists());
     let written: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(repo.join(".toimija/handover.json")).unwrap())
-            .unwrap();
-    let head = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(repo)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert_eq!(written["head"], head.trim());
-    assert!(written["branch"].is_string(), "{written}");
+        serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(written["head"], git_out(repo, &["rev-parse", "HEAD"]));
+    assert_eq!(written["branch"], branch.as_str());
     assert!(written.get("session").is_none(), "{written}");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    assert!(now.abs_diff(written["written_at"].as_u64().unwrap()) < 60);
+    let written_at = written["written_at"].as_u64().unwrap();
+    assert!(now.abs_diff(written_at) < 60);
 
     let shown = |text: &str| {
-        text.contains("## Last handover\n- written: ")
+        text.contains("## Last handover\n- written: 20")
+            && text.contains(&format!(" UTC on {branch} at "))
             && text.contains("- unfinished: the parser's error tests\n")
             && text.contains("- for the next agent: the lexer is done; start at src/parse.rs\n")
             && !text.contains("- surprised by:")
@@ -257,6 +268,113 @@ fn a_handover_is_shown_to_the_next_agent_on_entering() {
         entered.contains("- surprised by: builds go elsewhere\n")
             && !entered.contains("the parser's error tests"),
         "{entered}"
+    );
+}
+
+/// A handover belongs to a work: each worktree sees its own branch's, a
+/// worktree removed leaves its branch's behind, and the branch checked out
+/// again shows it. The main working copy lists the works, newest first and
+/// dated.
+#[test]
+fn a_handover_follows_its_work_across_worktrees() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let main = git_out(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let linked = root.join("linked");
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat/parser", "../linked"],
+    );
+    let (ok, _, stderr) = toimija_in(&repo, &["handover", "--next", "main is where it was"]);
+    assert!(ok, "{stderr}");
+    // Written later, so newer.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (ok, stdout, stderr) = toimija_in(&linked, &["handover", "--unfinished", "the parser"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("on feat/parser:"), "{stdout}");
+    // Both are kept in the one common git dir, none in a working tree.
+    assert!(
+        repo.join(".git/.toimija/handovers/feat%2Fparser.json")
+            .is_file()
+    );
+    assert!(!linked.join(".toimija").exists());
+
+    let (_, in_linked, _) = toimija_in(&linked, &["enter"]);
+    assert!(
+        in_linked.contains("- unfinished: the parser\n"),
+        "{in_linked}"
+    );
+    assert!(!in_linked.contains("main is where it was"), "{in_linked}");
+    // Only the main working copy lists the works.
+    assert!(!in_linked.contains("## Works\n"), "{in_linked}");
+
+    let (_, in_main, _) = toimija_in(&repo, &["enter"]);
+    assert!(
+        in_main.contains("- for the next agent: main is where it was\n"),
+        "{in_main}"
+    );
+    let works = &in_main[in_main.find("## Works\n").expect(&in_main)..];
+    let parser = works
+        .find("- work feat/parser\n  - handover, 20")
+        .expect(works);
+    let on_main = works
+        .find(&format!("- work {main}\n  - handover, 20"))
+        .expect(works);
+    assert!(parser < on_main, "newest first: {works}");
+    assert!(works.contains(" UTC: the parser\n"), "{works}");
+    let (_, json, _) = toimija_in(&repo, &["enter", "--json"]);
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(packet["works"][0]["branch"], "feat/parser");
+    assert_eq!(packet["works"][0]["handover"]["first_line"], "the parser");
+    assert!(packet["works"][0]["at"].as_u64().unwrap() > 0);
+    assert!(packet.get("more_works").is_none(), "{packet:#}");
+
+    // The worktree goes; the work's handover stays, and the branch checked
+    // out anywhere shows it.
+    run_git(&repo, &["worktree", "remove", "../linked"]);
+    let (_, in_main, _) = toimija_in(&repo, &["enter"]);
+    assert!(in_main.contains("- work feat/parser\n"), "{in_main}");
+    run_git(&repo, &["switch", "-q", "feat/parser"]);
+    let (_, switched, _) = toimija_in(&repo, &["enter"]);
+    assert!(
+        switched.contains("- unfinished: the parser\n"),
+        "{switched}"
+    );
+    assert!(!switched.contains("main is where it was\n- "), "{switched}");
+}
+
+/// A detached HEAD is no work: a handover there is refused and nothing is
+/// written. A branch with no commit yet is a work.
+#[test]
+fn a_handover_needs_a_branch() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    run_git(repo, &["checkout", "-q", "--detach", "HEAD"]);
+    let (ok, _, stderr) = toimija_in(repo, &["handover", "--next", "lost"]);
+    assert!(!ok);
+    assert!(stderr.contains("HEAD is detached"), "{stderr}");
+    assert!(!repo.join(".git/.toimija").exists());
+
+    let unborn = tempfile::tempdir().unwrap();
+    run_git(unborn.path(), &["init", "-q", "-b", "first"]);
+    let (ok, stdout, stderr) = toimija_in(unborn.path(), &["handover", "--next", "start here"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("on first:"), "{stdout}");
+    assert!(
+        unborn
+            .path()
+            .join(".git/.toimija/handovers/first.json")
+            .is_file()
     );
 }
 

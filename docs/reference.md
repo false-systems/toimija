@@ -24,17 +24,25 @@ Contents:
 
 ## Files
 
-Toimija writes only under `.toimija/` in the repository. Sessions opened
-outside any repository live in a state directory on the machine.
+Toimija writes only under `.toimija/` in the working copy and under
+`.toimija/` in the clone's common git dir (`.git/.toimija/` in the main
+working copy), where the handovers are kept. Sessions opened outside any
+repository live in a state directory on the machine.
 
 ```text
-.toimija/repo.yaml        yours     what the repository is, its boundaries, validation commands
-.toimija/workspace.yaml   yours     in a folder of repositories: what the folder is for and what to read first
-.toimija/sessions/<id>/   Toimija   one running session's marker; removed when the session ends
-.toimija/handover.json    Toimija   the note for the next agent in this working copy
-.toimija/tmp/             Toimija   staging for atomic writes; it ignores itself
-AGENTS.md, CLAUDE.md      yours     Toimija never writes them
+.toimija/repo.yaml                     yours     what the repository is, its boundaries, validation commands
+.toimija/workspace.yaml                yours     in a folder of repositories: what the folder is for and what to read first
+.toimija/sessions/<id>/                Toimija   one running session's marker; removed when the session ends
+.toimija/tmp/                          Toimija   staging for atomic writes; it ignores itself
+.git/.toimija/handovers/<branch>.json  Toimija   the note for the next agent on that branch, for every worktree of the clone
+AGENTS.md, CLAUDE.md                   yours     Toimija never writes them
 ```
+
+A work is its branch. The handover of a branch is kept once for the whole
+clone, in its common git dir, so every worktree of the clone reads the same
+one and removing a worktree keeps it. In the file name every character of the
+branch but letters, digits, `_`, `-` and a `.` that does not lead is written
+`%XX` (`feat/login` is `feat%2Flogin.json`).
 
 Toimija needs no setup and installs nothing on a repository: no Git hook, no
 agent document, no harness setting. Both files marked yours are optional and
@@ -168,7 +176,8 @@ beside the launch prompt. For any other command they are the only one.
 Each session writes `.toimija/sessions/<id>/session.json`: id, pid, when the
 process started (`pid_start`), the agent's command, worktree, branch and HEAD
 at entry, intent, scope, when it started and when it was last seen. `toimija
-sessions` reads it. `run` removes it when the agent exits, so a marker on disk
+sessions`, in any worktree of the repository, reads it. `run` removes it when
+the agent exits, so a marker on disk
 is a session that is running, or one whose `run` was killed before it could
 remove it.
 
@@ -216,8 +225,9 @@ session visible:
 
 `toimija sessions --outside-repos` lists these sessions. `toimija intent`
 finds its session there even after the agent moves into a repository.
-Sessions inside the repositories the agent touches do not count it as a
-sibling, so the agent should declare its scope.
+`toimija sessions` in a repository lists such a session too when its declared
+scope names that repository or one of its worktrees, so the agent should
+declare its scope.
 
 ### After installing a new version
 
@@ -245,7 +255,13 @@ and conflicted files apart, and `--budget` caps the Markdown.
   found.
 - **Session**, under `run`: id, intent, scope, and drift from the entry branch
   and HEAD.
-- **Last handover**: the note the previous agent left.
+- **Last handover**: the note the previous agent on this work, the branch
+  checked out here, left, with when it was written. A detached HEAD is no
+  work and has none.
+- **Works**, in the main working copy only: the repository's branches with a
+  handover or an open session in any of its worktrees, newest first, at most
+  three, each session and handover dated, and how many more there are. The
+  JSON has them under `works` and `more_works`.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
   workset is allowed when a concrete dependency needs it, and is declared
@@ -530,8 +546,9 @@ it fails with exit 1.
 
 ## Sessions
 
-Each `toimija run` opens its own session, so agents in one repository can see
-each other. A session is a marker on disk for exactly as long as its `run`
+Each `toimija run` opens its own session, so agents working on one
+repository can see each other, whichever worktree each is in. A session is a
+marker on disk, in the worktree it works in, for exactly as long as its `run`
 runs.
 
 ### `sessions`
@@ -544,19 +561,40 @@ toimija sessions --outside-repos
 
 ```text
 LIVE
-  claude  1794321108-81405
-    branch: fix/login-redirect
-    worktree: /work/demo
-    intent: fix the login redirect
-    scope: src/auth.rs
-    started: 3s ago
-    seen: 3s ago
+  work fix/login-redirect (here)
+    claude  1794321108-81405
+      worktree: /work/demo
+      intent: fix the login redirect
+      scope: src/auth.rs
+      started: 3s ago
+      seen: 3s ago
+  work docs/setup
+    codex  1794321050-81377
+      worktree: /work/demo-docs
+      intent: write the setup guide
+      scope: docs/setup.md
+      started: 2m ago
+      seen: 40s ago
+  outside any repository, naming this repository in scope
+    claude  1794320990-81301
+      folder: /work
+      intent: a sweep across the services
+      scope: /work/demo, /work/store
+      started: 3m ago
+      seen: 1m ago
 ```
 
-The listing groups sessions as LIVE and STALE, then prints warnings where
-sessions overlap: the same branch, the same worktree, scopes that intersect,
-an unknown intent. The warnings describe. They are not locks or assignments,
-and Toimija never signals or stops an agent.
+In a repository, `sessions` lists the sessions working on it, by work: a work
+is its branch. First the worktree it runs in, then the clone's other
+worktrees by branch, then the sessions `run` opened outside any repository
+whose declared scope names this repository or one of its worktrees (a scope
+path at or inside one; a relative one is taken from the session's folder).
+The other worktrees are named by the files in the clone's common git dir, and
+each one's branch is read from its `HEAD` file: no git process. The listing
+groups them as LIVE and STALE, then prints warnings where sessions overlap,
+across all of them: the same branch, the same worktree, scopes that
+intersect, an unknown intent. The warnings describe. They are not locks or
+assignments, and Toimija never signals or stops an agent.
 
 - **A session whose process is gone has ended, and is not listed.** Its
   process is probed with `kill -0`, and its start time is compared with the one
@@ -569,13 +607,22 @@ and Toimija never signals or stops an agent.
   is stale: its `run` is stopped, or runs where this machine cannot see it.
 - **`pid_check`** in the JSON is the process probe on its own: `alive` or
   `unknown`.
+- **The JSON keeps `sessions` for the worktree it runs in.** Each session
+  there and elsewhere may carry `work`, the branch its worktree has checked
+  out now (the marker's `branch` is the one it started on). `elsewhere` lists
+  the rest: the other worktrees' sessions (`found`: `worktree`) and those
+  outside any repository that name it (`found`: `scope`), with the same
+  fields.
 - Listing is read-only and never rewrites or removes a marker. The JSON also
-  reports how much of the marker scan succeeded; an unreadable marker is named
-  in the warnings, never silently dropped.
-- Outside a repository, `sessions` lists the sessions opened outside any
-  repository, and says so.
+  reports how much of the marker scan succeeded, across every worktree and
+  the sessions outside any repository; an unreadable marker is named in the
+  warnings, never silently dropped.
+- Outside a repository, or with `--outside-repos`, `sessions` lists the
+  sessions opened outside any repository, and says so. That listing is as it
+  was: no `work` and no `elsewhere`.
 
-Separate worktrees give real isolation: the same code, separate sessions.
+Separate worktrees give real isolation: the same code, separate sessions,
+one listing.
 
 #### Finished worktrees
 
@@ -584,7 +631,7 @@ and the folder stays, with its build output. In a repository, `sessions` ends
 with the worktrees whose work is done, each with the command that removes it:
 
 ```text
-FINISHED WORKTREES (nothing uncommitted, no live session)
+FINISHED WORKTREES (nothing uncommitted, no session uses or names it)
   /work/demo-login  (fix/login-redirect: branch gone on origin)
     git worktree remove /work/demo-login
   /work/demo-docs  (docs/setup: nothing origin/main lacks)
@@ -608,7 +655,11 @@ A worktree is listed when all of these hold:
 - Nothing in it is the repository's work left uncommitted, counted as the
   packet counts `dirty`: tool state under `.toimija/` and `.sykli/` is not.
 - It is not locked, and its folder is there.
-- No session that is not provably over has a marker in it.
+- No session that is not provably over uses it or names it: none has a marker
+  in it, and none in another worktree or outside any repository works in it
+  or declares a scope path in it. While a marker outside any repository
+  cannot be read, it could name any of them, so none is listed and a warning
+  says why.
 
 Toimija removes nothing. `--json` lists them under `finished_worktrees`, each
 with `path`, `branch`, `reason` (`branch_gone` or
@@ -618,8 +669,9 @@ that could not be worked out whole adds a warning instead of looking complete.
 Whether there are other worktrees at all is read from the files in the common
 git dir, so a repository with none pays no git process for this. With some,
 it costs one `git worktree list`, one `for-each-ref`, one `rev-list` and one
-`git status` per worktree that could be finished. A workspace packet does not
-list them: it runs no git process per repository.
+`git status` per worktree that could be finished and that no session holds.
+The sessions are read from files. A workspace packet does not list them: it
+runs no git process per repository.
 
 ### `intent`
 
@@ -639,11 +691,18 @@ toimija handover --unfinished "the parser's error tests" --next "the lexer is do
 toimija handover --surprised "the build writes to a shared folder"
 ```
 
-Any agent, with or without a session, leaves a note for the next one in this
-working copy. At least one of `--unfinished`, `--next` and `--surprised` is
-required. The note is written to `.toimija/handover.json` and replaces the one
-before it. Every packet worked out in this working copy shows it under "Last
-handover", with when it was written and the branch and HEAD at the time.
+Any agent, with or without a session, leaves a note for the next one on this
+work: the branch checked out here. At least one of `--unfinished`, `--next`
+and `--surprised` is required. The note is kept in the clone's common git dir
+(`.git/.toimija/handovers/<branch>.json`) and replaces the one before it on
+that branch. The packet of any worktree with that branch checked out shows it
+under "Last handover", with when it was written and HEAD at the time;
+removing a worktree keeps it. The main working copy's packet lists it under
+"Works", and the workspace packet under the repository.
+
+On a detached HEAD there is no work, so `handover` refuses and writes
+nothing: switch to the branch the work is on first. On a branch with no
+commit yet, the note is kept for that branch, with no HEAD.
 
 ## The branches in progress: `graph`
 
@@ -686,8 +745,8 @@ graph until it is deleted. It is read-only and asks no network.
 A workspace is a folder that holds repositories and is not a repository
 itself. It describes itself with one file, `.toimija/workspace.yaml`. In a
 workspace, `enter` and `run` work from the folder, and the agent gets a packet
-about the folder: its repositories, their branches, who is working where, and
-what was left for the next agent.
+about the folder: its repositories, their branches, and each one's works: the
+branches with a session at work or a note left for the next agent.
 
 ### The file
 
@@ -739,8 +798,9 @@ workspaces anywhere else.
 
 `toimija enter` in a workspace prints the packet as Markdown, and `--json`
 prints it as JSON with the schema `toimija-workspace.v1`. This is a workspace
-of three repositories with one session in a repository and one in the folder
-itself:
+of three repositories, with a session in a worktree of one, a handover left on
+a branch of another, one session in the folder itself that names the first in
+its scope:
 
 ```text
 # Toimija Workspace
@@ -757,21 +817,23 @@ itself:
 - api
   - role: service that signs users in
   - branch: main
-  - session: claude (live): fix the expired-session redirect
-  - handover: none
+  - work fix/expired-session
+    - session claude (live), seen 2026-11-10 14:52 UTC: fix the expired-session redirect
+      scope: src/session.rs
+  - named in scope from outside any repository: claude (live), seen 2026-11-10 14:50 UTC: plan the release
 - web
   - role: not set
   - branch: feat/login
-  - sessions: none
-  - handover: the login form is done; the redirect test still fails
+  - work feat/login
+    - handover, 2026-11-10 09:12 UTC: the login form is done; the redirect test still fails
 - docs
   - role: not set
   - branch: detached at 2e584f3
-  - sessions: none
-  - handover: none
+  - works: none
 
 ## Sessions in this folder
 - claude (live): plan the release
+  scope: api
 
 ## Not in this packet
 Uncommitted work and validation are per repository: run `toimija enter` inside a repository for them.
@@ -782,14 +844,24 @@ What it holds:
 - **Workspace**: the folder, its role, and its read-first list. A path that
   does not exist is marked `(missing)`.
 - **Repositories**: the entries directly inside the folder that have a `.git`
-  directory or a `.git` file. Those with an open session or a waiting
-  handover come first, then the rest by name. For each:
+  directory or a `.git` file. Those with an open session or a work come
+  first, then the rest by name. For each:
   - its role, from its own `.toimija/repo.yaml`;
   - its branch, read from its `HEAD` file. A `.git` file is followed through
     its `gitdir:` line. A detached HEAD shows as `detached at` and the short
     commit id. A `HEAD` that cannot be read shows as `unknown`;
-  - its open sessions, live or stale, each with its agent, intent and scope;
-  - the first line of a waiting handover.
+  - its works: the branches with an open session, live or stale, in any of
+    its worktrees wherever they are, or a handover, newest first and at most
+    three, then how many more there are. Each session is dated by when it was
+    last seen, with its agent, intent and scope; each handover by when it was
+    written, with its first line;
+  - each session opened outside any repository whose declared scope names it
+    or one of its worktrees, dated.
+
+  The JSON keeps `sessions` (every worktree's, and those that name it, each
+  with `work` and, when not in the main working copy, `found`), adds `works`
+  and `more_works`, and keeps `handover` for the branch its main working copy
+  has checked out.
 - **Sessions in this folder**: the sessions `run` opened in the workspace
   folder or a plain folder below it, including their declared scope.
 - **Repository relationships**: declared connections and inferred dependencies,
@@ -893,7 +965,7 @@ workspace folder or any of its repositories:
 - A tip of the graph is one line: its branch, `⌂` when a working copy has
   it checked out, how long since it got a commit, any review, and sykli's
   mark. Under the tip your shell has checked out are its commit and
-  subject and the handover `toimija handover` left there. View `2` adds,
+  subject and the handover `toimija handover` left on that branch. View `2` adds,
   for every tip, the commits sykli counts it ahead of the base (`+4`), its
   commit and subject while everything fits, the agent sessions vessa read
   in a working copy on that branch, and its handover. Where sykli gives no
@@ -1033,11 +1105,11 @@ workspace. `handover` needs a repository.
 | --- | --- |
 | `run <agent>` | Open a session, start the agent with the packet, end the session and exit with the agent's status. |
 | `enter` | Work out the packet and print it. The first step for an agent that is not under `run`, and the way to see the state again. `--identity --json` prints only what the repository says it is. |
-| `sessions` | List the sessions working here, with overlap warnings. |
+| `sessions` | List the sessions working on this repository, by work, in every worktree and from outside naming it, with overlap warnings. |
 | `intent "<text>"` | Declare or update this session's intent and scope. |
 | `graph` | Draw the branches in progress, each tip with its proof, review level and who is there. In a workspace folder: where each project's repositories stand. |
 | `side` | Keep the project view on screen in a narrow pane beside your terminal. |
-| `handover` | Leave a note for the next agent in this working copy. |
+| `handover` | Leave a note for the next agent on this work, the branch checked out here. |
 
 `toimija <command> --help` lists each command's flags with examples.
 
@@ -1060,7 +1132,9 @@ What each command costs in git processes is pinned by
 reads `git status` once, and reads only the refs and history its output shows,
 six in all on a feature branch; `enter --identity --json` costs one. `run`
 costs `enter`'s six and one `git status` when the agent exits, however long
-the agent runs. `sessions` costs one, and `handover` two. `graph` is not
+the agent runs. `sessions` costs one, and `handover` two. Reading the
+sessions of the other worktrees, the handovers and the sessions outside any
+repository adds none: they are files. `graph` is not
 budgeted there: it asks sykli once for each branch tip, and checks a review's
 base with one `git merge-base` for each tip that has a review.
 
@@ -1136,15 +1210,17 @@ generated-state folders at the root.
 - Nothing runs after the command you started ends.
 - Toimija makes no network calls.
 - Nothing is written or deleted through a symlink. Every directory Toimija
-  writes into or deletes from under `.toimija/` must be a real directory,
-  checked from the repository root down. Files are replaced by rename, which
-  replaces a symlink instead of writing through it. A `.toimija` that is a
-  symlink makes `run` and `handover` fail and write nothing.
+  writes into or deletes from under `.toimija/`, in the working copy or in
+  the common git dir, must be a real directory, checked from there down.
+  Files are replaced by rename, which replaces a symlink instead of writing
+  through it. A `.toimija` that is a symlink makes `run` fail, and one in the
+  common git dir makes `handover` fail, and neither writes anything.
 - Besides its own, `run` removes only session directories that are real
   directories under `.toimija/sessions/`, and only when the process their
   marker names is provably gone.
-- Bytes are staged in `.toimija/tmp/`, which Git ignores, so a tool that lists
-  untracked files never meets a file that is about to be renamed away.
+- Bytes are staged in `.toimija/tmp/` beside what is written, which Git
+  ignores, so a tool that lists untracked files never meets a file that is
+  about to be renamed away.
 
 ## Limits
 

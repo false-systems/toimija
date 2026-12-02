@@ -43,10 +43,18 @@ pub struct ContextPacket {
     /// from its marker when the packet is worked out. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionBlock>,
-    /// What the last agent in this working copy left for the next one
-    /// (`toimija handover`).
+    /// What the last agent on this work, the branch checked out here, left
+    /// for the next one (`toimija handover`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handover: Option<crate::session::Handover>,
+    pub handover: Option<crate::work::Handover>,
+    /// In the main working copy: the repository's works (branches) with a
+    /// handover or an open session in any of its worktrees, newest first, at
+    /// most [`crate::work::SHOWN`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub works: Vec<crate::work::Work>,
+    /// How many more works than `works` shows there are.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_works: usize,
     /// The repository's other worktrees whose work is done here
     /// ([`crate::worktrees`]); `toimija sessions` says how to remove them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,8 +198,15 @@ pub fn identity(repo_root: &Path) -> anyhow::Result<Identity> {
     })
 }
 
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
 /// Read the Git state of `worktree` once and work the packet out from it.
 /// The packet names no session; [`for_ambient_session`] or the caller adds one.
+/// What it says of the clone beyond this worktree — the handover of the work
+/// checked out here, the works in the main working copy, which worktrees are
+/// finished — is read from files in the common git dir and the worktrees.
 pub fn work_out(
     runner: &impl CommandRunner,
     worktree: &git::Worktree,
@@ -200,10 +215,60 @@ pub fn work_out(
     let collected = git::collect(runner, worktree).context("failed to read the Git state")?;
     let mut packet =
         compile_packet(&collected, for_diff).context("failed to work out the packet")?;
-    let finished = crate::worktrees::find(runner, worktree);
+    let common = worktree.common_dir.as_deref();
+    if let (Some(common), Some(branch)) = (common, packet.git.branch.as_deref()) {
+        packet.handover = crate::work::read_handover(common, branch);
+    }
+    if let Some(common) = common.filter(|common| is_main(worktree, common)) {
+        let sessions = crate::sessions::clone_report(
+            runner,
+            &worktree.root,
+            Some(common),
+            &crate::sessions::Outside::Skipped,
+        )?;
+        let (works, more, unreadable) = crate::work::of_clone(&sessions, common);
+        packet.works = works;
+        packet.more_works = more;
+        if let Some(reason) = sessions.coverage.reason.as_deref() {
+            packet.warnings.push(format!("works: {reason}"));
+        }
+        for unreadable in unreadable {
+            packet
+                .warnings
+                .push(format!("works: handover unreadable: {unreadable}"));
+        }
+    }
+    let finished = crate::worktrees::find(runner, worktree, || {
+        crate::sessions::clone_report(
+            runner,
+            &worktree.root,
+            common,
+            &crate::sessions::outside(runner),
+        )
+        .map(|report| report.held)
+        .unwrap_or_else(|error| crate::sessions::Held {
+            paths: Vec::new(),
+            unknown: Some(format!("{error:#}")),
+        })
+    });
     packet.warnings.extend(finished.warning());
     packet.finished_worktrees = finished.worktrees;
     Ok(packet)
+}
+
+/// Whether `worktree` is its clone's main working copy: its own git dir is
+/// the common one.
+fn is_main(worktree: &git::Worktree, common: &Path) -> bool {
+    match (
+        worktree
+            .absolute_git_dir
+            .as_deref()
+            .map(std::fs::canonicalize),
+        std::fs::canonicalize(common),
+    ) {
+        (Some(Ok(own)), Ok(common)) => own == common,
+        _ => false,
+    }
 }
 
 /// Under `toimija run`, the session this process runs in, as its marker in
@@ -231,9 +296,6 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
     let config = RepoConfig::load_optional(&git.repo_root)?
         .unwrap_or_else(|| RepoConfig::default_for(&git.repo_root));
     let repo_kind = repo::detect_repo_kind(&git.repo_root);
-    // What the last agent here left for the next: every packet
-    // worked out in this working copy carries it.
-    let handover = crate::session::read_handover(&git.repo_root);
     let workspace = main_working_copy(&git.repo_root, git.git_dir.as_deref())
         .and_then(|main| crate::workspace::membership(&main));
     let safe_to_ignore = stable_paths(config.context.safe_to_ignore.clone());
@@ -313,7 +375,10 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
         for_diff,
         default_budget: Some(config.context.default_budget),
         session: None,
-        handover,
+        // The work's handover is kept in the common git dir: `work_out` adds it.
+        handover: None,
+        works: Vec::new(),
+        more_works: 0,
         finished_worktrees: Vec::new(),
         workspace,
     };

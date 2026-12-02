@@ -152,7 +152,8 @@ pub fn here(root: &Path, cwd: &Path) -> Option<Here> {
     })
 }
 
-/// The handover left in a working copy, as `toimija handover` wrote it.
+/// The handover of the work a working copy has checked out, as `toimija
+/// handover` wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
     /// Unix seconds it was written.
@@ -167,67 +168,43 @@ pub struct WorkingCopy {
     pub dir: PathBuf,
     /// `None` when HEAD is not on a branch.
     pub branch: Option<String>,
+    /// The handover of `branch`, kept for the whole clone.
     pub handover: Option<Left>,
 }
 
-fn branch_at(git_dir: &Path) -> Option<String> {
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    head.trim()
-        .strip_prefix("ref: refs/heads/")
-        .map(str::to_string)
-}
-
-fn handover_in(dir: &Path) -> Option<Left> {
-    let text = std::fs::read_to_string(dir.join(".toimija/handover.json")).ok()?;
-    let left: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let said = |key: &str| {
-        left.get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
+fn left(handover: crate::work::Handover) -> Left {
+    let said = |text: Option<String>| {
+        text.map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty())
-            .map(str::to_string)
     };
-    Some(Left {
-        written_at: left.get("written_at")?.as_u64()?,
-        unfinished: said("unfinished"),
-        next: said("next"),
-    })
+    Left {
+        written_at: handover.written_at,
+        unfinished: said(handover.unfinished),
+        next: said(handover.next),
+    }
 }
 
 /// The working copies of the repository at `repo`: its own folder first,
-/// then each linked worktree whose folder is still there. Read from the
-/// files git keeps; no git is run.
+/// then each linked worktree whose folder is still there, each with the
+/// handover of the work it has checked out. Read from the files git keeps;
+/// no git is run.
 pub fn working_copies(repo: &Path) -> Vec<WorkingCopy> {
-    let git_dir = repo.join(".git");
-    let mut copies = vec![WorkingCopy {
-        dir: repo.to_path_buf(),
-        branch: branch_at(&git_dir),
-        handover: handover_in(repo),
-    }];
-    let Ok(linked) = std::fs::read_dir(git_dir.join("worktrees")) else {
-        return copies;
+    let Some(git_dir) = crate::work::git_dir_of(repo) else {
+        return Vec::new();
     };
-    let mut rest = Vec::new();
-    for entry in linked.flatten() {
-        // `gitdir` names the `.git` file inside the worktree's folder.
-        let Ok(named) = std::fs::read_to_string(entry.path().join("gitdir")) else {
-            continue;
-        };
-        let Some(dir) = Path::new(named.trim()).parent().map(Path::to_path_buf) else {
-            continue;
-        };
-        if !dir.is_dir() {
-            continue;
-        }
-        rest.push(WorkingCopy {
-            branch: branch_at(&entry.path()),
-            handover: handover_in(&dir),
-            dir,
-        });
-    }
-    rest.sort_by(|a, b| a.dir.cmp(&b.dir));
-    copies.extend(rest);
-    copies
+    let common = crate::work::common_dir_of(&git_dir);
+    crate::work::checkouts(&common)
+        .into_iter()
+        .map(|copy| WorkingCopy {
+            handover: copy
+                .branch
+                .as_deref()
+                .and_then(|branch| crate::work::read_handover(&common, branch))
+                .map(left),
+            dir: copy.dir,
+            branch: copy.branch,
+        })
+        .collect()
 }
 
 /// The working copy a directory is inside, the deepest where they nest.
@@ -315,10 +292,11 @@ mod tests {
             None
         );
         // The repository's working copies: its own folder, then the worktree,
-        // each with its branch and the handover left in it.
+        // each with its branch and the handover of that branch, which the
+        // clone keeps in its common git dir.
         write(
-            &linked.join(".toimija/handover.json"),
-            r#"{"written_at": 100, "unfinished": "the last step", "next": "  "}"#,
+            &crate::work::handover_path(&root.join("alpha/.git"), "fix/one"),
+            r#"{"written_at": 100, "branch": "fix/one", "unfinished": "the last step", "next": "  "}"#,
         );
         write(
             &its_git.join("gitdir"),

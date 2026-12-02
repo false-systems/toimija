@@ -88,6 +88,17 @@ fn run_outside_a_repo_opens_a_visible_session_and_leaves_no_folder_behind() {
     assert_eq!(live["worktree"], folder_path.display().to_string());
     assert_eq!(live["intent"], "declared inside");
     assert_eq!(live["scope"], serde_json::json!(["/x", "/y"]));
+    // What ohjaa reads outside any repository is as it was: no work, and
+    // nothing listed elsewhere.
+    let mut keys: Vec<&str> = during
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["coverage", "sessions", "warnings"], "{during}");
+    assert!(live.get("work").is_none(), "{live}");
 
     // The agent is gone, and so is its session: no marker is left behind.
     let after = outside_sessions(folder.path(), state.path());

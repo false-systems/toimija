@@ -18,5 +18,6 @@ mod session;
 mod sessions;
 mod side;
 mod validate;
+mod work;
 mod workspace;
 mod worktrees;

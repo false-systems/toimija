@@ -14,13 +14,15 @@ where it is. It needs `git`, an agent CLI, and Rust for a source install.
 A coding agent usually enters a repository by listing, searching and guessing.
 That is slow, and every agent repeats it. Toimija asks Git instead and works
 out a short packet: the branch, the changed files, what to read first, how to
-validate, and the note the last agent left. It starts the agent with that
-packet in its prompt, shows which other sessions are working in the same
-repository and why, and carries a note from one agent to the next. The packet
+validate, and the note the last agent on this branch left. It starts the
+agent with that packet in its prompt, shows which other sessions are working
+on the same repository, in any of its worktrees, and why, and carries a note
+from one agent to the next on the same branch. A work is its branch. The packet
 is worked out each time it is asked for and never saved, so it cannot go
 stale. In a folder that holds several repositories, it gives the agent the
-facts of the folder instead: each repository, its branch, and who is working
-where, including each session's declared scope. The workspace can declare
+facts of the folder instead: each repository, its branch, and its works: the
+branches with a note left or a session at work, newest first, including each
+session's declared scope. The workspace can declare
 connections between repositories; Toimija also reads dependency evidence
 from Cargo manifests and Cargo, Mix and Rebar lockfiles. Declared connections
 and inferred dependencies are labelled separately, with their source files.
@@ -30,7 +32,7 @@ Git gives us the graph of what happened. Toimija turns that graph into operation
 
 ## See it
 
-<img src="docs/assets/see-it.svg" alt="One terminal runs an agent with toimija run. In another, toimija sessions lists the session as live with its branch and intent, and toimija handover leaves a note for the next agent." width="100%">
+<img src="docs/assets/see-it.svg" alt="One terminal runs an agent with toimija run. In another, toimija sessions lists the session as live under its work, the branch, with its intent, and toimija handover leaves a note for the next agent on that branch." width="100%">
 
 <details><summary>The same, as text</summary>
 
@@ -39,12 +41,12 @@ Git gives us the graph of what happened. Toimija turns that graph into operation
 
 $ toimija sessions
 LIVE
-  claude  1794350046-58479
-    branch: tidy-readme
-    intent: tidy the README
+  work tidy-readme (here)
+    claude  1794350046-58479
+      intent: tidy the README
 
 $ toimija handover --next "the intro is done; the examples still to check"
-Handover written for the next agent in /work/demo: for the next agent
+Handover written for the next agent on tidy-readme: for the next agent
 ```
 
 </details>
@@ -111,11 +113,11 @@ order you meet them:
 ```bash
 toimija run claude         # start an agent as a session, with the packet in its prompt
 toimija enter              # the packet now, for an agent started some other way
-toimija sessions           # who is working in this repository, and why; which worktrees are finished
+toimija sessions           # who is working on this repository, by branch, and why; which worktrees are finished
 toimija graph              # the branches in progress: proven or not, review level, who is there
 toimija side --open        # projects, a repository's graph and relations in a pane; again to close it
 toimija intent "fix the login redirect"          # a session says why it is here
-toimija handover --next "tests still to write"   # a note for the next agent
+toimija handover --next "tests still to write"   # a note for the next agent on this branch
 ```
 
 `toimija run` takes any agent command: `toimija run codex`, or

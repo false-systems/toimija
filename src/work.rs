@@ -1,0 +1,634 @@
+//! A work is its branch.
+//!
+//! A clone keeps one handover per work in its common git dir, at
+//! `<common>/.toimija/handovers/<branch>.json`: every worktree of the clone
+//! reads the same one, and removing a worktree keeps it. A detached HEAD is
+//! no work, so it has no handover.
+//!
+//! The clone's working copies are read from the files in its common git dir:
+//! the main one is the folder that holds a `.git` common dir, and each linked
+//! worktree is named by `<common>/worktrees/<name>/gitdir`. The branch each
+//! has checked out is read from its `HEAD` file. No git process is started.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+/// Where a clone keeps its handovers, relative to its common git dir.
+pub const HANDOVERS_DIR: &str = ".toimija/handovers";
+
+/// How many works a packet shows; the rest are counted.
+pub const SHOWN: usize = 3;
+
+/// What the last agent on a work left for the next one (`toimija handover`),
+/// shown in the packet of every worktree that has the work checked out. A
+/// note, never a claim on work. It needs no session: an agent started any
+/// way can write one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handover {
+    /// Unix seconds it was written.
+    pub written_at: u64,
+    /// The session that wrote it, when its agent ran under `toimija run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The work, and HEAD when it was written, so a reader can see how far
+    /// the work has moved since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// What is not done, and where to pick it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<String>,
+    /// What the next agent should know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// What caught the agent out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surprised: Option<String>,
+}
+
+impl Handover {
+    /// The first line it says, for a listing of works.
+    pub fn first_line(&self) -> String {
+        [&self.unfinished, &self.next, &self.surprised]
+            .into_iter()
+            .flatten()
+            .flat_map(|text| text.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("")
+            .to_string()
+    }
+}
+
+/// Where the handover of `branch` lives in the clone whose common git dir is
+/// `common`. The branch is one file name: every byte but ASCII letters,
+/// digits, `_`, `-` and a `.` that does not lead is written `%XX`, so the
+/// name holds no `/` and never starts with a dot.
+pub fn handover_path(common: &Path, branch: &str) -> PathBuf {
+    let mut name = String::new();
+    for (at, byte) in branch.bytes().enumerate() {
+        if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || (byte == b'.' && at > 0)
+        {
+            name.push(char::from(byte));
+        } else {
+            write!(name, "%{byte:02X}").expect("writing to a String");
+        }
+    }
+    common.join(HANDOVERS_DIR).join(format!("{name}.json"))
+}
+
+/// The branch a handover file is named for, or `None` for a name
+/// [`handover_path`] does not write.
+fn branch_of(file_name: &str) -> Option<String> {
+    let encoded = file_name.strip_suffix(".json")?;
+    let mut bytes = Vec::new();
+    let mut rest = encoded.bytes();
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let high = char::from(rest.next()?).to_digit(16)?;
+            let low = char::from(rest.next()?).to_digit(16)?;
+            bytes.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    let branch = String::from_utf8(bytes).ok()?;
+    (!branch.is_empty()).then_some(branch)
+}
+
+/// Write `handover` as its work's, replacing the one before it. The work is
+/// `handover.branch`; one without a branch is refused.
+pub fn write_handover(common: &Path, handover: &Handover) -> Result<()> {
+    let branch = handover
+        .branch
+        .as_deref()
+        .context("a handover belongs to a work, and this one names no branch")?;
+    let path = handover_path(common, branch);
+    let dir = path
+        .parent()
+        .expect("a handover sits in the handovers folder");
+    crate::owned::ensure_dir(common, dir)?;
+    let json = serde_json::to_string_pretty(handover)?;
+    crate::owned::replace(common, &path, format!("{json}\n").as_bytes())
+        .context("failed to write the handover")
+}
+
+/// The handover of `branch`, if any. One that exists and cannot be read is
+/// warned about and left out, never fatal: a packet is still built, and only
+/// a missing file is quiet.
+pub fn read_handover(common: &Path, branch: &str) -> Option<Handover> {
+    let path = handover_path(common, branch);
+    match read_handover_at(&path) {
+        Ok(handover) => handover,
+        Err(error) => {
+            warn!(event = "toimija.handover.unreadable", path = %path.display(), error = %error);
+            None
+        }
+    }
+}
+
+fn read_handover_at(path: &Path) -> std::result::Result<Option<Handover>, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|error| format!("malformed JSON: {error}"))
+}
+
+/// Every handover the clone keeps, each with its work, and what could not be
+/// read, each with its reason.
+pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
+    let dir = common.join(HANDOVERS_DIR);
+    let mut found = Vec::new();
+    let mut unreadable = Vec::new();
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (found, unreadable),
+        Err(error) => {
+            unreadable.push(format!("{}: {error}", dir.display()));
+            return (found, unreadable);
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(branch) = name.to_str().and_then(branch_of) else {
+            continue;
+        };
+        match read_handover_at(&entry.path()) {
+            Ok(Some(handover)) => found.push((branch, handover)),
+            Ok(None) => {}
+            Err(reason) => unreadable.push(format!("{}: {reason}", entry.path().display())),
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    unreadable.sort();
+    (found, unreadable)
+}
+
+/// One working copy of a clone: its folder and the branch checked out there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkout {
+    pub dir: PathBuf,
+    /// The branch `HEAD` names; `None` when it is detached or cannot be read.
+    pub branch: Option<String>,
+}
+
+/// The git dir of the working copy at `dir`, from files: `.git` when it is a
+/// folder, else where the `gitdir:` line of the `.git` file points.
+pub fn git_dir_of(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    let metadata = fs::metadata(&dot_git).ok()?;
+    if metadata.is_dir() {
+        return Some(dot_git);
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    let target = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|target| !target.is_empty())?;
+    Some(dir.join(target))
+}
+
+/// The common git dir of a working copy's own git dir: where its `commondir`
+/// file says, else the git dir itself.
+pub fn common_dir_of(git_dir: &Path) -> PathBuf {
+    match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim()),
+        Err(_) => git_dir.to_path_buf(),
+    }
+}
+
+/// The branch the `HEAD` file of `git_dir` names. `None` for a detached
+/// HEAD, and for one that cannot be read or names no branch.
+pub fn branch_at(git_dir: &Path) -> Option<String> {
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref:")
+        .map(str::trim)
+        .and_then(|reference| reference.strip_prefix("refs/heads/"))
+        // A reftable repository keeps this placeholder in the file.
+        .filter(|name| !name.is_empty() && *name != ".invalid")
+        .map(str::to_string)
+}
+
+/// The working copies of the clone whose common git dir is `common`: the
+/// main one when the clone has one, then each linked worktree whose folder is
+/// there, by folder. Read from files.
+pub fn checkouts(common: &Path) -> Vec<Checkout> {
+    let mut copies = Vec::new();
+    if common.file_name().is_some_and(|name| name == ".git")
+        && let Some(main) = common.parent()
+    {
+        copies.push(Checkout {
+            dir: main.to_path_buf(),
+            branch: branch_at(common),
+        });
+    }
+    let Ok(linked) = fs::read_dir(common.join("worktrees")) else {
+        return copies;
+    };
+    let mut rest = Vec::new();
+    for entry in linked.flatten() {
+        // `gitdir` names the `.git` file inside the worktree's folder, as an
+        // absolute path or one relative to this folder.
+        let Ok(named) = fs::read_to_string(entry.path().join("gitdir")) else {
+            continue;
+        };
+        let dot_git = entry.path().join(named.trim());
+        let Some(dir) = dot_git.parent() else {
+            continue;
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        rest.push(Checkout {
+            dir: dir.to_path_buf(),
+            branch: branch_at(&entry.path()),
+        });
+    }
+    rest.sort_by(|a, b| a.dir.cmp(&b.dir));
+    copies.extend(rest);
+    copies
+}
+
+/// A session on a work, as a listing of works names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkSession {
+    pub id: String,
+    pub agent: String,
+    /// `live` or `stale`.
+    pub liveness: String,
+    pub intent: Option<String>,
+    /// The paths it declared it expects to touch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    /// Unix seconds its `run` last stamped its marker.
+    pub seen_at: u64,
+}
+
+/// The handover of a work, as a listing of works names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkHandover {
+    pub written_at: u64,
+    pub first_line: String,
+}
+
+/// A work with a handover or an open session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    /// The branch; `None` for sessions in a worktree whose HEAD names no
+    /// branch.
+    pub branch: Option<String>,
+    /// The newest of when its handover was written and when its sessions
+    /// were last seen, in Unix seconds.
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<WorkSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<WorkHandover>,
+}
+
+/// The works of a clone with a handover or an open session, newest first: at
+/// most [`SHOWN`], how many more there are, and the handovers that could not
+/// be read. The sessions are those of `report`, a clone's
+/// ([`crate::sessions::clone_report`]), in any of its worktrees; one opened
+/// outside any repository is on no work.
+pub fn of_clone(
+    report: &crate::sessions::SessionsReport,
+    common: &Path,
+) -> (Vec<Work>, usize, Vec<String>) {
+    let (handovers, unreadable) = handovers(common);
+    let sessions: Vec<(Option<String>, WorkSession)> = report
+        .sessions
+        .iter()
+        .chain(
+            report
+                .elsewhere
+                .iter()
+                .filter(|other| other.found == crate::sessions::Found::Worktree)
+                .map(|other| &other.view),
+        )
+        .map(|view| (view.work.clone(), session_of(view)))
+        .collect();
+    let (shown, more) = works(&handovers, &sessions);
+    (shown, more, unreadable)
+}
+
+/// A listed session as a listing of works names it.
+pub fn session_of(view: &crate::sessions::SessionView) -> WorkSession {
+    WorkSession {
+        id: view.marker.id.clone(),
+        agent: view.agent_label().to_string(),
+        liveness: match view.liveness {
+            crate::sessions::Liveness::Active => "live",
+            crate::sessions::Liveness::Stale => "stale",
+        }
+        .to_string(),
+        intent: view.marker.intent.clone(),
+        scope: view.marker.scope.clone(),
+        seen_at: view.marker.last_seen_at.unwrap_or(view.marker.started_at),
+    }
+}
+
+/// The works with a handover or an open session, newest first: at most
+/// [`SHOWN`], and how many more there are.
+pub fn works(
+    handovers: &[(String, Handover)],
+    sessions: &[(Option<String>, WorkSession)],
+) -> (Vec<Work>, usize) {
+    fn entry<'a>(all: &'a mut Vec<Work>, branch: &Option<String>) -> &'a mut Work {
+        let at = match all.iter().position(|work| &work.branch == branch) {
+            Some(at) => at,
+            None => {
+                all.push(Work {
+                    branch: branch.clone(),
+                    at: 0,
+                    sessions: Vec::new(),
+                    handover: None,
+                });
+                all.len() - 1
+            }
+        };
+        &mut all[at]
+    }
+    let mut all: Vec<Work> = Vec::new();
+    for (branch, handover) in handovers {
+        entry(&mut all, &Some(branch.clone())).handover = Some(WorkHandover {
+            written_at: handover.written_at,
+            first_line: handover.first_line(),
+        });
+    }
+    for (branch, session) in sessions {
+        entry(&mut all, branch).sessions.push(session.clone());
+    }
+    for work in &mut all {
+        work.sessions
+            .sort_by(|a, b| b.seen_at.cmp(&a.seen_at).then_with(|| a.id.cmp(&b.id)));
+        let seen = work.sessions.iter().map(|session| session.seen_at);
+        let written = work.handover.iter().map(|handover| handover.written_at);
+        work.at = seen.chain(written).max().unwrap_or(0);
+    }
+    all.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.branch.cmp(&b.branch)));
+    let more = all.len().saturating_sub(SHOWN);
+    all.truncate(SHOWN);
+    (all, more)
+}
+
+/// The works as Markdown list items under `indent`: each work, then its
+/// sessions and its handover, each dated; then how many more there are. What
+/// an agent or a person wrote is cut to one short line.
+pub fn render_works(out: &mut String, works: &[Work], more: usize, indent: &str) {
+    let brief = |text: &str| crate::path_codec::display(Path::new(&crate::workspace::brief(text)));
+    for work in works {
+        let name = match &work.branch {
+            Some(branch) => crate::path_codec::display(Path::new(branch)),
+            None => "no branch (HEAD names none)".to_string(),
+        };
+        writeln!(out, "{indent}- work {name}").unwrap();
+        for session in &work.sessions {
+            writeln!(
+                out,
+                "{indent}  - session {} ({}), seen {}: {}",
+                brief(&session.agent),
+                session.liveness,
+                utc_minute(session.seen_at),
+                brief(session.intent.as_deref().unwrap_or("unknown"))
+            )
+            .unwrap();
+            if !session.scope.is_empty() {
+                let paths: Vec<String> = session
+                    .scope
+                    .iter()
+                    .map(|path| crate::path_codec::display(Path::new(path)))
+                    .collect();
+                writeln!(out, "{indent}    scope: {}", paths.join(", ")).unwrap();
+            }
+        }
+        if let Some(handover) = &work.handover {
+            writeln!(
+                out,
+                "{indent}  - handover, {}: {}",
+                utc_minute(handover.written_at),
+                brief(&handover.first_line)
+            )
+            .unwrap();
+        }
+    }
+    if more > 0 {
+        writeln!(
+            out,
+            "{indent}- {more} older work(s) with a handover or a session, not shown"
+        )
+        .unwrap();
+    }
+}
+
+/// Unix seconds as `YYYY-MM-DD HH:MM UTC` (civil-from-days, proleptic
+/// Gregorian), without a date crate.
+pub fn utc_minute(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let minute_of_day = secs % 86_400 / 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        minute_of_day / 60,
+        minute_of_day % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(written_at: u64, branch: &str, next: &str) -> Handover {
+        Handover {
+            written_at,
+            session: None,
+            branch: Some(branch.to_string()),
+            head: None,
+            unfinished: None,
+            next: Some(next.to_string()),
+            surprised: None,
+        }
+    }
+
+    #[test]
+    fn a_branch_is_one_safe_file_name_and_reads_back() {
+        let common = Path::new("/c/.git");
+        for (branch, file) in [
+            ("main", "main.json"),
+            ("feat/login", "feat%2Flogin.json"),
+            ("v1.2", "v1.2.json"),
+            ("a%b", "a%25b.json"),
+            ("ä", "%C3%A4.json"),
+        ] {
+            let path = handover_path(common, branch);
+            assert_eq!(path, common.join(HANDOVERS_DIR).join(file), "{branch}");
+            assert_eq!(branch_of(file).as_deref(), Some(branch), "{file}");
+        }
+        // Git refuses a component that starts with a dot; were one asked
+        // for, it still would not name a hidden or parent folder.
+        let dotted = handover_path(common, "../x");
+        assert_eq!(dotted.file_name().unwrap(), "%2E.%2Fx.json");
+        assert_eq!(dotted.parent().unwrap(), common.join(HANDOVERS_DIR));
+        for odd in ["main.txt", ".json", "%zz.json", "%4.json"] {
+            assert_eq!(branch_of(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_handover_is_kept_per_work_and_replaced_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        write_handover(&common, &note(100, "feat/x", "first")).unwrap();
+        write_handover(&common, &note(200, "main", "on main")).unwrap();
+        write_handover(&common, &note(300, "feat/x", "second")).unwrap();
+        assert_eq!(
+            read_handover(&common, "feat/x"),
+            Some(note(300, "feat/x", "second"))
+        );
+        assert_eq!(read_handover(&common, "feat/y"), None);
+        let (all, unreadable) = handovers(&common);
+        let branches: Vec<&str> = all.iter().map(|(branch, _)| branch.as_str()).collect();
+        assert_eq!(branches, ["feat/x", "main"]);
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+
+        // One that cannot be read is named, not dropped; the rest still read.
+        fs::write(handover_path(&common, "broken"), "{not json").unwrap();
+        let (all, unreadable) = handovers(&common);
+        assert_eq!(all.len(), 2);
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(unreadable[0].contains("broken.json: malformed JSON"));
+        assert_eq!(read_handover(&common, "broken"), None);
+
+        // No branch, no work: nothing is written.
+        let mut detached = note(400, "x", "detached");
+        detached.branch = None;
+        assert!(write_handover(&common, &detached).is_err());
+    }
+
+    #[test]
+    fn the_checkouts_are_read_from_the_common_git_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let write = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let common = root.join("repo/.git");
+        write(&common.join("HEAD"), "ref: refs/heads/main\n");
+        // An absolute `gitdir`, a relative one, a detached HEAD, and one
+        // whose folder is gone.
+        write(
+            &common.join("worktrees/b/gitdir"),
+            &format!("{}\n", root.join("w/b/.git").display()),
+        );
+        write(&common.join("worktrees/b/HEAD"), "ref: refs/heads/feat/b\n");
+        fs::create_dir_all(root.join("w/b")).unwrap();
+        write(&common.join("worktrees/a/gitdir"), "../../../../w/a/.git\n");
+        write(
+            &common.join("worktrees/a/HEAD"),
+            &format!("{}\n", "0".repeat(40)),
+        );
+        fs::create_dir_all(root.join("w/a")).unwrap();
+        write(
+            &common.join("worktrees/gone/gitdir"),
+            &format!("{}\n", root.join("w/gone/.git").display()),
+        );
+        let found = checkouts(&common);
+        let seen: Vec<(PathBuf, Option<&str>)> = found
+            .iter()
+            .map(|copy| (copy.dir.canonicalize().unwrap(), copy.branch.as_deref()))
+            .collect();
+        let real = |path: &str| root.join(path).canonicalize().unwrap();
+        assert_eq!(
+            seen,
+            [
+                (real("repo"), Some("main")),
+                (real("w/a"), None),
+                (real("w/b"), Some("feat/b")),
+            ]
+        );
+        // A bare clone has no main working copy.
+        let bare = root.join("bare.git");
+        write(&bare.join("HEAD"), "ref: refs/heads/main\n");
+        assert!(checkouts(&bare).is_empty());
+        // A reftable HEAD names no branch the file can tell.
+        write(&bare.join("HEAD"), "ref: refs/heads/.invalid\n");
+        assert_eq!(branch_at(&bare), None);
+    }
+
+    fn seen(id: &str, at: u64) -> WorkSession {
+        WorkSession {
+            id: id.to_string(),
+            agent: "codex".to_string(),
+            liveness: "live".to_string(),
+            intent: Some("work".to_string()),
+            scope: Vec::new(),
+            seen_at: at,
+        }
+    }
+
+    #[test]
+    fn works_are_newest_first_and_the_rest_counted() {
+        let handovers = [
+            ("old".to_string(), note(100, "old", "old note")),
+            ("busy".to_string(), note(150, "busy", "busy note")),
+            ("older".to_string(), note(50, "older", "older note")),
+            ("newest".to_string(), note(900, "newest", "new note")),
+        ];
+        let sessions = [
+            (Some("busy".to_string()), seen("1-1", 800)),
+            (None, seen("2-2", 700)),
+        ];
+        let (shown, more) = works(&handovers, &sessions);
+        let order: Vec<(Option<&str>, u64)> = shown
+            .iter()
+            .map(|work| (work.branch.as_deref(), work.at))
+            .collect();
+        assert_eq!(
+            order,
+            [(Some("newest"), 900), (Some("busy"), 800), (None, 700)]
+        );
+        assert_eq!(more, 2);
+        // A work with both keeps both, each with its own time.
+        assert_eq!(shown[1].sessions, [seen("1-1", 800)]);
+        assert_eq!(
+            shown[1].handover,
+            Some(WorkHandover {
+                written_at: 150,
+                first_line: "busy note".to_string()
+            })
+        );
+
+        let mut out = String::new();
+        render_works(&mut out, &shown, more, "  ");
+        assert_eq!(
+            out,
+            "  - work newest\n    - handover, 1970-01-01 00:15 UTC: new note\n\
+             \x20 - work busy\n    - session codex (live), seen 1970-01-01 00:13 UTC: work\n\
+             \x20   - handover, 1970-01-01 00:02 UTC: busy note\n\
+             \x20 - work no branch (HEAD names none)\n    - session codex (live), seen 1970-01-01 00:11 UTC: work\n\
+             \x20 - 2 older work(s) with a handover or a session, not shown\n"
+        );
+    }
+}

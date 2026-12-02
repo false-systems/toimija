@@ -3,9 +3,11 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// `sessions` is read-only awareness: it reads `.toimija/sessions/*/session.json`,
-// resolves best-effort liveness, and reports. These tests drive the real binary
-// against markers written to disk.
+// `sessions` is read-only awareness: it reads `.toimija/sessions/*/session.json`
+// of every worktree of the clone and of the sessions outside any repository
+// that name it, resolves best-effort liveness, and reports by work. These
+// tests drive the real binary against markers written to disk, with a state
+// directory of their own.
 
 mod common;
 use common::{git_available, run_git};
@@ -29,15 +31,35 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+/// `toimija` in `dir`, outside any session, with an empty state directory of
+/// its own: no session outside any repository but those a test writes.
+fn toimija_at(dir: &Path, state: &Path) -> Command {
+    let mut command = Command::cargo_bin("toimija").unwrap();
+    command
+        .current_dir(dir)
+        .env("TOIMIJA_STATE_DIR", state)
+        .env_remove("TOIMIJA_SESSION")
+        .env_remove("TOIMIJA_RUN");
+    command
+}
+
 fn sessions_json(repo: &Path) -> serde_json::Value {
-    let assert = Command::cargo_bin("toimija")
-        .unwrap()
-        .current_dir(repo)
+    let state = tempfile::tempdir().unwrap();
+    sessions_json_with(repo, state.path())
+}
+
+fn sessions_json_with(repo: &Path, state: &Path) -> serde_json::Value {
+    let assert = toimija_at(repo, state)
         .args(["sessions", "--json"])
         .assert()
         .success();
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
     serde_json::from_str(&stdout).expect("sessions --json must emit valid JSON")
+}
+
+fn sessions_text(repo: &Path, state: &Path) -> String {
+    let assert = toimija_at(repo, state).arg("sessions").assert().success();
+    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
 }
 
 /// A marker for this test process: alive, and seen `idle` seconds ago.
@@ -79,15 +101,17 @@ fn lists_a_live_marker_with_its_intent_and_scope() {
     }
     assert!(session.get("packet").is_none(), "{session}");
 
-    let text = Command::cargo_bin("toimija")
-        .unwrap()
-        .current_dir(temp.path())
-        .arg("sessions")
-        .assert()
-        .success();
-    let text = String::from_utf8_lossy(&text.get_output().stdout).into_owned();
-    assert!(text.starts_with("LIVE\n  codex  100-1\n"), "{text}");
-    assert!(text.contains("    intent: ship it\n"), "{text}");
+    let state = tempfile::tempdir().unwrap();
+    let text = sessions_text(temp.path(), state.path());
+    // By work: the branch checked out here.
+    let branch = fs::read_to_string(temp.path().join(".git/HEAD")).unwrap();
+    let branch = branch.trim().strip_prefix("ref: refs/heads/").unwrap();
+    assert_eq!(session["work"], branch, "{session}");
+    assert!(
+        text.starts_with(&format!("LIVE\n  work {branch} (here)\n    codex  100-1\n")),
+        "{text}"
+    );
+    assert!(text.contains("      intent: ship it\n"), "{text}");
 }
 
 /// A session whose process is not provably gone but whose `run` has not
@@ -141,15 +165,11 @@ fn a_session_whose_process_is_gone_is_not_listed() {
     let value = sessions_json(temp.path());
     assert_eq!(value["sessions"], serde_json::json!([]), "{value:#}");
     assert_eq!(value["coverage"]["status"], "available");
-    let text = Command::cargo_bin("toimija")
-        .unwrap()
-        .current_dir(temp.path())
-        .arg("sessions")
-        .assert()
-        .success();
+    let state = tempfile::tempdir().unwrap();
     assert_eq!(
-        String::from_utf8_lossy(&text.get_output().stdout),
-        "No open sessions under .toimija/sessions/.\n"
+        sessions_text(temp.path(), state.path()),
+        "No open sessions in any worktree of this repository, nor outside any repository \
+         naming it in scope.\n"
     );
     // Listing is read-only: the markers are still there.
     assert!(temp.path().join(".toimija/sessions/100-1").exists());
@@ -186,13 +206,8 @@ fn a_malformed_sibling_marker_is_visible_not_silent() {
     );
 
     // The default text listing shows the same blind spot.
-    let assert = Command::cargo_bin("toimija")
-        .unwrap()
-        .current_dir(temp.path())
-        .arg("sessions")
-        .assert()
-        .success();
-    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let stdout = sessions_text(temp.path(), state.path());
     assert!(stdout.contains("session marker unreadable"));
     assert!(stdout.contains("100-2"));
 }
@@ -305,12 +320,19 @@ fn finished_scenario() -> (tempfile::TempDir, std::path::PathBuf, std::path::Pat
 /// leaves untracked.
 fn toimija_out(dir: &Path, args: &[&str]) -> String {
     let home = tempfile::tempdir().unwrap();
+    toimija_out_with(dir, args, &home.path().join("toimija"))
+}
+
+/// The same, with sessions outside any repository read from `state`.
+fn toimija_out_with(dir: &Path, args: &[&str], state: &Path) -> String {
+    let home = tempfile::tempdir().unwrap();
     let assert = Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(dir)
         .envs(common::scenarios::HERMETIC_GIT_ENV)
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("TOIMIJA_STATE_DIR", state)
         .env_remove("TOIMIJA_SESSION")
         .args(args)
         .assert()
@@ -389,8 +411,9 @@ fn sessions_says_how_to_remove_each_and_removes_nothing() {
         "{text}"
     );
     assert!(text.contains("no terminal is inside"), "{text}");
+    let finished = &text[text.find("FINISHED WORKTREES").unwrap()..];
     for kept in common::scenarios::KEPT {
-        assert!(!text.contains(&format!("/wt/{kept}")), "{kept}: {text}");
+        assert!(!finished.contains(&format!("/wt/{kept}")), "{kept}: {text}");
     }
     assert_eq!(
         toimija_git(&repo, &["worktree", "list", "--porcelain"]),
@@ -457,4 +480,201 @@ fn toimija_git(dir: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// A live marker for this test process: `agent` working in `worktree`, why
+/// and what it declared.
+fn marker_in(id: &str, agent: &str, worktree: &Path, intent: &str, scope: &[&str]) -> String {
+    let now = now_secs();
+    serde_json::json!({
+        "id": id,
+        "pid": std::process::id(),
+        "agent": [agent],
+        "worktree": worktree.display().to_string(),
+        "branch": null,
+        "head": null,
+        "intent": intent,
+        "scope": scope,
+        "started_at": now,
+        "last_seen_at": now,
+    })
+    .to_string()
+}
+
+/// The ids of a listing's `elsewhere`, each with how it was found and its
+/// work.
+fn elsewhere(value: &serde_json::Value) -> Vec<(String, String, Option<String>)> {
+    value["elsewhere"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    (
+                        item["id"].as_str().unwrap().to_owned(),
+                        item["found"].as_str().unwrap().to_owned(),
+                        item["work"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A work is its branch: `sessions` in any worktree lists the sessions of
+/// every worktree of the clone, by work, and the sessions outside any
+/// repository whose declared scope names one of them. The JSON keeps
+/// `sessions` for the worktree it runs in, with every field ohjaa reads, and
+/// adds the rest under `elsewhere`.
+#[test]
+fn sessions_lists_every_worktree_by_work_and_the_sessions_naming_it() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let linked = common::scenarios::build("linked-worktree", &root);
+    let repo = root.join("repo");
+    let state = root.join("state");
+    write_marker(
+        &repo,
+        "100-1",
+        &marker_in("100-1", "codex", &repo, "main work", &[]),
+    );
+    write_marker(
+        &linked,
+        "100-2",
+        &marker_in("100-2", "claude", &linked, "side work", &["src/main.rs"]),
+    );
+    let named = linked.join("src").display().to_string();
+    write_marker(
+        &state,
+        "100-3",
+        &marker_in("100-3", "pi", &root, "a sweep", &[&named]),
+    );
+    let other = root.join("elsewhere").display().to_string();
+    write_marker(
+        &state,
+        "100-4",
+        &marker_in("100-4", "pi", &root, "not this one", &[&other]),
+    );
+
+    let from_main = sessions_json_with(&repo, &state);
+    let own = &from_main["sessions"];
+    assert_eq!(own.as_array().map(Vec::len), Some(1), "{from_main:#}");
+    assert_eq!(own[0]["id"], "100-1");
+    assert_eq!(own[0]["work"], "main");
+    // The fields ohjaa reads, on every listed session.
+    for session in own
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(from_main["elsewhere"].as_array().unwrap())
+    {
+        for field in [
+            "id",
+            "agent",
+            "worktree",
+            "intent",
+            "scope",
+            "liveness",
+            "pid_check",
+            "last_seen_at",
+        ] {
+            assert!(!session[field].is_null(), "{field}: {session}");
+        }
+        assert!(session.get("branch").is_some(), "{session}");
+    }
+    assert_eq!(
+        from_main["coverage"]["status"], "available",
+        "{from_main:#}"
+    );
+    assert_eq!(
+        elsewhere(&from_main),
+        [
+            ("100-2".into(), "worktree".into(), Some("side".into())),
+            ("100-3".into(), "scope".into(), None),
+        ]
+    );
+
+    let from_linked = sessions_json_with(&linked, &state);
+    assert_eq!(from_linked["sessions"][0]["id"], "100-2");
+    assert_eq!(
+        elsewhere(&from_linked),
+        [
+            ("100-1".into(), "worktree".into(), Some("main".into())),
+            ("100-3".into(), "scope".into(), None),
+        ]
+    );
+
+    let text = sessions_text(&repo, &state);
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} in {text}"))
+    };
+    assert!(
+        at("LIVE\n  work main (here)\n    codex  100-1\n") < at("  work side\n    claude  100-2\n")
+    );
+    assert!(
+        at("  work side\n")
+            < at("  outside any repository, naming this repository in scope\n    pi  100-3\n")
+    );
+    assert!(
+        text.contains(&format!("      folder: {}\n", root.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("      worktree: {}\n", linked.display())),
+        "{text}"
+    );
+    assert!(!text.contains("100-4"), "{text}");
+}
+
+/// The finished-worktree listing never offers a worktree that a session
+/// uses or names in its declared scope, wherever that session runs: in
+/// another worktree (a path relative to its own) or outside any repository.
+/// While a marker outside any repository cannot be read, any worktree may be
+/// named, so none is offered.
+#[test]
+fn a_worktree_a_session_names_is_never_offered_for_removal() {
+    if !git_available() {
+        return;
+    }
+    let (_temp, root, repo) = finished_scenario();
+    let state = root.join("state");
+    let gone = root.join("wt/gone").display().to_string();
+    write_marker(
+        &state,
+        "100-1",
+        &marker_in("100-1", "pi", &root, "a sweep", &[&gone]),
+    );
+    write_marker(
+        &repo,
+        "100-2",
+        &marker_in("100-2", "codex", &repo, "reads it", &["../wt/merged/src"]),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&toimija_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
+    let names: Vec<String> = listed(&value, &root)
+        .into_iter()
+        .map(|item| item.0)
+        .collect();
+    assert_eq!(names, ["gone-generated"], "{value:#}");
+    // The packet counts the same.
+    let packet = toimija_out_with(&repo, &["enter"], &state);
+    assert!(
+        packet.contains("- finished worktrees: 1 elsewhere (`toimija sessions` lists them)\n"),
+        "{packet}"
+    );
+
+    write_marker(&state, "100-3", "{corrupt");
+    let value: serde_json::Value =
+        serde_json::from_str(&toimija_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
+    assert!(value.get("finished_worktrees").is_none(), "{value:#}");
+    assert_eq!(value["coverage"]["status"], "degraded", "{value:#}");
+    let warnings = value["warnings"].to_string();
+    assert!(
+        warnings.contains("finished worktrees not all worked out: none is listed while sessions cannot all be read"),
+        "{warnings}"
+    );
 }

@@ -394,8 +394,8 @@ pub fn compose_outside_prompt(
         let mut prompt = format!(
             "You are in a toimija session in a workspace, a folder that holds repositories \
              ({}). It is not a Git repository, so the packet below is the workspace's: its \
-             repositories, their branches, open sessions and waiting handovers, read from \
-             files. Use these facts instead of repeating discovery. When work is assigned, \
+             repositories, their branches, and their works (branches) with an open session \
+             or a handover, read from files. Use these facts instead of repeating discovery. When work is assigned, \
              declare why you are here and what you will touch (`toimija intent \"<why>\" \
              --scope <path>`); `toimija sessions --outside-repos` lists you. With no concrete \
              task, acknowledge and wait. Once a repository is selected, run `toimija enter` \
