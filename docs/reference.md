@@ -507,7 +507,8 @@ the gate:
   be read (<why>)`, and claims no review step and no person paths.
 - This is the working copy's `sykli.json`. sykli's pre-push hook also
   applies the base's `land`, and a change to what `land` means waits for a
-  person too; where `sykli.json` is among the changed paths a note says so.
+  person too; where `sykli.json` is among the changed paths (edited, renamed
+  or deleted) a note says so, whether or not a gate remains to be named.
   `sykli status` says what the hook will ask of each branch.
 
 In the JSON packet the gate has `land`, beside `review`:

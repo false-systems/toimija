@@ -221,6 +221,22 @@ pub fn named_twice(raw: &[u8]) -> Option<String> {
         .flatten()
 }
 
+/// A note where `changed`, the paths the working copy and its branch change
+/// that are known (a rename by both its paths), include the contract: a
+/// change to it, a rename or removal included, may change what its `land`
+/// means, which waits for a person too. Only sykli, which reads the base's,
+/// can say whether it does.
+pub fn contract_changed(changed: &[String]) -> Option<String> {
+    let contract = crate::validate::SYKLI_CONTRACT;
+    changed.iter().any(|path| path == contract).then(|| {
+        format!(
+            "{contract} is changed here (edited, renamed or deleted): a change to what its land \
+             means waits for a person's sykli approve too; sykli status says whether this one \
+             does."
+        )
+    })
+}
+
 /// Whether a push to the default branch needs a `sykli review`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -323,16 +339,6 @@ impl Landing {
                  what it asks of each branch."
                     .to_string(),
             );
-        }
-        if changed
-            .iter()
-            .any(|path| path == crate::validate::SYKLI_CONTRACT)
-        {
-            notes.push(format!(
-                "{} is changed: a change to what its land means waits for a person's sykli \
-                 approve too; sykli status says whether this one does.",
-                crate::validate::SYKLI_CONTRACT
-            ));
         }
         if let Some(why) = missing {
             // Nothing can be covered where there is no pattern.
@@ -482,23 +488,14 @@ mod tests {
     /// for a person too; only sykli, which reads the base's, can say.
     #[test]
     fn a_changed_contract_is_named_as_a_change_that_may_wait() {
-        let mut landing = Landing::read(None);
-        let notes = landing.judge(vec!["sykli.json".into()], None);
+        let note = contract_changed(&["README.md".into(), "sykli.json".into()])
+            .expect("the contract is among the changes");
         assert!(
-            notes
-                .iter()
-                .any(|note| note.contains("sykli.json is changed") && note.contains("sykli status")),
-            "{notes:?}"
+            note.contains("sykli.json is changed") && note.contains("sykli status"),
+            "{note}"
         );
-        // A change known here is named even where others are not known.
-        let mut partly = Landing::read(None);
-        let notes = partly.judge(vec!["sykli.json".into()], Some("no merge-base".into()));
-        assert!(
-            notes
-                .iter()
-                .any(|note| note.contains("sykli.json is changed")),
-            "{notes:?}"
-        );
+        assert_eq!(contract_changed(&["docs/sykli.json".into()]), None);
+        assert_eq!(contract_changed(&[]), None);
     }
 
     /// sykli's own examples (its reference and its tests), with the answers

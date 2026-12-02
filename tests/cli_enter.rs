@@ -589,9 +589,79 @@ fn the_plan_says_what_a_push_needs_as_the_contract_declares_it() {
         "{text}"
     );
     assert!(!text.contains(review), "{text}");
-    assert!(!text.contains("waits for a person"), "{text}");
+    // No line of paths that wait; the contract's own change is still named.
+    assert!(!text.contains("- waits for a person:"), "{text}");
+    assert!(text.contains("sykli.json is changed"), "{text}");
     assert!(land["unreadable"].is_string(), "{land}");
     assert!(land["touched"].is_null(), "{land}");
+}
+
+/// A change to `sykli.json` may change what its `land` means, which waits
+/// for a person: the plan says so where the contract is edited, renamed or
+/// deleted, whether a gate remains to be named or not.
+#[test]
+fn a_changed_renamed_or_deleted_contract_is_named_whether_or_not_a_gate_remains() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap();
+    init_git_repo(&repo);
+    fs::write(
+        repo.join("sykli.json"),
+        r#"{"schema": "sykli-contract.v1", "tasks": [], "land": {"person": ["AGENTS.md"]}}"#,
+    )
+    .unwrap();
+    run_git(&repo, &["add", "-A"]);
+    run_git(&repo, &["commit", "-q", "-m", "contract"]);
+    run_git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    run_git(&repo, &["checkout", "-q", "-b", "feat/x"]);
+    let named = |repo: &Path| {
+        let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+        assert!(ok, "{stderr}");
+        let (_, json, _) = toimija_in(repo, &["enter", "--json"]);
+        let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let notes = packet["validation_plan"]["notes"].to_string();
+        (
+            text.contains("sykli.json is changed") && notes.contains("sykli.json is changed"),
+            packet["validation_plan"]["gate"].is_null(),
+            text,
+        )
+    };
+    let (said, _, text) = named(&repo);
+    assert!(!said, "nothing changed yet: {text}");
+
+    // Deleted: no gate is named, and the change is.
+    fs::remove_file(repo.join("sykli.json")).unwrap();
+    let (said, no_gate, text) = named(&repo);
+    assert!(no_gate, "{text}");
+    assert!(said, "{text}");
+
+    // Renamed away, and committed: still the contract's change.
+    run_git(&repo, &["checkout", "--", "sykli.json"]);
+    run_git(&repo, &["mv", "sykli.json", "old-sykli.json"]);
+    run_git(&repo, &["commit", "-q", "-m", "move the contract"]);
+    let (said, no_gate, text) = named(&repo);
+    assert!(no_gate, "{text}");
+    assert!(said, "{text}");
+
+    // Edited, with the gate turned off in repo.yaml.
+    run_git(&repo, &["mv", "old-sykli.json", "sykli.json"]);
+    run_git(&repo, &["commit", "-q", "-m", "back"]);
+    fs::write(
+        repo.join("sykli.json"),
+        r#"{"schema": "sykli-contract.v1", "tasks": [], "land": {"review": "off"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(repo.join(".toimija")).unwrap();
+    fs::write(
+        repo.join(".toimija/repo.yaml"),
+        "repo:\n  name: demo\n  role: a demo\nvalidation:\n  gate: false\n",
+    )
+    .unwrap();
+    let (said, no_gate, text) = named(&repo);
+    assert!(no_gate, "{text}");
+    assert!(said, "{text}");
 }
 
 /// A detached HEAD is no work: a handover there is refused and nothing is

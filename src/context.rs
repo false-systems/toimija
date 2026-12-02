@@ -360,15 +360,20 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
     // Which changed paths wait for a person is judged on every path git
     // lists, before any exclusion: a path the contract says waits for a
     // person waits wherever it is.
+    let (changed_here, missing) = landing_paths(&git);
     if let Some(land) = validation_plan
         .gate
         .as_mut()
         .and_then(|gate| gate.land.as_mut())
     {
-        let (changed, missing) = landing_paths(&git);
-        let notes = land.judge(changed, missing);
+        let notes = land.judge(changed_here.clone(), missing);
         validation_plan.notes.extend(notes);
     }
+    // Whether or not a gate remains to be named: a contract edited, renamed
+    // or deleted may change what its land means.
+    validation_plan
+        .notes
+        .extend(crate::land::contract_changed(&changed_here));
     let read_first = read_first(
         &git.repo_root,
         &config,
