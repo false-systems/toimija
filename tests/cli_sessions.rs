@@ -679,6 +679,63 @@ fn a_worktree_a_session_names_is_never_offered_for_removal() {
     );
 }
 
+/// A session scoped to a folder that holds worktrees names every one of
+/// them: none is offered for removal while it lives, and each lists it. A
+/// folder whose name only starts the same holds none.
+#[test]
+fn a_session_scoped_to_a_parent_folder_holds_every_worktree_under_it() {
+    if !git_available() {
+        return;
+    }
+    let (_temp, root, repo) = finished_scenario();
+    let state = root.join("state");
+    let sessions_json_with = |dir: &Path, state: &Path| -> serde_json::Value {
+        serde_json::from_str(&toimija_out_with(dir, &["sessions", "--json"], state)).unwrap()
+    };
+    let by_scope = |value: &serde_json::Value| -> Vec<String> {
+        elsewhere(value)
+            .into_iter()
+            .filter(|(_, found, _)| found == "scope")
+            .map(|(id, ..)| id)
+            .collect()
+    };
+    let all = listed(&sessions_json_with(&repo, &state), &root).len();
+    assert!(all > 1, "the scenario has finished worktrees");
+    // A sibling of `wt` whose name starts the same holds nothing.
+    let prefix = format!("{}/w", root.display());
+    write_marker(
+        &state,
+        "100-1",
+        &marker_in("100-1", "pi", &root, "a sweep", &[&prefix]),
+    );
+    let value = sessions_json_with(&repo, &state);
+    assert_eq!(listed(&value, &root).len(), all, "{value:#}");
+    assert!(by_scope(&value).is_empty(), "{value:#}");
+
+    // The folder that holds them, from outside any repository.
+    let parent = root.join("wt").display().to_string();
+    write_marker(
+        &state,
+        "100-1",
+        &marker_in("100-1", "pi", &root, "a sweep", &[&parent]),
+    );
+    let value = sessions_json_with(&repo, &state);
+    assert!(value.get("finished_worktrees").is_none(), "{value:#}");
+    assert_eq!(by_scope(&value), ["100-1"], "{value:#}");
+    let from_a_worktree = sessions_json_with(&root.join("wt/gone"), &state);
+    assert_eq!(by_scope(&from_a_worktree), ["100-1"], "{from_a_worktree:#}");
+
+    // And relative to a session's own folder, from another worktree.
+    fs::remove_dir_all(state.join(".toimija/sessions/100-1")).unwrap();
+    write_marker(
+        &repo,
+        "100-2",
+        &marker_in("100-2", "codex", &repo, "reads them all", &["../wt"]),
+    );
+    let value = sessions_json_with(&repo, &state);
+    assert!(value.get("finished_worktrees").is_none(), "{value:#}");
+}
+
 /// Another worktree whose sessions cannot be read is a gap in the listing,
 /// never a failure of the command: `sessions` and `enter` in the main
 /// working copy still answer, and say what they could not read.

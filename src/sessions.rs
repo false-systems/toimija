@@ -137,7 +137,7 @@ pub struct Elsewhere {
 pub enum Outside {
     /// Not asked: what needs only the clone's own worktrees.
     Skipped,
-    Read(SessionsReport),
+    Read(Box<SessionsReport>),
     /// They could not be read, and why.
     NotRead(String),
 }
@@ -153,7 +153,7 @@ pub fn outside(runner: &dyn CommandRunner) -> Outside {
         ));
     };
     match report(runner, &root) {
-        Ok(report) => Outside::Read(report),
+        Ok(report) => Outside::Read(Box::new(report)),
         Err(error) => Outside::NotRead(format!("{error:#}")),
     }
 }
@@ -199,21 +199,36 @@ pub struct SessionsReport {
 }
 
 /// The folders sessions use or name in their declared scope: a worktree
-/// that holds one, or lies above one, is in use. `unknown` says why some
-/// cannot be known: a marker that cannot be read, in any worktree or
-/// outside any repository, could name any of them.
+/// that holds one, or lies above one, is in use, and so is every worktree
+/// inside a folder a declared scope names. `unknown` says why some cannot
+/// be known: a marker that cannot be read, in any worktree or outside any
+/// repository, could name any of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Held {
+    /// The folders sessions work in and the paths their scopes name: each
+    /// holds the folder it is in, and every folder above it.
     pub paths: Vec<PathBuf>,
+    /// The paths declared scopes name: each also holds every folder inside
+    /// it. A session scoped to a parent folder holds every worktree under
+    /// it, as ohjaa counts a scope.
+    pub scopes: Vec<PathBuf>,
     pub unknown: Option<String>,
 }
 
 impl Held {
-    /// Whether a session uses or names the folder `dir`, or something inside
-    /// it.
+    /// Whether a session uses or names the folder `dir`, something inside
+    /// it, or, by a declared scope, a folder around it. Whole path parts:
+    /// `/a/b` does not hold `/a/bc`.
     pub fn holds(&self, dir: &Path) -> bool {
         let dir = canonical(dir);
         self.paths.iter().any(|path| path.starts_with(&dir))
+            || self.scopes.iter().any(|scope| dir.starts_with(scope))
+    }
+
+    /// Add what `view` uses and names.
+    pub fn note(&mut self, view: &SessionView) {
+        self.paths.extend(used_by(view));
+        self.scopes.extend(scoped(view));
     }
 }
 
@@ -255,7 +270,9 @@ pub fn report(runner: &dyn CommandRunner, root: &Path) -> Result<SessionsReport>
         held.paths.push(canonical(root));
         held.unknown = Some(unreadable_reason(scan.unreadable.len()));
     }
-    held.paths.extend(scan.views.iter().flat_map(used_by));
+    for view in &scan.views {
+        held.note(view);
+    }
     Ok(SessionsReport {
         sessions: scan.views,
         warnings,
@@ -365,7 +382,9 @@ pub fn clone_report(
                 );
             }
             for view in &report.sessions {
-                let named = used_by(view).any(|path| dirs.iter().any(|dir| path.starts_with(dir)));
+                // At or inside a worktree, or a scope around one.
+                let named = used_by(view).any(|path| dirs.iter().any(|dir| path.starts_with(dir)))
+                    || scoped(view).any(|scope| dirs.iter().any(|dir| dir.starts_with(&scope)));
                 if named {
                     elsewhere.push(Elsewhere {
                         view: view.clone(),
@@ -393,7 +412,9 @@ pub fn clone_report(
         .cloned()
         .chain(elsewhere.iter().map(|other| other.view.clone()))
         .collect();
-    held.paths.extend(all.iter().flat_map(used_by));
+    for view in &all {
+        held.note(view);
+    }
     let mut warnings = overlap_warnings(&all);
     warnings.extend(unreadable_warnings(&unreadable));
     for gap in &gaps {
@@ -445,13 +466,21 @@ pub fn clone_report(
 fn used_by(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
     let worktree = view.marker.worktree.trim();
     let said = (!worktree.is_empty()).then(|| canonical(Path::new(worktree)));
+    view.folder
+        .clone()
+        .into_iter()
+        .chain(said)
+        .chain(scoped(view))
+}
+
+/// The places a session's declared scope names, each resolved from where it
+/// works ([`resolve_scope`]).
+fn scoped(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
     let base = base_of(view);
-    let scoped = view
-        .marker
+    view.marker
         .scope
         .iter()
-        .filter_map(move |scope| resolve_scope(scope, base.as_deref()));
-    view.folder.clone().into_iter().chain(said).chain(scoped)
+        .filter_map(move |scope| resolve_scope(scope, base.as_deref()))
 }
 
 /// Where a session works, for resolving its relative scope paths: the
@@ -1749,10 +1778,8 @@ mod tests {
         assert_eq!(resolve_scope("  ", Some(&root)), None);
         let mut holder = view("1-1", "pi", "x", Liveness::Active, Some("a"), &[&named]);
         holder.marker.worktree = root.join("elsewhere").display().to_string();
-        let held = Held {
-            paths: used_by(&holder).collect(),
-            unknown: None,
-        };
+        let mut held = Held::default();
+        held.note(&holder);
         assert!(held.holds(&spaced), "{held:?}");
         assert!(!held.holds(&root.join("wt")), "{held:?}");
     }
@@ -1921,6 +1948,50 @@ mod tests {
             ),
             "{warnings:?}"
         );
+    }
+
+    /// A folder a session's declared scope names, by any path at, inside or
+    /// around it, is held: a session scoped to a parent folder holds every
+    /// worktree under it. A neighbour, and a name that only starts the same,
+    /// is not. A relative scope path is taken from the session's folder.
+    #[test]
+    fn a_scope_holds_what_it_names_what_is_in_it_and_what_holds_it_never_a_neighbour() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        for dir in ["a/b/src", "a/bc", "a/c", "elsewhere"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let at = |path: &str| root.join(path);
+        let held = |folder: &str, scope: &str| {
+            let mut scoped = view("1-1", "pi", "main", Liveness::Active, None, &[scope]);
+            scoped.marker.worktree = at(folder).display().to_string();
+            let mut held = Held::default();
+            held.note(&scoped);
+            held
+        };
+        let absolute = |path: &str| at(path).display().to_string();
+        // Inside, at, and around the worktree.
+        assert!(held("elsewhere", &absolute("a/b/src")).holds(&at("a/b")));
+        assert!(held("elsewhere", &absolute("a/b")).holds(&at("a/b")));
+        assert!(held("elsewhere", &absolute("a")).holds(&at("a/b")));
+        assert!(held("elsewhere", &absolute("")).holds(&at("a/b")));
+        // A neighbour, and a name that only starts the same, either way.
+        assert!(!held("elsewhere", &absolute("a/c")).holds(&at("a/b")));
+        assert!(!held("elsewhere", &absolute("a/b")).holds(&at("a/bc")));
+        assert!(!held("elsewhere", &absolute("a/bc")).holds(&at("a/b")));
+        // Relative paths, from the session's own folder.
+        assert!(held("a/c", "..").holds(&at("a/b")));
+        assert!(held("a/c", "../b").holds(&at("a/b")));
+        assert!(!held("a/c", "../bc").holds(&at("a/b")));
+        assert!(!held("a/c", ".").holds(&at("a/b")));
+        // The folder a session works in holds only itself and what is in
+        // it: working in a parent folder names nothing under it.
+        let mut unscoped = view("2-2", "pi", "main", Liveness::Active, None, &[]);
+        unscoped.marker.worktree = at("a").display().to_string();
+        let mut held = Held::default();
+        held.note(&unscoped);
+        assert!(held.holds(&at("a")));
+        assert!(!held.holds(&at("a/b")));
     }
 
     #[test]

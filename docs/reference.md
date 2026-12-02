@@ -596,7 +596,9 @@ In a repository, `sessions` lists the sessions working on it, by work: a work
 is its branch. First the worktree it runs in, then the clone's other
 worktrees by branch, then the sessions `run` opened outside any repository
 whose declared scope names this repository or one of its worktrees (a scope
-path at or inside one; a relative one is taken from the session's folder).
+path at, inside or around one, so a session scoped to a parent folder names
+every worktree under it; `/a/b` is not around `/a/bc`; a relative path is
+taken from the session's folder).
 The other worktrees are named by the files in the clone's common git dir, and
 each one's branch is read from its `HEAD` file: no git process. The listing
 groups them as LIVE and STALE, then prints warnings where sessions overlap,
@@ -667,7 +669,7 @@ A worktree is listed when all of these hold:
 - It is not locked, and its folder is there.
 - No session that is not provably over uses it or names it: none has a marker
   in it, and none in another worktree or outside any repository works in it
-  or declares a scope path in it. While any marker, in a worktree or outside
+  or declares a scope path in it or around it. While any marker, in a worktree or outside
   any repository, cannot be read, it could name any of them, so none is
   listed and a warning says why.
 

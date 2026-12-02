@@ -254,8 +254,8 @@ pub fn work_out(
         )
         .map(|report| report.held)
         .unwrap_or_else(|error| crate::sessions::Held {
-            paths: Vec::new(),
             unknown: Some(format!("{error:#}")),
+            ..Default::default()
         })
     });
     packet.warnings.extend(finished.warning());
