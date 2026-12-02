@@ -162,8 +162,11 @@ pub enum Command {
     /// shell to its working copy; the wheel scrolls the graph. Keys, once
     /// the pane is clicked: `1` to `4` change view, `j`/`k` pick a
     /// repository, `p` next project, `r` read again, `q` quit.
-    /// It asks git and sykli only when something moved, writes nothing and
-    /// lives only as long as its pane.
+    /// It writes nothing and lives only as long as its pane. It asks git and
+    /// sykli about a repository when its files move, every 20 seconds where
+    /// a session is open or a gate runs and every 3 minutes elsewhere; runs
+    /// `git status` every 20 seconds where the shell is; and asks vessa and
+    /// ohjaa every 2 minutes for what they already know.
     #[command(
         after_help = "Examples:\n  toimija side --open               # a pane on the right, kept up to date\n  \
         toimija side --project SDLC       # one project\n  \

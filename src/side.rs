@@ -7,12 +7,15 @@
 //! terminal beside it, so it takes clicks and the wheel; text in it is
 //! selected with Shift held.
 //!
-//! An idle tick starts no process. Each tick it reads a few file times for
-//! each repository shown; git and sykli are asked again only for a
-//! repository whose files moved, on `r`, and on a slow timer for uncommitted
-//! edits, which touch no file git keeps. The other tools are asked on a
-//! timer of their own, off the thread that draws: vessa for the agent
-//! sessions of the last day and ohjaa for its summary.
+//! A tick (every [`TICK`]) reads a few file times for each repository shown
+//! and starts no process. Every [`BUSY_RECHECK`] the view is built again:
+//! git and sykli are asked about a repository whose files moved, and on a
+//! timer for uncommitted edits, which touch no file git keeps:
+//! [`BUSY_RECHECK`] where a session is open or a gate runs,
+//! [`QUIET_RECHECK`] elsewhere. `git status` where the shell is runs every
+//! [`BUSY_RECHECK`] too. The other tools are asked every [`TOOLS_RECHECK`],
+//! off the thread that draws: vessa for the agent sessions of the last day,
+//! from the snapshot it has, and ohjaa for its summary.
 
 use std::collections::BTreeMap;
 use std::io::{IsTerminal as _, Write as _};

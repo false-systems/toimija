@@ -1043,12 +1043,23 @@ workspace folder or any of its repositories:
   a prompt: once to open the pane beside that terminal, again to close it.
 - It is an ordinary foreground command that redraws in place. It writes
   nothing and ends with its pane.
-- While nothing moves it starts no git or sykli process. Every second and a half it reads
-  a few file times for each repository; git and sykli are asked again only
-  for a repository whose commits, index, branch, receipts or gate runs
-  moved, and on a slow timer for uncommitted edits (20 seconds where a
-  session is open or a gate runs, three minutes elsewhere). Which task of a
-  failed gate failed costs one more sykli process, asked only then.
+- It keeps asking while it is open, each on a clock of its own and off the
+  thread that draws; `r` asks everything at once:
+  - every second and a half, a few file times for each repository shown,
+    which starts no process;
+  - every 20 seconds, the workspace again: file reads, and one `kill -0`
+    for each session marker;
+  - git and sykli about a repository (`git status --porcelain=v2 -z` and
+    `sykli status --json`; which task of a failed gate failed costs one
+    more sykli process, asked only then): when its commits, index, branch,
+    receipts or gate runs move, every 20 seconds where a session is open
+    or a gate runs, and every three minutes elsewhere, as an uncommitted
+    edit moves no file git keeps;
+  - the graph of the repository picked (git and sykli, as `graph` asks):
+    when its files move, and every 20 seconds while a gate runs there;
+  - `git status --porcelain` where your shell is: when you change
+    directory, when the repositories are asked again, and every 20 seconds;
+  - vessa and ohjaa every two minutes.
 - `--once` prints the view and exits, as it does whenever the output is not a
   terminal. `--width` sets the columns.
 
