@@ -911,7 +911,7 @@ fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
     // `src2`.
     for (index, first) in live.iter().enumerate() {
         for second in live.iter().skip(index + 1) {
-            let shared = overlapping_scopes(&first.marker.scope, &second.marker.scope);
+            let shared = overlapping_scopes(first, second);
             if !shared.is_empty() {
                 warnings.push(Warning {
                     severity: Severity::Warning,
@@ -977,22 +977,41 @@ fn group_live_by<'a>(
     groups
 }
 
-/// Declared-scope pairs that intersect, as readable strings: equal paths as
-/// themselves, nested paths as "broad ⊃ narrow". Uses `Path::starts_with` (both
-/// directions) so matching is component-aware — `src` overlaps `src/lib.rs` but
-/// not `src2` — and returns an order-stable, de-duplicated set.
-fn overlapping_scopes(first: &[String], second: &[String]) -> Vec<String> {
+/// Declared-scope pairs that intersect, as readable strings in the words each
+/// session declared: one place as itself (or `a = b` where the two spell it
+/// differently), nested places as "broad ⊃ narrow". Each path is first taken
+/// to where its session works ([`resolve_scope`]), so the same relative path
+/// in two worktrees is two places, and a relative and an absolute path to one
+/// file are one; a relative path with nowhere to take it from is compared as
+/// written. `Path::starts_with` makes the match component-aware — `src`
+/// overlaps `src/lib.rs` but not `src2`. Order-stable and de-duplicated.
+fn overlapping_scopes(first: &SessionView, second: &SessionView) -> Vec<String> {
+    let places = |view: &SessionView| -> Vec<(String, PathBuf)> {
+        let base = base_of(view);
+        view.marker
+            .scope
+            .iter()
+            .map(|scope| {
+                let said = normalize_scope(scope);
+                let place =
+                    resolve_scope(scope, base.as_deref()).unwrap_or_else(|| PathBuf::from(&said));
+                (said, place)
+            })
+            .collect()
+    };
     let mut shared = std::collections::BTreeSet::new();
-    for a in first {
-        for b in second {
-            let (na, nb) = (normalize_scope(a), normalize_scope(b));
-            let (pa, pb) = (Path::new(&na), Path::new(&nb));
-            if na == nb {
-                shared.insert(na);
-            } else if pa.starts_with(pb) {
-                // `a` is the deeper path; `b` (nb) is the broader one.
+    for (na, pa) in places(first) {
+        for (nb, pb) in places(second) {
+            if pa == pb {
+                shared.insert(if na == nb {
+                    na.clone()
+                } else {
+                    format!("{na} = {nb}")
+                });
+            } else if pa.starts_with(&pb) {
+                // `a` is the deeper path; `b` is the broader one.
                 shared.insert(format!("{nb} ⊃ {na}"));
-            } else if pb.starts_with(pa) {
+            } else if pb.starts_with(&pa) {
                 shared.insert(format!("{na} ⊃ {nb}"));
             }
         }
@@ -1000,9 +1019,8 @@ fn overlapping_scopes(first: &[String], second: &[String]) -> Vec<String> {
     shared.into_iter().collect()
 }
 
-/// Light scope normalization for comparison: trim, drop a leading `./` and any
-/// trailing slash. Not canonicalization — declared scopes are advisory paths,
-/// not resolved filesystem locations.
+/// Light scope normalization for showing a declared path: trim, drop a
+/// leading `./` and any trailing slash.
 fn normalize_scope(path: &str) -> String {
     path.trim()
         .trim_start_matches("./")
@@ -1621,6 +1639,52 @@ mod tests {
         ];
         let warnings = overlap_warnings(&views);
         assert!(!has_message(&warnings, "overlapping scope"));
+    }
+
+    /// A scope path is a place in the folder its session works in: the same
+    /// relative path in two worktrees is two places, and a relative and an
+    /// absolute path to one file are one.
+    #[test]
+    fn scopes_are_compared_where_each_session_works() {
+        let mut a = view(
+            "1-1",
+            "claude",
+            "feat/x",
+            Liveness::Active,
+            Some("a"),
+            &["src/lib.rs"],
+        );
+        let mut b = view(
+            "2-2",
+            "codex",
+            "feat/y",
+            Liveness::Active,
+            Some("b"),
+            &["src/lib.rs"],
+        );
+        a.marker.worktree = "/w/a".to_string();
+        b.marker.worktree = "/w/b".to_string();
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(!has_message(&warnings, "overlapping scope"), "{warnings:?}");
+
+        b.marker.scope = vec!["/w/a/src".to_string()];
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(
+            has_message(
+                &warnings,
+                "declare overlapping scope: /w/a/src ⊃ src/lib.rs"
+            ),
+            "{warnings:?}"
+        );
+        b.marker.scope = vec!["/w/a/src/lib.rs".to_string()];
+        let warnings = overlap_warnings(&[a, b]);
+        assert!(
+            has_message(
+                &warnings,
+                "declare overlapping scope: src/lib.rs = /w/a/src/lib.rs"
+            ),
+            "{warnings:?}"
+        );
     }
 
     #[test]

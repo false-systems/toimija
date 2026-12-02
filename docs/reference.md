@@ -595,7 +595,8 @@ The other worktrees are named by the files in the clone's common git dir, and
 each one's branch is read from its `HEAD` file: no git process. The listing
 groups them as LIVE and STALE, then prints warnings where sessions overlap,
 across all of them: the same branch, the same worktree, scopes that
-intersect, an unknown intent. The warnings describe. They are not locks or
+intersect (each path taken from the folder its session works in, so
+`src/lib.rs` in two worktrees is two places), an unknown intent. The warnings describe. They are not locks or
 assignments, and Toimija never signals or stops an agent.
 
 - **A session whose process is gone has ended, and is not listed.** Its
