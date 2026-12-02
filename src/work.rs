@@ -207,12 +207,15 @@ pub fn git_dir_of(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The common git dir of a working copy's own git dir: where its `commondir`
-/// file says, else the git dir itself.
+/// file says, else the git dir itself. Git writes `commondir` relative
+/// (`../..`), so the path is resolved: a main working copy is named by the
+/// common dir's own name, `.git`.
 pub fn common_dir_of(git_dir: &Path) -> PathBuf {
-    match fs::read_to_string(git_dir.join("commondir")) {
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
         Ok(text) => git_dir.join(text.trim()),
         Err(_) => git_dir.to_path_buf(),
-    }
+    };
+    fs::canonicalize(&common).unwrap_or(common)
 }
 
 /// The branch the `HEAD` file of `git_dir` names. `None` for a detached
@@ -232,6 +235,9 @@ pub fn branch_at(git_dir: &Path) -> Option<String> {
 /// main one when the clone has one, then each linked worktree whose folder is
 /// there, by folder. Read from files.
 pub fn checkouts(common: &Path) -> Vec<Checkout> {
+    // `.git/worktrees/x/../..` is `.git`: resolved, its name says so.
+    let resolved = fs::canonicalize(common).ok();
+    let common = resolved.as_deref().unwrap_or(common);
     let mut copies = Vec::new();
     if common.file_name().is_some_and(|name| name == ".git")
         && let Some(main) = common.parent()
@@ -628,6 +634,19 @@ mod tests {
                 (real("w/b"), Some("feat/b")),
             ]
         );
+        // From a linked worktree, as Git writes its `commondir` (`../..`):
+        // the same clone, its main working copy first.
+        write(&common.join("worktrees/b/commondir"), "../..\n");
+        write(
+            &root.join("w/b/.git"),
+            &format!("gitdir: {}\n", common.join("worktrees/b").display()),
+        );
+        let from_linked = checkouts(&common_dir_of(&git_dir_of(&root.join("w/b")).unwrap()));
+        let dirs: Vec<PathBuf> = from_linked
+            .iter()
+            .map(|copy| copy.dir.canonicalize().unwrap())
+            .collect();
+        assert_eq!(dirs, [real("repo"), real("w/a"), real("w/b")]);
         // A bare clone has no main working copy.
         let bare = root.join("bare.git");
         write(&bare.join("HEAD"), "ref: refs/heads/main\n");
