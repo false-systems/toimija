@@ -32,7 +32,10 @@
   ],
   "independent": "yes",
   "at": 1796214245,
-  "overruled": null,
+  "overruled": {
+    "why": "Edge cases only after 5 review rounds; exit 4 lands after ohjaa's reader (toimija#287)",
+    "at": 1796214470
+  },
   "prompt": "sykli-review-prompt.v2",
   "addressed_reviewer": false,
   "verdict_like_lines": 0
