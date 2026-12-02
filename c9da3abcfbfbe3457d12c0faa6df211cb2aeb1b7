@@ -1,0 +1,43 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "c9da3abcfbfbe3457d12c0faa6df211cb2aeb1b7",
+  "head": "6c8b7efb722c51501921cade626847397e7cc0c8",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:880 — Graph text prints approval paths verbatim, allowing a filename containing a newline or terminal control characters to alter the displayed output."
+    },
+    {
+      "level": "blocking",
+      "text": "src/side/look.rs:1382 — The NEEDS YOU view interpolates approval paths without escaping them, allowing a filename containing control characters to alter the displayed approval message."
+    },
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:711 — A branch that deletes the contract is silently skipped as `NoGate` even when the base still has a contract and sykli’s pre-push hook refuses the deletion."
+    },
+    {
+      "level": "blocking",
+      "text": "sykli.json:367 — The approval list omits `src/path_codec.rs`, which controls how paths are encoded in the JSON packet and escaped in the launch prompt, both covered by the repository’s human-approval rule."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796224781,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.13.1/bin/node",
+      "sha256": "a56388d53be92f39c69f60e25f18ef2d6c84b9692c67ac03fe4f9f208c40c208"
+    }
+  }
+}
