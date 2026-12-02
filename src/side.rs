@@ -524,6 +524,17 @@ impl Pane {
         self.repositories.get(self.picked).map(String::as_str)
     }
 
+    /// The repository whose branches this view reads: the one it draws,
+    /// and in view 4, which draws none, the one picked, whose reviews and
+    /// gates say what needs a person.
+    fn graph_wanted(&self) -> Option<String> {
+        match &self.showing {
+            Showing::Projects | Showing::Agents => self.picked().map(str::to_string),
+            Showing::Graph(name) => Some(name.clone()),
+            Showing::Relations => None,
+        }
+    }
+
     #[cfg(unix)]
     fn press(&mut self, key: screen::Key) -> Asks {
         use screen::Key;
@@ -1434,8 +1445,7 @@ fn live(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32
 
         // A graph whose repository's files moved is asked for again, one at
         // a time, on a thread of its own; the one on screen stays meanwhile.
-        let scene = scene!();
-        if let Some(name) = scene.graph_of() {
+        if let Some(name) = pane.graph_wanted() {
             let dir = root.join(&name);
             let files = fingerprint(&dir);
             // A graph with a gate running is read again soon, to follow the
@@ -2385,6 +2395,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// View 4 says what needs you in full, and the reviews and gates of the
+    /// picked repository's branches are part of it: it reads them, though
+    /// it does not draw them.
+    #[test]
+    fn the_view_of_what_needs_you_reads_the_picked_repository_s_branches() {
+        let pane = |showing: Showing| Pane {
+            showing,
+            only: None,
+            projects: Vec::new(),
+            follows: false,
+            repositories: vec!["one".to_string(), "two".to_string()],
+            picked: 1,
+            scroll: Default::default(),
+        };
+        assert_eq!(
+            pane(Showing::Projects).graph_wanted().as_deref(),
+            Some("two")
+        );
+        assert_eq!(pane(Showing::Agents).graph_wanted().as_deref(), Some("two"));
+        assert_eq!(
+            pane(Showing::Graph("one".to_string()))
+                .graph_wanted()
+                .as_deref(),
+            Some("one")
+        );
+        assert_eq!(pane(Showing::Relations).graph_wanted(), None);
     }
 
     #[test]
