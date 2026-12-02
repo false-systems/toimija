@@ -1,0 +1,18 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "954b0caeb6f345651dd259f7e14746c2856ee3d9",
+  "head": "4a5eb96ee601883d63a45f3afafeea222081cc64",
+  "base": "df86c40982a48a725fcbbe3bc87e564c654a9c5b",
+  "level": "fine",
+  "findings": [],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796206141,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
