@@ -905,6 +905,17 @@ fn graph_marks(proof: &Proof, review: &Review, running: Option<char>) -> Text {
     review.then(proof)
 }
 
+/// Where a person's approval of a tip's change stands, where it asks
+/// something of a person or sykli cannot say: as sykli's status words it.
+fn approval_mark(approval: Option<&crate::graph::Approval>) -> Text {
+    match approval.map(|approval| approval.state.as_str()) {
+        None => Text::new(),
+        Some("needed") => Text::of(Tone::Warn, "person needed "),
+        Some("stale") => Text::of(Tone::Warn, "person stale "),
+        Some(_) => Text::of(Tone::Warn, "person? "),
+    }
+}
+
 /// How long ago, as part of a sentence.
 fn since(at: u64, now: u64) -> String {
     match tools::ago(now.saturating_sub(at)).as_str() {
@@ -1117,11 +1128,13 @@ pub fn graph(
                 let faint = idle.is_some_and(|idle| idle > 14 * 86_400);
                 let gate = around.gates.get(&tip.commit);
                 let running = gate.and_then(|gate| gate.running.as_ref());
-                let right = right.then(graph_marks(
-                    &tip.proof,
-                    &tip.review,
-                    running.map(|_| around.spin),
-                ));
+                let right = right
+                    .then(approval_mark(tip.approval.as_ref()))
+                    .then(graph_marks(
+                        &tip.proof,
+                        &tip.review,
+                        running.map(|_| around.spin),
+                    ));
                 let left = lanes(marks, base, false).add(Tone::Plain, " ").add(
                     if base || mine {
                         Tone::Bold
@@ -1355,6 +1368,39 @@ fn needs(
             let branch = tip.branches.first().map_or("a commit", String::as_str);
             if tip.review == Review::Blocking {
                 needs.push((Tone::Bad, format!("{name}: a review blocks {branch}")));
+            }
+            // What sykli cannot say of it is among the graph's warnings.
+            match tip
+                .approval
+                .as_ref()
+                .map(|approval| approval.state.as_str())
+            {
+                Some("needed") => {
+                    let waits = tip
+                        .approval
+                        .as_ref()
+                        .map(|approval| approval.waits.join(", "))
+                        .filter(|waits| !waits.is_empty())
+                        .map(|waits| format!(": {waits}"))
+                        .unwrap_or_default();
+                    needs.push((
+                        Tone::Warn,
+                        format!(
+                            "{name}: {branch} waits for a person's approval{waits} (sykli approve)"
+                        ),
+                    ));
+                }
+                Some("stale") => needs.push((
+                    Tone::Warn,
+                    format!(
+                        "{name}: approve {branch} again: its approval is stale (sykli approve)"
+                    ),
+                )),
+                Some("unreadable") => needs.push((
+                    Tone::Warn,
+                    format!("{name}: the approval kept for {branch} cannot be read"),
+                )),
+                _ => {}
             }
             if tip.proof == Proof::Failed {
                 let tasks = gates
@@ -1913,6 +1959,7 @@ mod tests {
                 proof,
                 review,
                 sessions: Vec::new(),
+                approval: None,
             },
         }
     }
@@ -2370,6 +2417,129 @@ mod tests {
         let quiet = plain(&needs_you(Some(&calm), None, None, Some(&read), 38));
         assert_eq!(quiet[0], "╭─ NEEDS YOU ────────────────────────╮");
         assert_eq!(quiet[1], "│ ✓ nothing right now                │");
+    }
+
+    /// A branch whose landing waits for a person's approval needs you, with
+    /// what waits; an approval kept against another tip is to be given
+    /// again; one that cannot be read is said. Where sykli cannot say, the
+    /// graph's warning is among what was not read, and quiet is never said.
+    /// The tip's line in the graph carries the word too.
+    #[test]
+    fn a_branch_waiting_for_a_persons_approval_needs_you() {
+        let approve = |state: &str, waits: &[&str]| {
+            Some(crate::graph::Approval {
+                state: state.to_string(),
+                waits: waits.iter().map(|item| item.to_string()).collect(),
+            })
+        };
+        let mut graph_of = Graph {
+            schema: "test",
+            base: Some("origin/main".to_string()),
+            lines: vec![
+                tip("*", "aaaaaaa1111", "feat/one", Proof::Passed, Review::Fine),
+                tip(
+                    "| *",
+                    "bbbbbbb2222",
+                    "feat/two",
+                    Proof::Passed,
+                    Review::None,
+                ),
+                tip(
+                    "| *",
+                    "ddddddd4444",
+                    "feat/odd",
+                    Proof::Passed,
+                    Review::None,
+                ),
+                tip(
+                    "*",
+                    "ccccccc3333",
+                    "origin/main",
+                    Proof::Passed,
+                    Review::None,
+                ),
+            ],
+            warnings: Vec::new(),
+        };
+        for (line, approval) in graph_of.lines.iter_mut().zip([
+            approve("needed", &["AGENTS.md"]),
+            approve("stale", &[]),
+            approve("unreadable", &[]),
+        ]) {
+            if let GraphLine::Tip { tip, .. } = line {
+                tip.approval = approval;
+            }
+        }
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        let said = |graph_of: &Graph| {
+            plain(&needs_you(
+                None,
+                Some(("alpha", graph_of, &HashMap::new())),
+                None,
+                Some(&read),
+                120,
+            ))
+            .join("\n")
+        };
+        let lines = said(&graph_of);
+        assert!(
+            lines.contains(
+                "• alpha: feat/one waits for a person's approval: AGENTS.md (sykli approve)"
+            ),
+            "{lines}"
+        );
+        assert!(
+            lines
+                .contains("• alpha: approve feat/two again: its approval is stale (sykli approve)"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("• alpha: the approval kept for feat/odd cannot be read"),
+            "{lines}"
+        );
+        assert!(!lines.contains("nothing right now"), "{lines}");
+
+        // sykli cannot say: no need is claimed, and quiet is not said.
+        let mut unknown = three_tips();
+        if let GraphLine::Tip { tip, .. } = &mut unknown.lines[1] {
+            tip.approval = approve("unknown", &[]);
+        }
+        unknown
+            .warnings
+            .push("whether a person's approval is needed is unknown for: feat/two".to_string());
+        let lines = said(&unknown);
+        assert!(!lines.contains("approve"), "{lines}");
+        assert!(
+            lines.contains("? not read: alpha: whether a person's approval is needed is unknown"),
+            "{lines}"
+        );
+        assert!(!lines.contains("nothing right now"), "{lines}");
+
+        let (none, copies, agents) = (HashMap::new(), [], []);
+        let drawn = plain(&graph(
+            "alpha",
+            Branches::Read(&graph_of),
+            &around(&none, &none, &copies, &agents, None),
+            12,
+            60,
+        ))
+        .join("\n");
+        assert!(drawn.contains("person needed"), "{drawn}");
+        assert!(drawn.contains("person stale"), "{drawn}");
+        assert!(drawn.contains("person?"), "{drawn}");
+        let drawn = plain(&graph(
+            "alpha",
+            Branches::Read(&unknown),
+            &around(&none, &none, &copies, &agents, None),
+            12,
+            60,
+        ))
+        .join("\n");
+        assert!(drawn.contains("person?"), "{drawn}");
     }
 
     /// A repository whose gate sykli could not say (no proof for the branch

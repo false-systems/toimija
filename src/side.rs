@@ -650,18 +650,24 @@ impl Seen {
             gates.borrow_mut().insert(commit.to_string(), gate);
             proof
         };
-        let graph = crate::graph::build(
+        let mut graph = crate::graph::build(
             &crate::command::ProcessCommandRunner,
             dir,
             "origin/main",
             &prover,
         )
         .map_err(|error| format!("{error:#}"));
+        // One sykli process says how far ahead each branch is and what its
+        // landing waits for from a person.
+        let status = crate::graph::sykli_branch_status(dir);
+        if let Ok(graph) = &mut graph {
+            crate::graph::with_approvals(graph, &status);
+        }
         Self {
             graph,
             gates: gates.into_inner(),
             at: Instant::now(),
-            ahead: ahead_by_branch(dir),
+            ahead: status.as_ref().map(ahead_from).unwrap_or_default(),
             committed: committed_by_branch(dir),
             copies: follow::working_copies(dir),
         }
@@ -673,22 +679,6 @@ impl Seen {
     fn gating(&self) -> bool {
         self.gates.values().any(|gate| gate.running.is_some())
     }
-}
-
-/// The commits each local branch is ahead of the base, from
-/// `sykli status --json`. A sykli that is absent or fails leaves it empty:
-/// no count is then shown, rather than a nought.
-fn ahead_by_branch(dir: &Path) -> std::collections::HashMap<String, u64> {
-    let Ok(output) = std::process::Command::new("sykli")
-        .args(["status", "--json"])
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return Default::default();
-    };
-    ahead_from(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// When each branch, local or fetched, last got a commit: one git process.
@@ -827,10 +817,10 @@ fn project_of(members: &[(String, Vec<String>)], repository: &str) -> Option<Str
         .map(|(name, _)| name.clone())
 }
 
-fn ahead_from(status: &str) -> std::collections::HashMap<String, u64> {
-    let Ok(status) = serde_json::from_str::<serde_json::Value>(status) else {
-        return Default::default();
-    };
+/// The commits each local branch is ahead of the base, from
+/// `sykli status --json`. A sykli that is absent or fails gives none: no
+/// count is then shown, rather than a nought.
+fn ahead_from(status: &serde_json::Value) -> std::collections::HashMap<String, u64> {
     status
         .get("branches")
         .and_then(serde_json::Value::as_array)
@@ -2347,12 +2337,12 @@ mod tests {
             {"branch":"feat/one","ahead":3,"behind":0},
             {"branch":"main","ahead":0,"behind":2},
             {"branch":"odd"}]}"#;
-        let ahead = ahead_from(status);
+        let ahead = ahead_from(&serde_json::from_str(status).unwrap());
         assert_eq!(ahead.get("feat/one"), Some(&3));
         assert_eq!(ahead.get("main"), Some(&0));
         assert_eq!(ahead.get("odd"), None, "no count given is no count");
-        assert!(ahead_from("not json").is_empty());
-        assert!(ahead_from("").is_empty());
+        assert!(ahead_from(&serde_json::json!({})).is_empty());
+        assert!(ahead_from(&serde_json::json!({"branches": "odd"})).is_empty());
     }
 
     #[test]

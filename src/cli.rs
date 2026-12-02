@@ -1521,7 +1521,11 @@ fn run_graph(args: GraphArgs) -> Result<i32> {
              workspace folder, not inside a repository"
         );
     }
-    let graph = crate::graph::build(&runner, &repo_root, &args.base, &crate::graph::sykli_proof)?;
+    let mut graph =
+        crate::graph::build(&runner, &repo_root, &args.base, &crate::graph::sykli_proof)?;
+    // One more sykli process says, for every branch at once, what its
+    // landing waits for from a person.
+    crate::graph::with_approvals(&mut graph, &crate::graph::sykli_branch_status(&repo_root));
     if args.json {
         println!("{}", serde_json::to_string_pretty(&graph)?);
     } else {
