@@ -412,9 +412,9 @@ pub fn of_clone(
 
 /// Whether the clone whose common git dir is `common` has the local branch
 /// `branch`, from its ref files: a loose ref under `refs/heads/`, or a line
-/// of `packed-refs`. `None` where the files cannot say: a reftable store,
-/// an unreadable `packed-refs`, or a name no branch can have. No git
-/// process.
+/// of `packed-refs`. `None` where the files cannot say: a reftable store, a
+/// ref or `packed-refs` that cannot be read, or a name no branch can have.
+/// No git process.
 pub fn branch_exists(common: &Path, branch: &str) -> Option<bool> {
     use std::path::Component;
     if common.join("reftable").exists()
@@ -424,8 +424,18 @@ pub fn branch_exists(common: &Path, branch: &str) -> Option<bool> {
     {
         return None;
     }
-    if common.join("refs/heads").join(branch).is_file() {
-        return Some(true);
+    // Only a lookup that says there is no such file says the loose ref is
+    // absent; one that could not look is no answer.
+    match fs::metadata(common.join("refs/heads").join(branch)) {
+        Ok(found) if found.is_file() => return Some(true),
+        // A folder of refs: other branches under this name, not this one.
+        Ok(_) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(_) => return None,
     }
     let packed = match fs::read_to_string(common.join("packed-refs")) {
         Ok(packed) => packed,
@@ -612,6 +622,21 @@ mod tests {
         // A folder of refs is not a branch.
         assert_eq!(branch_exists(common, "feat"), Some(false));
         assert_eq!(branch_exists(common, "../packed-refs"), None);
+        // A ref that cannot be looked up is not a branch that is gone.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let locked = common.join("refs/heads/locked");
+            fs::create_dir_all(&locked).unwrap();
+            fs::write(locked.join("x"), "0123\n").unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = fs::metadata(locked.join("x")).is_err();
+            let found = branch_exists(common, "locked/x");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            if unreadable {
+                assert_eq!(found, None);
+            }
+        }
         fs::create_dir_all(common.join("reftable")).unwrap();
         assert_eq!(branch_exists(common, "gone"), None);
     }
