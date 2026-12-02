@@ -868,10 +868,12 @@ fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
 
     // Multiple live sessions on the same branch — and, among them, any that
     // declared no intent (you can see who is here, but not why).
-    // The branch is the work checked out now where it is known, else the
-    // one the session started on.
-    for (branch, group) in group_live_by(&live, |view| {
-        view.work.clone().or_else(|| view.marker.branch.clone())
+    // The branch is the work its worktree has checked out now, for a session
+    // read from a clone (none when HEAD is detached there); the one it started
+    // on only for a session no clone was read for.
+    for (branch, group) in group_live_by(&live, |view| match view.folder {
+        Some(_) => view.work.clone(),
+        None => view.work.clone().or_else(|| view.marker.branch.clone()),
     }) {
         if group.len() < 2 {
             continue;
@@ -1722,9 +1724,21 @@ mod tests {
         );
         b.marker.branch = Some("main".to_string());
         b.work = Some("feat/a".to_string());
-        let warnings = overlap_warnings(&[a, b]);
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
         assert!(
             has_message(&warnings, "2 live sessions on branch feat/a"),
+            "{warnings:?}"
+        );
+        // Read from a clone with HEAD detached since: no branch now, and the
+        // one each started on is not taken in its place.
+        for view in [&mut a, &mut b] {
+            view.folder = Some(PathBuf::from("/w"));
+            view.work = None;
+            view.marker.branch = Some("feat/x".to_string());
+        }
+        let warnings = overlap_warnings(&[a, b]);
+        assert!(
+            !has_message(&warnings, "live sessions on branch"),
             "{warnings:?}"
         );
     }
