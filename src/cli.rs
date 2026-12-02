@@ -74,8 +74,10 @@ pub enum Command {
     /// Use this to start any agent command: `toimija run claude`. It works out
     /// the packet, writes a session marker under `.toimija/sessions/<id>/` so
     /// `toimija sessions` in any worktree of the repository lists this one,
-    /// starts the agent, and exits with the
-    /// agent's status (128+signal preserved). While the agent runs, toimija
+    /// starts the agent at the worktree's root, and exits with the
+    /// agent's status (128+signal preserved). A SIGTERM, SIGHUP or SIGINT
+    /// sent to `run` goes on to the agent as SIGTERM, and an agent still
+    /// running 20 seconds later is killed. While the agent runs, toimija
     /// starts no git process: it stamps the marker once a minute, and removes
     /// it when the agent exits. Known agents (claude, codex, gemini, pi,
     /// opencode) and those configured under `agents:` in `.toimija/repo.yaml`

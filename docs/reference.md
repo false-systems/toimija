@@ -76,12 +76,18 @@ agent, flags included. A `--` before the agent is accepted and not needed.
 2. Opens a session: writes its marker under `.toimija/sessions/<id>/`, and
    removes the markers beside it whose process is gone.
 3. Prints the packet, and starts the agent directly, with no shell in
-   between, with the packet in its launch prompt.
+   between, with the packet in its launch prompt. The agent starts at the
+   root of the worktree, not in the folder `run` was typed in.
 4. While the agent runs, starts no git process. Once a minute it stamps the
    session's marker, a file write.
 5. When the agent exits, removes the marker, reads `git status` once, prints a
    summary and exits with the agent's status. An agent ended by a signal is
    reported the same way: SIGTERM gives 143.
+
+`run` signals its own agent, and no other process. A SIGTERM, SIGHUP or
+SIGINT sent to `run` is passed on to the agent as SIGTERM, and an agent still
+running 20 seconds later is killed. Ctrl-C at the terminal reaches the agent
+directly, as the agent shares `run`'s process group to keep the terminal.
 
 `run` launches whatever state Git is in. A merge, rebase, cherry-pick, revert
 or bisect in progress, and conflicted files, are in the packet for the agent
@@ -597,7 +603,8 @@ groups them as LIVE and STALE, then prints warnings where sessions overlap,
 across all of them: the same branch, the same worktree, scopes that
 intersect (each path taken from the folder its session works in, so
 `src/lib.rs` in two worktrees is two places), an unknown intent. The warnings describe. They are not locks or
-assignments, and Toimija never signals or stops an agent.
+assignments, and `sessions` never signals or stops an agent; only `run`
+signals its own agent, when `run` itself is told to stop.
 
 - **A session whose process is gone has ended, and is not listed.** Its
   process is probed with `kill -0`, and its start time is compared with the one
