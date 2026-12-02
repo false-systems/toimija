@@ -137,12 +137,17 @@ review: fine (0 blocking, 0 to look at) by codex, author agent unknown
 
 The answer is `fine`, `look` or `blocking`. A blocking review stops the
 push. Fix what it found and commit, or a person overrules it at a terminal
-with `sykli review --overrule "<why>"`. An agent cannot overrule. A reviewer
-that is missing or gives no verdict is no review, never a pass.
+with `sykli review --overrule "<why>"`. sykli refuses the overrule where it
+is not at a terminal, or where it finds a known agent's session marker in the
+environment; it cannot prove a person typed it, so it records the reason and
+the time. A reviewer that is missing or gives no verdict is no review, never
+a pass.
 
 Landing is a plain push to main. A routine change (docs, tests, or a fix in
 one repository that keeps its contracts) lands once sykli has proven it and a
-review has checked what the pull request claims against the code. A change to
+review of the change that is not blocking. The review reads the commit
+messages and the diff, not the pull request, so check that the pull
+request's description claims only what the change does. A change to
 anything another tool reads, to agent instructions or knowledge, or to
 security, and anything that cannot be undone, waits for a person's word.
 The hook you installed lets it through only when the commit is proven,
