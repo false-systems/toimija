@@ -914,6 +914,21 @@ impl Scene<'_> {
         Some((name, seen.graph.as_ref().ok()?, &seen.gates))
     }
 
+    /// Why the graph of the repository picked, whose reviews and gates say
+    /// what needs a person, is not on hand: not asked yet, or not read.
+    /// `None` when it is, and when no repository is picked.
+    fn graph_gap(&self) -> Option<String> {
+        let name = self.pane.picked()?;
+        match self.graphs.get(name) {
+            None => Some(format!("asking for {name}'s branches…")),
+            Some((_, seen)) => seen
+                .graph
+                .as_ref()
+                .err()
+                .map(|why| format!("not read: {name}'s branches: {why}")),
+        }
+    }
+
     /// The agent sessions of the last day that work in one of these
     /// working copies, by the branch checked out there.
     fn agents_on(&self, copies: &[follow::WorkingCopy]) -> Vec<look::OnBranch> {
@@ -983,6 +998,7 @@ impl Scene<'_> {
                 body.extend(look::needs_you(
                     self.seen_view(),
                     self.seen_graph(),
+                    self.graph_gap().as_deref(),
                     facts,
                     width,
                 ));

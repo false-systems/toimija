@@ -1420,9 +1420,15 @@ pub fn needs_line(
 }
 
 /// What the card rests on that was not read: a repository git or sykli did
-/// not answer for, the repositories not asked yet, ohjaa not asked, not
-/// read or not understood. With any, quiet cannot be said.
-fn unread(view: Option<&View>, facts: Option<&Facts>) -> Vec<String> {
+/// not answer for, the repositories not asked yet, the picked repository's
+/// branches (their reviews and gates) not read or read with gaps, ohjaa not
+/// asked, not read or not understood. With any, quiet cannot be said.
+fn unread(
+    view: Option<&View>,
+    graph: Option<Picked<'_>>,
+    graph_gap: Option<&str>,
+    facts: Option<&Facts>,
+) -> Vec<String> {
     let mut unread = Vec::new();
     match view {
         None => unread.push("the repositories are not read".to_string()),
@@ -1431,6 +1437,15 @@ fn unread(view: Option<&View>, facts: Option<&Facts>) -> Vec<String> {
                 .iter()
                 .map(|warning| format!("not read: {warning}")),
         ),
+    }
+    unread.extend(graph_gap.map(str::to_string));
+    if let Some((name, graph, _)) = graph {
+        unread.extend(
+            graph
+                .warnings
+                .iter()
+                .map(|warning| format!("not read: {name}: {warning}")),
+        );
     }
     match facts.map(|facts| &facts.knowledge) {
         None => unread.push("asking ohjaa…".to_string()),
@@ -1449,6 +1464,7 @@ fn unread(view: Option<&View>, facts: Option<&Facts>) -> Vec<String> {
 pub fn needs_you(
     view: Option<&View>,
     graph: Option<Picked<'_>>,
+    graph_gap: Option<&str>,
     facts: Option<&Facts>,
     width: usize,
 ) -> Vec<Text> {
@@ -1467,7 +1483,7 @@ pub fn needs_you(
     if count > 6 {
         rows.push(Text::of(Tone::Dim, format!("  … {} more", count - 6)));
     }
-    let unread = unread(view, facts);
+    let unread = unread(view, graph, graph_gap, facts);
     for gap in unread.iter().take(3) {
         for (at, line) in crate::project::wrap(gap, "", inner.saturating_sub(2))
             .into_iter()
@@ -2095,6 +2111,7 @@ mod tests {
             Some(&view(vec![failed])),
             Some(("alpha", &graph_of, &gates)),
             None,
+            None,
             38,
         ));
         assert_eq!(
@@ -2282,6 +2299,7 @@ mod tests {
         let lines = plain(&needs_you(
             Some(&broken),
             Some(("alpha", &graph_of, &HashMap::new())),
+            None,
             Some(&facts()),
             38,
         ));
@@ -2328,7 +2346,7 @@ mod tests {
             summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
             flags: Vec::new(),
         });
-        let quiet = plain(&needs_you(Some(&calm), None, Some(&read), 38));
+        let quiet = plain(&needs_you(Some(&calm), None, None, Some(&read), 38));
         assert_eq!(quiet[0], "╭─ NEEDS YOU ────────────────────────╮");
         assert_eq!(quiet[1], "│ ✓ nothing right now                │");
     }
@@ -2338,7 +2356,7 @@ mod tests {
         let calm = view(vec![row("beta", "main", Some("proven"))]);
         let all_clear = "│ ✓ nothing right now                │".to_string();
         // ohjaa not asked yet.
-        let lines = plain(&needs_you(Some(&calm), None, None, 38));
+        let lines = plain(&needs_you(Some(&calm), None, None, None, 38));
         assert!(!lines.contains(&all_clear), "{lines:?}");
         assert_eq!(lines[1], "│ ? asking ohjaa…                    │");
         // ohjaa not there, or its summary not understood.
@@ -2346,7 +2364,7 @@ mod tests {
             agents: Err("vessa is not installed".to_string()),
             knowledge: Err("ohjaa is not installed".to_string()),
         };
-        let lines = plain(&needs_you(Some(&calm), None, Some(&absent), 38));
+        let lines = plain(&needs_you(Some(&calm), None, None, Some(&absent), 38));
         assert!(!lines.contains(&all_clear), "{lines:?}");
         assert_eq!(lines[1], "│ ? not read: ohjaa is not installed │");
         let odd = Facts {
@@ -2356,7 +2374,7 @@ mod tests {
                 flags: Vec::new(),
             }),
         };
-        let lines = plain(&needs_you(Some(&calm), None, Some(&odd), 38));
+        let lines = plain(&needs_you(Some(&calm), None, None, Some(&odd), 38));
         assert!(!lines.contains(&all_clear), "{lines:?}");
         assert_eq!(lines[1], "│ ? ohjaa's summary not understood   │");
         // sykli or git not read for a repository, and the repositories not
@@ -2370,10 +2388,10 @@ mod tests {
             summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
             flags: Vec::new(),
         });
-        let lines = plain(&needs_you(Some(&partial), None, Some(&read), 38));
+        let lines = plain(&needs_you(Some(&partial), None, None, Some(&read), 38));
         assert!(!lines.contains(&all_clear), "{lines:?}");
         assert_eq!(lines[1], "│ ? not read: beta: sykli is not     │");
-        let lines = plain(&needs_you(None, None, Some(&read), 38));
+        let lines = plain(&needs_you(None, None, None, Some(&read), 38));
         assert!(!lines.contains(&all_clear), "{lines:?}");
         assert_eq!(lines[1], "│ ? the repositories are not read    │");
         // What needs a person still comes first, and what was not read
@@ -2382,10 +2400,34 @@ mod tests {
         failed
             .warnings
             .push("beta: sykli is not installed".to_string());
-        let lines = plain(&needs_you(Some(&failed), None, Some(&read), 38));
+        let lines = plain(&needs_you(Some(&failed), None, None, Some(&read), 38));
         assert_eq!(lines[0], "╭─ NEEDS YOU ──────────────────── 1 ─╮");
         assert_eq!(lines[1], "│ • alpha: the gate failed on feat/x │");
         assert_eq!(lines[2], "│ ? not read: beta: sykli is not     │");
+        // The picked repository's branches, whose reviews and gates the
+        // card reads, not read yet or read with gaps.
+        let lines = plain(&needs_you(
+            Some(&calm),
+            None,
+            Some("asking for beta's branches…"),
+            Some(&read),
+            38,
+        ));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? asking for beta's branches…      │");
+        let mut gaps = three_tips();
+        gaps.warnings.push("sykli gave no answer".to_string());
+        let lines = plain(&needs_you(
+            Some(&calm),
+            Some(("beta", &gaps, &HashMap::new())),
+            None,
+            Some(&read),
+            38,
+        ));
+        assert!(
+            lines.contains(&"│ ? not read: beta: sykli gave no    │".to_string()),
+            "{lines:?}"
+        );
     }
 
     #[test]
