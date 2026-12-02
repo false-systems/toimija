@@ -159,13 +159,15 @@ pub enum Command {
     /// say and who is working there, and redraws when something moves.
     /// `--open` asks Ghostty (on macOS) or tmux for a pane on the right and
     /// runs there, and again closes it. Under the repositories it shows the
-    /// latest agent sessions (from vessa), the state of the knowledge (from
-    /// ohjaa) and the branch graph of the repository picked. It follows the
+    /// branch graph of the repository picked, with the sessions and agents at
+    /// work on each branch; view 4 has what needs you, the agent sessions of
+    /// the last day (from vessa) and the knowledge (from ohjaa). It follows the
     /// shell it was opened from: `cd` into a repository and the pane shows
     /// it. Click a view, a repository, or a branch marked `⌂` to take your
     /// shell to its working copy; the wheel scrolls the graph. Keys, once
-    /// the pane is clicked: `1` to `4` change view, `j`/`k` pick a
-    /// repository, `p` next project, `r` read again, `q` quit.
+    /// the pane is clicked: `1` to `4` change view, `r` read again, `q`
+    /// quit; in view 1 `j`/`k` pick a repository and `p` steps to the next
+    /// project.
     /// It writes nothing and lives only as long as its pane. It asks git and
     /// sykli about a repository when its files move, every 20 seconds where
     /// a session is open or a gate runs and every 3 minutes elsewhere; runs

@@ -417,7 +417,9 @@ Read first is a list of files, built from paths. Toimija does not scan the
 repository, read history for it, or parse source code. The order is:
 configured `read_first` paths, important docs, changed files, then tests that
 match a changed file. A path appears once. Configured and important entries
-always appear; changed files and tests fill the rest of the 25-entry cap.
+that exist always appear; changed files and tests fill the rest of the
+25-entry cap. A configured `read_first` path that does not exist is warned
+about; an important doc that does not exist is left out.
 
 Matching tests are found by path, and only when the file exists:
 
@@ -979,7 +981,8 @@ workspace folder or any of its repositories:
   permission). Ghostty starts a pane's command without your shell's
   profile, so the pane is handed the `PATH` of the shell it was opened
   from, which is how it finds sykli, vessa and ohjaa. The pane is made 38 columns wide. Elsewhere it prints the
-  command to run in a split you open yourself.
+  command to run in a split you open yourself, on standard output, and
+  exits 1.
 - `--open` is a toggle: when the pane is already there, in this tmux window
   or this Ghostty tab, it closes it instead.
   In Ghostty the view is asked to quit first and the pane then closed, as
@@ -998,11 +1001,13 @@ workspace folder or any of its repositories:
 - A tip of the graph is one line: its branch, `⌂` when a working copy has
   it checked out, how long since it got a commit, any review, and sykli's
   mark. Under the tip your shell has checked out are its commit and
-  subject and the handover `toimija handover` left on that branch. View `2` adds,
-  for every tip, the commits sykli counts it ahead of the base (`+4`), its
-  commit and subject while everything fits, the agent sessions vessa read
-  in a working copy on that branch, and its handover. Where sykli gives no
-  count none is shown.
+  subject and the handover `toimija handover` left on that branch. Under
+  every tip a working copy has checked out are the sessions open there
+  (`↳ claude live: why`) and the agent sessions vessa read in that working
+  copy, in every view. View `2` adds, for every tip, the commits sykli
+  counts it ahead of the base (`+4`), its commit and subject while
+  everything fits, what sykli's records say of its gate, and its handover.
+  Where sykli gives no count none is shown.
 - A gate that is running turns its mark, on the repository's line and on
   the tip, and the tip says under it which task is on (`gate running:
   test`), in every view. View `2` adds under each tip what sykli's records
@@ -1050,9 +1055,10 @@ workspace folder or any of its repositories:
   a program runs in it nothing is typed, and the row above the keys says
   so. That row says what a click did for a few seconds. To select text in
   the pane, hold Shift.
-- Keys, once the pane is clicked: `1` to `4` the views, `j` and `k` or the
-  arrows pick a repository, `p` steps through the projects, `r` reads
-  everything again, `q` quits.
+- Keys, once the pane is clicked: `1` to `4` the views, `r` reads
+  everything again, `q` quits. In view `1`, `j` and `k` or the arrows pick
+  a repository and `p` steps through the projects; in the other views `p`
+  goes back to view `1`, as `1` does.
 - Without `--project` the pane shows the project of the repository your
   shell is in (the smallest that declares it), and every project where
   your shell is in none. `p` holds another until you change directory.
@@ -1169,7 +1175,9 @@ Global options: `-v` and `-vv` for more log detail, `-q` for none,
 `--log-format text|json`, and `--no-color`. Logs go to stderr and command
 output goes to stdout. Text logs are coloured only when stderr is a terminal,
 and never with `--no-color` or a non-empty `NO_COLOR`. When toimija cannot do
-what was asked, it says why once, on stderr, and exits 1. When `sessions`,
+what was asked, it says why once, on stderr, and exits 1 (`side --open`
+with neither tmux nor Ghostty prints the command to run on standard output
+instead). When `sessions`,
 `graph` or `side --once` could read only part of what it shows, it prints it
 and exits 4. `run` exits with its agent's status. `-v` also logs when each command starts and
 finishes. A command run in a folder that has been deleted, such as
@@ -1187,7 +1195,12 @@ six in all on a feature branch; `enter --identity --json` costs one. `run`
 costs `enter`'s six and one `git status` when the agent exits, however long
 the agent runs. `sessions` costs one, and `handover` two. Reading the
 sessions of the other worktrees, the handovers and the sessions outside any
-repository adds none: they are files. `graph` is not
+repository adds none: they are files. In a clone with other worktrees,
+`enter`, `run` at launch and `sessions` each add what working out the
+finished worktrees costs (one `git worktree list`, one `for-each-ref`, one
+`rev-list` where a branch has an upstream of its own, and one `git status`
+for each worktree that could be finished and no session holds; see
+[Finished worktrees](#finished-worktrees)). `graph` is not
 budgeted there: it asks sykli once for each branch tip, and checks a review's
 base with one `git merge-base` for each tip that has a review.
 
@@ -1235,7 +1248,8 @@ boundaries:
   every packet.
 - **`context.default_budget`**: the Markdown cap in bytes when `--budget` is
   not given.
-- **`context.important_docs`**: documents every packet lists under Read first.
+- **`context.important_docs`**: documents every packet lists under Read
+  first, where they exist.
 - **`context.read_first`**: more files to list under Read first, when they
   exist.
 - **`context.safe_to_ignore`**: directory rules left out of the changed

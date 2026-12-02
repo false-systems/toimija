@@ -598,6 +598,23 @@ impl Pane {
     }
 }
 
+/// The keys a view names in its last row, each with what it does there.
+fn key_row(showing: &Showing) -> &'static [(&'static str, &'static str)] {
+    match showing {
+        Showing::Projects => &[
+            ("click", "pick"),
+            ("p", "project"),
+            ("r", "read"),
+            ("q", "quit"),
+        ],
+        // `p` steps through the projects in the first view only; elsewhere
+        // it goes back to it, as `1` does.
+        Showing::Relations | Showing::Agents | Showing::Graph(_) => {
+            &[("1", "back"), ("r", "read"), ("q", "quit")]
+        }
+    }
+}
+
 /// What was learned of one repository's branches: the graph or why it
 /// could not be read, the commits sykli counts each branch ahead of the
 /// base, and the working copies with the handover left in each.
@@ -934,24 +951,14 @@ impl Scene<'_> {
                         width,
                     ));
                 }
-                look::keys(&[
-                    ("click", "pick"),
-                    ("p", "project"),
-                    ("r", "read"),
-                    ("q", "quit"),
-                ])
+                look::keys(key_row(&self.pane.showing))
             }
             Showing::Relations => {
                 match self.view {
                     Some(Ok(view)) => body.extend(look::links(view, width)),
                     _ => body.extend(self.repositories()),
                 }
-                look::keys(&[
-                    ("1", "back"),
-                    ("p", "project"),
-                    ("r", "read"),
-                    ("q", "quit"),
-                ])
+                look::keys(key_row(&self.pane.showing))
             }
             Showing::Agents => {
                 body.extend(look::tiles(facts, self.pulse, width));
@@ -971,9 +978,9 @@ impl Scene<'_> {
                     width,
                 ));
                 body.extend(look::knowledge(facts, true, width));
-                look::keys(&[("1", "back"), ("r", "read"), ("q", "quit")])
+                look::keys(key_row(&self.pane.showing))
             }
-            Showing::Graph(_) => look::keys(&[("1", "back"), ("r", "read"), ("q", "quit")]),
+            Showing::Graph(_) => look::keys(key_row(&self.pane.showing)),
         };
         // The graph is on screen without a key. In the first view it is the
         // picked repository's and has the room between the repositories and
@@ -2250,6 +2257,47 @@ mod tests {
             );
         }
         assert_eq!(erased, 6, "four rows from the top and the two at the foot");
+    }
+
+    /// Each key a view names in its last row does there what the row says.
+    #[test]
+    fn every_key_a_view_names_does_what_it_says_there() {
+        use screen::Key;
+        for showing in [
+            Showing::Projects,
+            Showing::Graph("one".to_string()),
+            Showing::Relations,
+            Showing::Agents,
+        ] {
+            for (key, what) in key_row(&showing) {
+                let mut pane = Pane {
+                    showing: showing.clone(),
+                    only: None,
+                    projects: vec!["a".to_string(), "b".to_string()],
+                    follows: true,
+                    repositories: vec!["one".to_string()],
+                    picked: 0,
+                    scroll: Default::default(),
+                };
+                let byte = key.as_bytes()[0];
+                match *what {
+                    // A click is placed by what was drawn.
+                    "pick" => continue,
+                    "back" => {
+                        assert_eq!(pane.press(Key::Char(byte)), Asks::Draw);
+                        assert_eq!(pane.showing, Showing::Projects, "{showing:?}");
+                    }
+                    "project" => {
+                        assert_eq!(pane.press(Key::Char(byte)), Asks::Draw);
+                        assert_eq!(pane.showing, showing, "{key} in {showing:?}");
+                        assert_eq!(pane.only.as_deref(), Some("a"), "{key} in {showing:?}");
+                    }
+                    "read" => assert_eq!(pane.press(Key::Char(byte)), Asks::Again),
+                    "quit" => assert_eq!(pane.press(Key::Char(byte)), Asks::Quit),
+                    other => panic!("{other} is not a known key's meaning"),
+                }
+            }
+        }
     }
 
     #[test]
