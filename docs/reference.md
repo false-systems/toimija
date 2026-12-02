@@ -833,10 +833,14 @@ facts and no detail:
   not list the branch or gives no answer. `unreadable` and `unknown` are
   warnings naming the branches, followed by sykli's own warnings that say
   why (`sykli: …`; only those about landing, not every one it gives), so
-  the exit code is 4. The default branch's tip (as sykli names it), a commit with no
-  contract (`no gate`), and a sykli older than landing workflows ask
-  nothing of a person and show nothing. Where sykli gives no answer, every
-  other tip is `unknown`, whatever base the graph is drawn against.
+  the exit code is 4. The default branch's tip (as sykli names it), a
+  commit with no contract (`no gate`) where the base has none either (a
+  repository that does not use sykli), and a sykli older than landing
+  workflows ask nothing of a person and show nothing. A commit that takes
+  the base's contract away is `unknown`: sykli's hook refuses it. Where
+  sykli gives no answer, every other gated tip is `unknown`, whatever base
+  the graph is drawn against. Paths and sykli's words are written escaped,
+  as the packet writes a path.
 
 ```text
 $ toimija graph
