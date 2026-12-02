@@ -121,9 +121,10 @@ jobs:
       # only install a release, or build the sykli repo itself (`version:
       # source` builds the *caller's* checkout), and there is no release yet.
       # So install it the way its README documents, pinned to the commit the
-      # contract was locked with; move to the Action once a release exists.
+      # contract was locked with (one that reads `land`, sykli#125); move to
+      # the Action once a release exists.
       - name: Install sykli
-        run: cargo install --locked --git https://github.com/false-systems/sykli --rev 49018290537876467ed0bf7ed8caf8001d3187bf sykli
+        run: cargo install --locked --git https://github.com/false-systems/sykli --rev 32e0e11e30dde5a79c9b382c673a566c794bf2d6 sykli
 
       - name: Run the sykli contract
         run: sykli run
