@@ -1647,12 +1647,14 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
         .common_dir
         .clone()
         .context("the repository's common git dir could not be read")?;
-    // HEAD's id, then its branch: `--abbrev-ref` applies to the arguments
-    // after it. An unborn HEAD answers neither; a detached one names no branch.
+    // HEAD's id, then the full name of its branch: `--symbolic-full-name`
+    // applies to the arguments after it, and never abbreviates (`--abbrev-ref`
+    // says `heads/x` where a tag is named `x` too). An unborn HEAD answers
+    // neither; a detached one names no branch.
     let (head, branch) = match runner.run(
         &here.root,
         "git",
-        &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+        &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
     ) {
         Ok(output) if output.status == 0 => {
             let text = output.stdout_lossy();
@@ -1663,7 +1665,8 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
                 .map(str::to_owned);
             let branch = lines
                 .next()
-                .filter(|line| !line.is_empty() && *line != "HEAD")
+                .and_then(|line| line.strip_prefix("refs/heads/"))
+                .filter(|name| !name.is_empty())
                 .map(str::to_owned);
             (head, branch)
         }

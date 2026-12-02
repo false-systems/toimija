@@ -300,7 +300,7 @@ fn handover_costs_two() {
     assert_eq!(calls[0], LOCATE, "{calls:#?}");
     assert_eq!(
         calls[1],
-        ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+        ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
         "{calls:#?}"
     );
 }

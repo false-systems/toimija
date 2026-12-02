@@ -394,3 +394,30 @@ fn a_packet_without_a_handover_has_no_section_for_it() {
         .success()
         .stdout(predicate::str::contains("## Last handover").not());
 }
+
+/// A tag with the branch's name makes Git abbreviate the branch to
+/// `heads/<name>`: the handover is still kept under the branch's own name,
+/// the one the packet reads.
+#[test]
+fn a_handover_is_kept_under_the_branch_name_a_tag_shares() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    run_git(repo, &["switch", "-q", "-c", "topic"]);
+    run_git(repo, &["tag", "topic"]);
+    let (ok, stdout, stderr) = toimija_in(repo, &["handover", "--next", "tagged"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        stdout,
+        "Handover written for the next agent on topic: for the next agent\n"
+    );
+    assert!(repo.join(".git/.toimija/handovers/topic.json").is_file());
+    let (_, entered, _) = toimija_in(repo, &["enter"]);
+    assert!(
+        entered.contains("- for the next agent: tagged\n"),
+        "{entered}"
+    );
+}
