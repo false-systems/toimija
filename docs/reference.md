@@ -826,8 +826,10 @@ facts and no detail:
   what `land` means; `stale` is an approval kept against another tip, to be
   given again; `unreadable` a note that is not an approval of the tree;
   `unknown` where sykli says so, cannot read the branch's contract, does
-  not list the branch or gives no answer, with a warning naming the
-  branches. The default branch's tip (as sykli names it), a commit with no
+  not list the branch or gives no answer. `unreadable` and `unknown` are
+  warnings naming the branches, followed by sykli's own warnings that say
+  why (`sykli: …`; only those about landing, not every one it gives), so
+  the exit code is 4. The default branch's tip (as sykli names it), a commit with no
   contract (`no gate`), and a sykli older than landing workflows ask
   nothing of a person and show nothing. Where sykli gives no answer, every
   other tip is `unknown`, whatever base the graph is drawn against.

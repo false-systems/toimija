@@ -700,7 +700,9 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
         .as_ref()
         .ok()
         .and_then(|status| status["base"]["commit"].as_str());
-    let mut unknown = Vec::new();
+    let (mut unknown, mut unreadable) = (Vec::new(), Vec::new());
+    // The branches whose landing sykli could not say, for its warnings.
+    let mut gaps: Vec<String> = Vec::new();
     for line in &mut graph.lines {
         let Line::Tip { tip, .. } = line else {
             continue;
@@ -725,11 +727,14 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
             None => Some(unknown_approval()),
             Some(land) => approval_of(land),
         };
-        if approval
-            .as_ref()
-            .is_some_and(|approval| approval.state == "unknown")
-        {
-            unknown.push(tip.branches.join(", "));
+        let gap = match approval.as_ref().map(|approval| approval.state.as_str()) {
+            Some("unknown") => Some(&mut unknown),
+            Some("unreadable") => Some(&mut unreadable),
+            _ => None,
+        };
+        if let Some(gap) = gap {
+            gap.push(tip.branches.join(", "));
+            gaps.extend(tip.branches.iter().cloned());
         }
         tip.approval = approval;
     }
@@ -743,6 +748,51 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
             unknown.join(", ")
         ));
     }
+    if !unreadable.is_empty() {
+        graph.warnings.push(format!(
+            "the approval kept for {} cannot be read",
+            unreadable.join(", ")
+        ));
+    }
+    if let Ok(status) = status
+        && !gaps.is_empty()
+    {
+        graph.warnings.extend(
+            land_warnings(status, &gaps)
+                .into_iter()
+                .map(|warning| format!("sykli: {warning}")),
+        );
+    }
+}
+
+/// sykli's own warnings that say why it could not tell what a branch's
+/// landing waits for, of `branches` and of every branch: not every warning
+/// it gives, only those that leave a landing unknown or unreadable.
+fn land_warnings(status: &serde_json::Value, branches: &[String]) -> Vec<String> {
+    const EVERY: [&str; 2] = [
+        "the approvals could not be listed",
+        "the paths each branch changes are unknown",
+    ];
+    const ONE: [&str; 2] = [
+        "what it needs to land is unknown",
+        "the approval kept for its tree",
+    ];
+    status["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|warning| {
+            EVERY.iter().any(|said| warning.starts_with(said))
+                || branches.iter().any(|branch| {
+                    warning
+                        .strip_prefix(branch.as_str())
+                        .and_then(|rest| rest.strip_prefix(": "))
+                        .is_some_and(|rest| ONE.iter().any(|said| rest.starts_with(said)))
+                })
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// A branch's `land`, as `sykli status --json` gives it, where it asks
@@ -1561,6 +1611,13 @@ mod tests {
                 {"branch": "moved", "commit": "elsewhere", "land": land("not-needed", &[], false)},
                 {"branch": "main", "commit": "origin/main0000000", "land": land("-", &[], false)},
             ],
+            "warnings": [
+                "odd: the approval kept for its tree: the note is not an approval: expected value",
+                "unknown: what it needs to land is unknown: the paths it changes were not listed",
+                "fine: the proof is unknown: commit fine0000000 has no sykli.json",
+                "fine: the review kept for its tree: not a review",
+                "the approvals could not be listed: git notes failed",
+            ],
         });
         let approval = |graph: &Graph, name: &str| {
             tips(graph)
@@ -1606,6 +1663,35 @@ mod tests {
         assert!(
             warned.contains("unknown, unread, missing, moved"),
             "{warned}"
+        );
+        // An approval that cannot be read is a gap too, and says which;
+        // of sykli's warnings only those about landing come along.
+        assert!(
+            warned.contains("the approval kept for odd cannot be read"),
+            "{warned}"
+        );
+        for said in [
+            "sykli: odd: the approval kept for its tree: the note is not an approval",
+            "sykli: unknown: what it needs to land is unknown",
+            "sykli: the approvals could not be listed",
+        ] {
+            assert!(warned.contains(said), "{said}: {warned}");
+        }
+        assert!(!warned.contains("the proof is unknown"), "{warned}");
+        assert!(!warned.contains("not a review"), "{warned}");
+        let mut only_odd = graph();
+        only_odd.lines.retain(|line| match line {
+            Line::Tip { tip, .. } => tip.branches == ["odd"] || tip.branches == ["fine"],
+            Line::Edge { .. } => true,
+        });
+        with_approvals(&mut only_odd, &Ok(status.clone()));
+        assert!(
+            only_odd
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("the approval kept for odd cannot be read")),
+            "{:?}",
+            only_odd.warnings
         );
         let text = render_text(&read);
         assert!(
