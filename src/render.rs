@@ -250,7 +250,13 @@ fn write_landing(
             "- waits for a person: none of the paths changed here"
         )
         .unwrap(),
-        Some(touched) => writeln!(output, "- waits for a person: {}", joined(touched)).unwrap(),
+        Some(touched) => {
+            let touched: Vec<String> = touched
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            writeln!(output, "- waits for a person: {}", joined(&touched)).unwrap()
+        }
     }
 }
 

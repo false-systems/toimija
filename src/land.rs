@@ -15,6 +15,8 @@
 //! refused, as sykli refuses them: such a workflow is unreadable, never
 //! guessed at.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 /// One `land.person` pattern.
@@ -79,31 +81,34 @@ impl Pattern {
     /// run of the path's segments. Worked out segment by segment, so a
     /// pattern with many `**` costs no more than its segments times the
     /// path's.
-    pub fn covers(&self, path: &str) -> bool {
-        let parts: Vec<&str> = path.split('/').collect();
+    pub fn covers(&self, path: &Path) -> bool {
+        let bytes = crate::path_codec::bytes(path);
+        let parts: Vec<&[u8]> = bytes.split(|byte| *byte == b'/').collect();
         // `reached[j]`: the segments read so far match the first `j` parts.
         let mut reached = vec![false; parts.len() + 1];
         reached[0] = true;
         for segment in &self.segments {
-            reached =
-                match segment {
-                    // Any number of whole segments: from anywhere reached, on.
-                    Segment::Any => {
-                        let mut any = false;
-                        reached
+            reached = match segment {
+                // Any number of whole segments: from anywhere reached, on.
+                Segment::Any => {
+                    let mut any = false;
+                    reached
+                        .iter()
+                        .map(|&at| {
+                            any |= at;
+                            any
+                        })
+                        .collect()
+                }
+                Segment::Glob(glob) => std::iter::once(false)
+                    .chain(
+                        parts
                             .iter()
-                            .map(|&at| {
-                                any |= at;
-                                any
-                            })
-                            .collect()
-                    }
-                    Segment::Glob(glob) => std::iter::once(false)
-                        .chain(parts.iter().enumerate().map(|(j, part)| {
-                            reached[j] && wildcard(glob.as_bytes(), part.as_bytes())
-                        }))
-                        .collect(),
-                };
+                            .enumerate()
+                            .map(|(j, part)| reached[j] && wildcard(glob.as_bytes(), part)),
+                    )
+                    .collect(),
+            };
         }
         // A pattern is never empty, so matching no part at all covers nothing.
         reached.iter().skip(1).any(|&at| at)
@@ -226,9 +231,9 @@ pub fn named_twice(raw: &[u8]) -> Option<String> {
 /// change to it, a rename or removal included, may change what its `land`
 /// means, which waits for a person too. Only sykli, which reads the base's,
 /// can say whether it does.
-pub fn contract_changed(changed: &[String]) -> Option<String> {
+pub fn contract_changed(changed: &[PathBuf]) -> Option<String> {
     let contract = crate::validate::SYKLI_CONTRACT;
-    changed.iter().any(|path| path == contract).then(|| {
+    changed.iter().any(|path| path == Path::new(contract)).then(|| {
         format!(
             "{contract} is changed here (edited, renamed or deleted): a change to what its land \
              means waits for a person's sykli approve too; sykli status says whether this one \
@@ -259,9 +264,10 @@ pub struct Landing {
     /// The `land.person` patterns, as written.
     pub person: Vec<String>,
     /// The paths this working copy and its branch change that a `person`
-    /// pattern covers; null where those changes are not all known, or the
-    /// workflow cannot be read.
-    pub touched: Option<Vec<String>>,
+    /// pattern covers, each as the packet writes a path; null where those
+    /// changes are not all known, or the workflow cannot be read.
+    #[serde(default, with = "crate::path_codec::option_vec")]
+    pub touched: Option<Vec<PathBuf>>,
     /// Why the workflow cannot be read, and nothing else here is claimed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
@@ -327,7 +333,7 @@ impl Landing {
     /// path the working copy and its branch change that is known, from the
     /// repository's root; `missing` says why it is not all of them, where it
     /// is not. Returns the notes that go with the answer.
-    pub fn judge(&mut self, changed: Vec<String>, missing: Option<String>) -> Vec<String> {
+    pub fn judge(&mut self, changed: Vec<PathBuf>, missing: Option<String>) -> Vec<String> {
         if self.unreadable.is_some() {
             return Vec::new();
         }
@@ -355,7 +361,7 @@ impl Landing {
             .iter()
             .filter_map(|text| pattern(text).ok())
             .collect();
-        let mut touched: Vec<String> = changed
+        let mut touched: Vec<PathBuf> = changed
             .into_iter()
             .filter(|path| patterns.iter().any(|pattern| pattern.covers(path)))
             .collect();
@@ -441,9 +447,9 @@ mod tests {
             landing.touched.as_deref(),
             Some(
                 &[
-                    ".github/workflows/ci.yml".to_string(),
-                    "AGENTS.md".into(),
-                    "src/lib.rs".into()
+                    PathBuf::from(".github/workflows/ci.yml"),
+                    PathBuf::from("AGENTS.md"),
+                    PathBuf::from("src/lib.rs"),
                 ][..]
             )
         );
@@ -498,6 +504,31 @@ mod tests {
         assert_eq!(contract_changed(&[]), None);
     }
 
+    /// A path is matched and kept by its bytes, never a lossy UTF-8 reading
+    /// of them: one that is not UTF-8 is reported as it is, and a pattern
+    /// naming the replacement character never matches a byte that stood
+    /// for it.
+    #[cfg(unix)]
+    #[test]
+    fn paths_are_matched_and_kept_by_their_bytes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"docs/\xff.md"));
+        let mut landing = read(r#"{"person": ["docs/**"]}"#);
+        landing.judge(vec![raw.clone()], None);
+        assert_eq!(landing.touched, Some(vec![raw.clone()]));
+        let json = serde_json::to_value(&landing).unwrap();
+        assert_eq!(
+            json["touched"],
+            serde_json::json!([{"bytes_hex": "646f63732fff2e6d64"}])
+        );
+        let back: Landing = serde_json::from_value(json).unwrap();
+        assert_eq!(back.touched, Some(vec![raw.clone()]));
+
+        let mut literal = read("{\"person\": [\"docs/\u{FFFD}.md\"]}");
+        literal.judge(vec![raw], None);
+        assert_eq!(literal.touched, Some(Vec::new()));
+    }
+
     /// sykli's own examples (its reference and its tests), with the answers
     /// sykli gives.
     #[test]
@@ -540,7 +571,11 @@ mod tests {
             ("dir with space/f", "dir with space/f", true),
         ] {
             let pattern = pattern(text).unwrap_or_else(|error| panic!("{text}: {error}"));
-            assert_eq!(pattern.covers(path), covered, "{text:?} covers {path:?}");
+            assert_eq!(
+                pattern.covers(Path::new(path)),
+                covered,
+                "{text:?} covers {path:?}"
+            );
         }
     }
 
@@ -553,7 +588,7 @@ mod tests {
         let pattern = pattern("**/a/**/a/**/a/**/a/**/a/**/b").unwrap();
         let path = format!("{}/c", vec!["a"; 48].join("/"));
         let started = std::time::Instant::now();
-        assert!(!pattern.covers(&path));
+        assert!(!pattern.covers(Path::new(&path)));
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
     }
@@ -600,7 +635,7 @@ mod tests {
             let pattern = pattern(&text).unwrap();
             for path in &paths {
                 assert_eq!(
-                    pattern.covers(path),
+                    pattern.covers(Path::new(path)),
                     covers_plainly(&pattern, path),
                     "{text:?} covers {path:?}"
                 );

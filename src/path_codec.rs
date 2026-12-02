@@ -136,6 +136,42 @@ pub mod vec {
     }
 }
 
+pub mod option_vec {
+    use super::*;
+
+    pub fn serialize<S>(paths: &Option<Vec<PathBuf>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match paths {
+            Some(paths) => super::vec::serialize(paths, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<PathBuf>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<Vec<EncodedPath>>::deserialize(deserializer)?
+            .map(|paths| paths.into_iter().map(decode).collect())
+            .transpose()
+    }
+}
+
+/// A path's bytes, as git and sykli compare them: exactly on Unix.
+pub fn bytes(path: &Path) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        std::borrow::Cow::Borrowed(path.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::borrow::Cow::Owned(path.to_string_lossy().into_owned().into_bytes())
+    }
+}
+
 pub fn from_git_bytes(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {

@@ -469,7 +469,7 @@ fn all_changed(git: &GitState) -> Vec<ChangedFile> {
 /// staged, unstaged, untracked and in conflict, a rename by both its paths.
 /// Nothing is filtered out. With them, why the branch's changes are not
 /// among them, where they are not known.
-fn landing_paths(git: &GitState) -> (Vec<String>, Option<String>) {
+fn landing_paths(git: &GitState) -> (Vec<PathBuf>, Option<String>) {
     let coverage = &git.branch_diff_coverage;
     let missing = (!coverage.is_available()).then(|| {
         format!(
@@ -482,7 +482,6 @@ fn landing_paths(git: &GitState) -> (Vec<String>, Option<String>) {
     } else {
         &[]
     };
-    let shown = |path: &Path| path.to_string_lossy().into_owned();
     let changed = committed
         .iter()
         .chain(&git.staged_files)
@@ -490,7 +489,7 @@ fn landing_paths(git: &GitState) -> (Vec<String>, Option<String>) {
         .flat_map(|file| std::iter::once(&file.path).chain(&file.original_path))
         .chain(&git.untracked_files)
         .chain(&git.conflicted_files)
-        .map(|path| shown(path))
+        .cloned()
         .collect();
     (changed, missing)
 }
