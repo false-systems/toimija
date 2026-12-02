@@ -678,3 +678,36 @@ fn a_worktree_a_session_names_is_never_offered_for_removal() {
         "{warnings}"
     );
 }
+
+/// Another worktree whose sessions cannot be read is a gap in the listing,
+/// never a failure of the command: `sessions` and `enter` in the main
+/// working copy still answer, and say what they could not read.
+#[test]
+fn an_unreadable_worktree_is_a_gap_not_a_failure() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let linked = common::scenarios::build("linked-worktree", &root);
+    let repo = root.join("repo");
+    // A sessions "folder" that is a file: it exists, and cannot be listed.
+    fs::create_dir_all(linked.join(".toimija")).unwrap();
+    fs::write(linked.join(".toimija/sessions"), "not a folder").unwrap();
+    let state = root.join("state");
+
+    let value = sessions_json_with(&repo, &state);
+    assert_eq!(value["coverage"]["status"], "degraded", "{value:#}");
+    assert!(
+        value["warnings"].to_string().contains(&format!(
+            "session marker unreadable: {}",
+            linked.join(".toimija/sessions").display()
+        )),
+        "{value:#}"
+    );
+    let packet = toimija_out_with(&repo, &["enter"], &state);
+    assert!(
+        packet.contains("- works: 1 session marker(s) unreadable"),
+        "{packet}"
+    );
+}

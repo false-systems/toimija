@@ -291,7 +291,19 @@ pub fn clone_report(
 
     let mut elsewhere = Vec::new();
     for copy in checkouts.iter().filter(|copy| canonical(&copy.dir) != own) {
-        let scan = read_views(runner, &copy.dir)?;
+        // Another worktree whose sessions cannot be read is a gap in the
+        // listing, and that worktree is held, never a failure of the command.
+        let scan = match read_views(runner, &copy.dir) {
+            Ok(scan) => scan,
+            Err(error) => Views {
+                views: Vec::new(),
+                unreadable: vec![format!(
+                    "{} ({:#})",
+                    copy.dir.join(SESSIONS_SUBDIR).display(),
+                    error.root_cause()
+                )],
+            },
+        };
         if !scan.unreadable.is_empty() {
             held.paths.push(canonical(&copy.dir));
         }

@@ -1246,6 +1246,14 @@ Known limits of what it does:
   local-only repository. The packet says so.
 - The packet in a launch prompt is the state at launch. An agent runs `toimija
   enter` again for the state now.
+- The clone's worktrees are read from its common git dir. A main working copy
+  whose git dir is not named `.git` (`git clone --separate-git-dir`) is not
+  named there, so its sessions are seen only from inside it.
+- A handover's file name is its branch, encoded. A branch whose encoded name
+  is longer than the file system allows has no handover: `handover` fails
+  and leaves none. Where the disk folds case, two branches that differ only
+  in case share one file: the later handover replaces the earlier, and is
+  shown only for its own branch.
 - Coverage says what Toimija read, not what is certain.
 
 ## Working on Toimija

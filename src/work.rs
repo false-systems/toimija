@@ -125,7 +125,9 @@ pub fn write_handover(common: &Path, handover: &Handover) -> Result<()> {
 pub fn read_handover(common: &Path, branch: &str) -> Option<Handover> {
     let path = handover_path(common, branch);
     match read_handover_at(&path) {
-        Ok(handover) => handover,
+        // On a disk that folds case, `Fix` and `fix` name one file: only the
+        // branch the handover says it is for is shown it.
+        Ok(handover) => handover.filter(|handover| handover.branch.as_deref() == Some(branch)),
         Err(error) => {
             warn!(event = "toimija.handover.unreadable", path = %path.display(), error = %error);
             None
@@ -164,7 +166,9 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
             continue;
         };
         match read_handover_at(&entry.path()) {
-            Ok(Some(handover)) => found.push((branch, handover)),
+            // The branch it says it is for, where it says one: the file name
+            // may be another's on a disk that folds case.
+            Ok(Some(handover)) => found.push((handover.branch.clone().unwrap_or(branch), handover)),
             Ok(None) => {}
             Err(reason) => unreadable.push(format!("{}: {reason}", entry.path().display())),
         }
@@ -519,6 +523,18 @@ mod tests {
         assert_eq!(unreadable.len(), 1, "{unreadable:?}");
         assert!(unreadable[0].contains("broken.json: malformed JSON"));
         assert_eq!(read_handover(&common, "broken"), None);
+
+        // A file holding another branch's handover, as one disk that folds
+        // case makes of `Fix` and `fix`, is shown only for that branch.
+        fs::write(
+            handover_path(&common, "fix"),
+            serde_json::to_string(&note(500, "Fix", "on Fix")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read_handover(&common, "fix"), None);
+        let (all, _) = handovers(&common);
+        assert!(all.iter().any(|(branch, _)| branch == "Fix"), "{all:?}");
+        assert!(!all.iter().any(|(branch, _)| branch == "fix"), "{all:?}");
 
         // No branch, no work: nothing is written.
         let mut detached = note(400, "x", "detached");

@@ -220,22 +220,29 @@ pub fn work_out(
         packet.handover = crate::work::read_handover(common, branch);
     }
     if let Some(common) = common.filter(|common| is_main(worktree, common)) {
-        let sessions = crate::sessions::clone_report(
+        match crate::sessions::clone_report(
             runner,
             &worktree.root,
             Some(common),
             &crate::sessions::Outside::Skipped,
-        )?;
-        let (works, more, unreadable) = crate::work::of_clone(&sessions, common);
-        packet.works = works;
-        packet.more_works = more;
-        if let Some(reason) = sessions.coverage.reason.as_deref() {
-            packet.warnings.push(format!("works: {reason}"));
-        }
-        for unreadable in unreadable {
-            packet
-                .warnings
-                .push(format!("works: handover unreadable: {unreadable}"));
+        ) {
+            Ok(sessions) => {
+                let (works, more, unreadable) = crate::work::of_clone(&sessions, common);
+                packet.works = works;
+                packet.more_works = more;
+                if let Some(reason) = sessions.coverage.reason.as_deref() {
+                    packet.warnings.push(format!("works: {reason}"));
+                }
+                for unreadable in unreadable {
+                    packet
+                        .warnings
+                        .push(format!("works: handover unreadable: {unreadable}"));
+                }
+            }
+            // The packet is still worked out; the works are what is missing.
+            Err(error) => packet.warnings.push(format!(
+                "works not read: the sessions could not be read: {error:#}"
+            )),
         }
     }
     let finished = crate::worktrees::find(runner, worktree, || {
