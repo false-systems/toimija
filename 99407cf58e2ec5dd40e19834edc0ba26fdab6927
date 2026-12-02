@@ -32,7 +32,10 @@
   ],
   "independent": "yes",
   "at": 1796185959,
-  "overruled": null,
+  "overruled": {
+    "why": "edge cases only; mainstream fixed over 4 rounds",
+    "at": 1796204065
+  },
   "prompt": "sykli-review-prompt.v2",
   "addressed_reviewer": false,
   "verdict_like_lines": 0
