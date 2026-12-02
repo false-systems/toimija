@@ -425,12 +425,28 @@ fn the_plan_names_sykli_review_where_sykli_s_pre_push_hook_asks_for_one() {
         &repo,
         &["worktree", "add", "-q", "-b", "feat/x", "../linked"],
     );
+    // A home of its own: the person's git configuration may send git to
+    // other hooks.
+    let home = tempfile::tempdir().unwrap();
+    let enter = |dir: &Path, args: &[&str]| {
+        let output = Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(dir)
+            .env_remove("TOIMIJA_SESSION")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
     let review = |dir: &Path| {
-        let (ok, text, stderr) = toimija_in(dir, &["enter"]);
-        assert!(ok, "{stderr}");
+        let text = enter(dir, &["enter"]);
         assert!(text.contains("### Gate (sykli.json)\n"), "{text}");
-        let (_, json, _) = toimija_in(dir, &["enter", "--json"]);
-        let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let packet: serde_json::Value =
+            serde_json::from_str(&enter(dir, &["enter", "--json"])).unwrap();
         (text, packet["validation_plan"]["gate"]["review"].clone())
     };
     let named = "- then: sykli review (sykli's pre-push hook refuses a push to the default branch without a review that is not blocking)\n";
@@ -451,6 +467,12 @@ fn the_plan_names_sykli_review_where_sykli_s_pre_push_hook_asks_for_one() {
         "#!/bin/sh\n# Installed by `sykli hook install`; the check lives in sykli.\nexec sykli hook pre-push \"$@\"\n",
     )
     .unwrap();
+    // Installed, a hook is executable: git runs no other.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     for dir in [&repo, &root.join("linked")] {
         let (text, field) = review(dir);
         let gate = &text[text.find("### Gate (sykli.json)\n").unwrap()..];
