@@ -1,0 +1,9 @@
+{
+  "schema": "sykli-approval.v1",
+  "tree": "cbba26431c3f8771235310dcf402c9c59c5b8139",
+  "head": "11c0ec858be75ec76397abfa59f82a0f912a972e",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "why": "toimija shows each repository's landing workflow (toimija#288)",
+  "by": "Yair Etziony <yair.etziony@gmail.com>",
+  "at": 1796225858
+}
