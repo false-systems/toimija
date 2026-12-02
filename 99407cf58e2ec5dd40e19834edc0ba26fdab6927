@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "99407cf58e2ec5dd40e19834edc0ba26fdab6927",
+  "head": "df86c40982a48a725fcbbe3bc87e564c654a9c5b",
+  "base": "df92e37efd95cd477395f7a2fab0b41c00d60208",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/work.rs:245 — A separate Git directory can itself be named `.git`, so assuming its parent is the main checkout can hide that checkout’s sessions and offer a worktree they hold for removal."
+    },
+    {
+      "level": "blocking",
+      "text": "src/sessions.rs:460 — Trimming an outside session’s recorded folder misresolves relative scopes when the folder name ends in a space, so a worktree the session names can be offered for removal."
+    },
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1660 — Lossy UTF-8 decoding maps distinct valid Git branch names to the same handover filename, so writing one branch’s note can overwrite another’s."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:225 — Trimming the HEAD contents strips trailing Unicode whitespace that Git permits in branch names, so session grouping and handover lookup can use the wrong branch."
+    },
+    {
+      "level": "look",
+      "text": "src/workspace.rs:360 — When a workspace entry is a linked worktree, `found: worktree` is omitted for that entry’s own sessions and added to the main checkout’s sessions, contrary to the documented main-checkout-relative meaning."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796185959,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
