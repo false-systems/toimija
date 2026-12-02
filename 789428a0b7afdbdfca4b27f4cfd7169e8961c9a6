@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "789428a0b7afdbdfca4b27f4cfd7169e8961c9a6",
+  "head": "c42e375389c78438485591d26ed7335c93461b09",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/validate.rs:224 — Parsing through `serde_json::Value` silently keeps the last duplicate top-level `land` key, so `enter` can report a valid workflow for a contract Sykli rejects."
+    },
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:672 — The status reader discards Sykli’s warnings, so an unreadable approval can leave `graph` with exit code 0 even though Sykli reported partial coverage."
+    },
+    {
+      "level": "look",
+      "text": "src/context.rs:363 — The packet only checks for a changed `sykli.json` when the working copy still has a gate, so deleting or renaming the contract omits the landing warning."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796219463,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.13.1/bin/node",
+      "sha256": "a56388d53be92f39c69f60e25f18ef2d6c84b9692c67ac03fe4f9f208c40c208"
+    }
+  }
+}
