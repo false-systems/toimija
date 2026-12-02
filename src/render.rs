@@ -220,6 +220,8 @@ fn write_landing(
     land: &crate::land::Landing,
 ) {
     if let Some(why) = &land.unreadable {
+        // Why may quote a key or pattern of the file: escaped, as a path is.
+        let why = crate::path_codec::display(std::path::Path::new(why));
         writeln!(
             output,
             "- then: unknown: the landing workflow in {contract} cannot be read ({why})"
@@ -237,10 +239,17 @@ fn write_landing(
     if land.person.is_empty() {
         return;
     }
+    // Patterns and paths are written as every packet path is: a newline in
+    // one never forges a line.
+    let patterns: Vec<String> = land
+        .person
+        .iter()
+        .map(|pattern| crate::path_codec::display(std::path::Path::new(pattern)))
+        .collect();
     writeln!(
         output,
         "- then: a person's `sykli approve \"<why>\"` where the change touches: {}",
-        joined(&land.person)
+        joined(&patterns)
     )
     .unwrap();
     match land.touched.as_deref() {
@@ -253,7 +262,7 @@ fn write_landing(
         Some(touched) => {
             let touched: Vec<String> = touched
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|path| crate::path_codec::display(path))
                 .collect();
             writeln!(output, "- waits for a person: {}", joined(&touched)).unwrap()
         }

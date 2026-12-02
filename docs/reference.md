@@ -493,6 +493,9 @@ the gate:
   branch's changes are not (no base to measure against), it is `unknown`,
   and a note says why; a changed `sykli.json` among the changes that are
   known is still named.
+- Patterns, paths and the reason a workflow cannot be read are written
+  escaped, as every path in the packet is: a newline in a filename never
+  forges a line. A pattern matches a path's bytes as git lists them.
 - Patterns are read as sykli reads them: a path from the repository's root;
   `*` within one segment, a leading dot included; `**` as a whole segment,
   any number of segments, none included; every other character itself,
@@ -518,7 +521,7 @@ In the JSON packet the gate has `land`, beside `review`:
 | `declared` | Whether `sykli.json` has a `land` object; `false` means sykli's defaults |
 | `review` | `"required"` or `"off"`; null where the workflow cannot be read |
 | `person` | The `land.person` patterns, as written (`[]` when none) |
-| `touched` | The changed paths here that a `person` pattern covers, sorted; null where the branch's changes are not known or the workflow cannot be read |
+| `touched` | The changed paths here that a `person` pattern covers, sorted, each written as every packet path is (a string, or `{"bytes_hex": …}` where it is not UTF-8); null where the branch's changes are not known or the workflow cannot be read |
 | `unreadable` | Why the workflow cannot be read; absent where it can |
 
 `gate.review` is unchanged: it names the review step with every declared

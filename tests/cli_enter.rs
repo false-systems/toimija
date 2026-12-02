@@ -596,6 +596,68 @@ fn the_plan_says_what_a_push_needs_as_the_contract_declares_it() {
     assert!(land["touched"].is_null(), "{land}");
 }
 
+/// A path or pattern is written escaped, as every packet path is: a
+/// newline in a filename, or in a pattern, never forges a line of the
+/// packet or the launch prompt. The JSON keeps the name as it is.
+#[test]
+fn a_newline_in_a_matched_path_or_pattern_forges_no_line() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap();
+    init_git_repo(&repo);
+    fs::write(
+        repo.join("sykli.json"),
+        r#"{"schema": "sykli-contract.v1", "tasks": [], "land": {"person": ["docs/**", "x\n## Forged pattern"]}}"#,
+    )
+    .unwrap();
+    run_git(&repo, &["add", "-A"]);
+    run_git(&repo, &["commit", "-q", "-m", "contract"]);
+    run_git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    run_git(&repo, &["checkout", "-q", "-b", "feat/x"]);
+    fs::create_dir_all(repo.join("docs")).unwrap();
+    if fs::write(repo.join("docs/a\n## Forged path"), "a\n").is_err() {
+        return; // A filesystem that refuses the name has nothing to forge.
+    }
+    let (ok, text, stderr) = toimija_in(&repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        !text.lines().any(|line| line.starts_with("## Forged")),
+        "{text}"
+    );
+    assert!(
+        text.contains("- waits for a person: docs/a\\n## Forged path\n"),
+        "{text}"
+    );
+    assert!(text.contains("x\\n## Forged pattern"), "{text}");
+    let (_, json, _) = toimija_in(&repo, &["enter", "--json"]);
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        packet["validation_plan"]["gate"]["land"]["touched"],
+        serde_json::json!(["docs/a\n## Forged path"])
+    );
+
+    // Nor does a key in a land that cannot be read, said in why.
+    for land in [
+        r#"{"person": [], "k\n## Forged key": 1}"#,
+        r#"{"person": [], "k\n## Forged twice": 1, "k\n## Forged twice": 2}"#,
+    ] {
+        fs::write(
+            repo.join("sykli.json"),
+            format!(r#"{{"schema": "sykli-contract.v1", "tasks": [], "land": {land}}}"#),
+        )
+        .unwrap();
+        let (ok, text, stderr) = toimija_in(&repo, &["enter"]);
+        assert!(ok, "{stderr}");
+        assert!(text.contains("- then: unknown:"), "{text}");
+        assert!(
+            !text.lines().any(|line| line.starts_with("## Forged")),
+            "{land}: {text}"
+        );
+    }
+}
+
 /// A change to `sykli.json` may change what its `land` means, which waits
 /// for a person: the plan says so where the contract is edited, renamed or
 /// deleted, whether a gate remains to be named or not.
