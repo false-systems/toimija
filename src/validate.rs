@@ -224,10 +224,14 @@ fn read_contract(contract: &Path) -> Result<(Vec<String>, crate::land::Landing),
     let value: serde_json::Value =
         serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
     let parsed = Contract::deserialize(&value).map_err(|error| error.to_string())?;
-    let land = if value.is_object() {
-        crate::land::Landing::read(value.get("land"))
-    } else {
+    let land = if !value.is_object() {
         crate::land::Landing::unreadable(format!("{SYKLI_CONTRACT} is not a JSON object"))
+    } else if let Some(twice) = crate::land::named_twice(&raw) {
+        crate::land::Landing::unreadable(format!(
+            "{SYKLI_CONTRACT} {twice}, so which landing workflow is meant is not clear"
+        ))
+    } else {
+        crate::land::Landing::read(value.get("land"))
     };
     Ok((
         parsed.tasks.into_iter().map(|task| task.name).collect(),
@@ -486,6 +490,56 @@ mod tests {
             json,
             serde_json::json!({"declared": true, "review": "required", "person": ["AGENTS.md"], "touched": null})
         );
+    }
+
+    /// JSON keeps the last of a key named twice, silently. A `land` named
+    /// twice, or a key named twice inside it, leaves which workflow is meant
+    /// unclear: unreadable, never one of them taken as valid. A key named
+    /// twice elsewhere is not the landing workflow's.
+    #[test]
+    fn a_land_named_twice_is_unreadable_never_valid() {
+        let land = |contract: &str| {
+            let temp = with_contract(contract);
+            validation_plan(temp.path(), &RepoConfig::default(), RepoKind::Rust)
+                .gate
+                .and_then(|gate| gate.land)
+                .expect("a declared gate carries its landing workflow")
+        };
+        for (contract, said) in [
+            (
+                r#"{"tasks":[],"land":{"person":["AGENTS.md"]},"land":{"review":"off"}}"#,
+                "`land` twice",
+            ),
+            (
+                r#"{"tasks":[],"land":{"review":"required","review":"off"}}"#,
+                "`review` twice in land",
+            ),
+            (
+                r#"{"tasks":[],"land":{"person":["AGENTS.md"],"person":[]}}"#,
+                "`person` twice in land",
+            ),
+        ] {
+            let read = land(contract);
+            let why = read
+                .unreadable
+                .as_deref()
+                .unwrap_or_else(|| panic!("{contract} was read: {read:?}"));
+            assert!(why.contains(said), "{contract}: {why}");
+            assert_eq!(read.review, None, "{contract}");
+            assert!(read.person.is_empty(), "{contract}");
+        }
+        for contract in [
+            r#"{"tasks":[{"name":"t","name":"u"}],"land":{"person":["AGENTS.md"]}}"#,
+            r#"{"schema":"a","schema":"b","land":{"person":["AGENTS.md","AGENTS.md"]}}"#,
+        ] {
+            let read = land(contract);
+            assert_eq!(read.unreadable, None, "{contract}");
+            assert_eq!(
+                read.review,
+                Some(crate::land::Review::Required),
+                "{contract}"
+            );
+        }
     }
 
     #[test]

@@ -222,8 +222,7 @@ fn write_landing(
     if let Some(why) = &land.unreadable {
         writeln!(
             output,
-            "- then: unknown: the landing workflow in {contract} cannot be read ({why}); \
-             sykli refuses a contract it cannot read"
+            "- then: unknown: the landing workflow in {contract} cannot be read ({why})"
         )
         .unwrap();
         return;

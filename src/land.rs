@@ -134,6 +134,93 @@ fn wildcard(glob: &[u8], text: &[u8]) -> bool {
     glob[g..].iter().all(|byte| *byte == b'*')
 }
 
+/// Where a contract's raw JSON names `land`, or a key inside it, more than
+/// once: JSON readers keep the last of a repeated key silently, so which
+/// landing workflow is meant is then not clear. `None` where neither is
+/// repeated, or the document is not an object (said elsewhere).
+pub fn named_twice(raw: &[u8]) -> Option<String> {
+    use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
+    use std::fmt;
+
+    /// The top level: how often `land` is named, and what inside it twice.
+    struct Top;
+    impl<'de> Visitor<'de> for Top {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let (mut lands, mut inside) = (0, None);
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "land" {
+                    lands += 1;
+                    let repeated = map.next_value::<Keys>()?.0;
+                    inside = inside.or(repeated);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(if lands > 1 {
+                Some("names `land` twice".to_string())
+            } else {
+                inside.map(|key| format!("names `{key}` twice in land"))
+            })
+        }
+    }
+
+    /// Any value: for an object, the first key it names twice.
+    struct Keys(Option<String>);
+    impl<'de> Deserialize<'de> for Keys {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(KeysVisitor)
+        }
+    }
+    struct KeysVisitor;
+    impl<'de> Visitor<'de> for KeysVisitor {
+        type Value = Keys;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Keys, A::Error> {
+            let (mut seen, mut repeated) = (std::collections::BTreeSet::new(), None);
+            while let Some(key) = map.next_key::<String>()? {
+                map.next_value::<IgnoredAny>()?;
+                if !seen.insert(key.clone()) && repeated.is_none() {
+                    repeated = Some(key);
+                }
+            }
+            Ok(Keys(repeated))
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Keys, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(Keys(None))
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Keys, E> {
+            Ok(Keys(None))
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Keys, E> {
+            Ok(Keys(None))
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Keys, E> {
+            Ok(Keys(None))
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Keys, E> {
+            Ok(Keys(None))
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Keys, E> {
+            Ok(Keys(None))
+        }
+        fn visit_unit<E>(self) -> Result<Keys, E> {
+            Ok(Keys(None))
+        }
+    }
+
+    serde_json::Deserializer::from_slice(raw)
+        .deserialize_map(Top)
+        .ok()
+        .flatten()
+}
+
 /// Whether a push to the default branch needs a `sykli review`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -159,8 +246,7 @@ pub struct Landing {
     /// pattern covers; null where those changes are not all known, or the
     /// workflow cannot be read.
     pub touched: Option<Vec<String>>,
-    /// Why the workflow cannot be read. sykli refuses such a contract, and
-    /// nothing else here is claimed.
+    /// Why the workflow cannot be read, and nothing else here is claimed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
 }

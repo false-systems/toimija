@@ -500,10 +500,11 @@ the gate:
   What sykli refuses (`?`, `[`, `]`, `{`, `}`, `\`, a leading `!`, an empty
   pattern, a leading or trailing `/`, an empty, `.` or `..` segment, `**`
   inside a segment), an unknown key in `land`, a `review` that is neither
-  `required` nor `off`, or a contract that cannot be read make the workflow
-  unreadable: the plan says `- then: unknown: the landing workflow in
-  sykli.json cannot be read (<why>)`, and claims no review step and no person
-  paths.
+  `required` nor `off`, a `land` named twice or a key named twice inside it
+  (JSON keeps the last of them silently, so which workflow is meant is not
+  clear), or a contract that cannot be read make the workflow unreadable:
+  the plan says `- then: unknown: the landing workflow in sykli.json cannot
+  be read (<why>)`, and claims no review step and no person paths.
 - This is the working copy's `sykli.json`. sykli's pre-push hook also
   applies the base's `land`, and a change to what `land` means waits for a
   person too; where `sykli.json` is among the changed paths a note says so.
