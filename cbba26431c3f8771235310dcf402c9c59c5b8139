@@ -24,7 +24,10 @@
   ],
   "independent": "yes",
   "at": 1796225370,
-  "overruled": null,
+  "overruled": {
+    "why": "Edges left after 6 review rounds: a non-UTF-8 name with a U+FFFD pattern, and sykli being unavailable; every view escapes paths (toimija#288)",
+    "at": 1796225858
+  },
   "prompt": "sykli-review-prompt.v2",
   "addressed_reviewer": false,
   "verdict_like_lines": 0,
