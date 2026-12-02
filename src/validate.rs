@@ -165,13 +165,21 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             "{declared} It writes .sykli/receipt.json and checks it against the contract."
         )],
     };
-    let read = read_contract(&contract);
-    let tasks = match &read {
-        Ok((tasks, _)) => {
+    let (tasks, land) = match read_contract(&contract) {
+        Ok(read) => read,
+        Err(reason) => (
+            Err(reason.clone()),
+            crate::land::Landing::unreadable(format!(
+                "{SYKLI_CONTRACT} could not be read ({reason})"
+            )),
+        ),
+    };
+    let tasks = match tasks {
+        Ok(tasks) => {
             if tasks.is_empty() {
                 notes.push(format!("{SYKLI_CONTRACT} declares no tasks."));
             }
-            tasks.clone()
+            tasks
         }
         Err(reason) => {
             notes.push(format!(
@@ -179,12 +187,6 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             ));
             Vec::new()
         }
-    };
-    let land = match read {
-        Ok((_, land)) => land,
-        Err(reason) => crate::land::Landing::unreadable(format!(
-            "{SYKLI_CONTRACT} could not be read ({reason})"
-        )),
     };
     (
         Some(DeclaredGate {
@@ -199,13 +201,14 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
 }
 
 /// What toimija reads of a Sykli contract, in one read of the file: the task
-/// names, in file order, and the landing workflow (`land`). Everything else
-/// in the contract is Sykli's. Task names that cannot be read make the whole
-/// read fail, as before `land` was read; a `land` that cannot be read is
-/// said in the workflow.
-fn read_contract(contract: &Path) -> Result<(Vec<String>, crate::land::Landing), String> {
+/// names, in file order, or why they cannot be read, and the landing
+/// workflow (`land`). Everything else in the contract is Sykli's. Err where
+/// the file itself cannot be read as JSON.
+type Contract = (Result<Vec<String>, String>, crate::land::Landing);
+
+fn read_contract(contract: &Path) -> Result<Contract, String> {
     #[derive(Deserialize)]
-    struct Contract {
+    struct Tasks {
         #[serde(default)]
         tasks: Vec<Task>,
     }
@@ -223,7 +226,12 @@ fn read_contract(contract: &Path) -> Result<(Vec<String>, crate::land::Landing),
     }
     let value: serde_json::Value =
         serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
-    let parsed = Contract::deserialize(&value).map_err(|error| error.to_string())?;
+    // From the bytes, not the value read above: there a key named twice
+    // has already become its last one, and a task naming `name` twice
+    // names no task.
+    let tasks = serde_json::from_slice::<Tasks>(&raw)
+        .map(|parsed| parsed.tasks.into_iter().map(|task| task.name).collect())
+        .map_err(|error| error.to_string());
     let land = if !value.is_object() {
         crate::land::Landing::unreadable(format!("{SYKLI_CONTRACT} is not a JSON object"))
     } else if let Some(twice) = crate::land::named_twice(&raw) {
@@ -233,11 +241,9 @@ fn read_contract(contract: &Path) -> Result<(Vec<String>, crate::land::Landing),
     } else {
         crate::land::Landing::read(value.get("land"))
     };
-    Ok((
-        parsed.tasks.into_iter().map(|task| task.name).collect(),
-        land,
-    ))
+    Ok((tasks, land))
 }
+
 fn inferred_plan(repo_root: &Path, kind: RepoKind) -> ValidationPlan {
     if kind == RepoKind::Generic {
         return ValidationPlan {
@@ -540,6 +546,28 @@ mod tests {
                 "{contract}"
             );
         }
+    }
+
+    /// Task names are read from the file's bytes, where a task that names
+    /// `name` twice is no task name at all: unavailable, with why, never the
+    /// last one taken. The landing workflow is read on its own.
+    #[test]
+    fn a_task_naming_name_twice_leaves_the_task_names_unavailable() {
+        let temp =
+            with_contract(r#"{"tasks":[{"name":"t","name":"u"}],"land":{"person":["AGENTS.md"]}}"#);
+        let plan = validation_plan(temp.path(), &RepoConfig::default(), RepoKind::Rust);
+        let gate = plan.gate.expect("the file declares the gate");
+        assert!(gate.tasks.is_empty(), "{:?}", gate.tasks);
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("Task names unavailable") && note.contains("duplicate")),
+            "{:?}",
+            plan.notes
+        );
+        let land = gate.land.expect("a landing workflow");
+        assert_eq!(land.unreadable, None, "{land:?}");
+        assert_eq!(land.person, ["AGENTS.md"]);
     }
 
     #[test]
