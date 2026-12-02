@@ -1479,3 +1479,27 @@ fn a_repository_lists_its_works_from_every_worktree() {
         ]
     );
 }
+
+/// Sessions that cannot be read take nothing else with them: the
+/// repository's works still show their handovers, and the gap is named.
+#[test]
+fn unreadable_sessions_leave_the_handovers_shown() {
+    let sandbox = Sandbox::new();
+    sandbox.workspace_file("");
+    sandbox.repo("alpha", "ref: refs/heads/main\n");
+    // A sessions "folder" that is a file: it cannot be listed.
+    sandbox.write("alpha/.toimija/sessions", "not a folder");
+    sandbox.write(
+        "alpha/.git/.toimija/handovers/main.json",
+        r#"{"written_at": 1794000000, "branch": "main", "next": "still here"}"#,
+    );
+    let packet = sandbox.stdout(&sandbox.root, &["enter"]);
+    assert!(
+        packet.contains(
+            "- alpha\n  - role: not set\n  - branch: main\n  - work main\n    - handover, 2026-11-06 21:20 UTC: still here\n"
+        ),
+        "{packet}"
+    );
+    let not_read = &packet[packet.find("## Not read\n").expect(&packet)..];
+    assert!(not_read.contains("alpha: sessions"), "{packet}");
+}

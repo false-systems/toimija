@@ -282,7 +282,9 @@ pub fn clone_report(
     let (checkouts, gaps_in_layout) = common.map(crate::work::checkouts).unwrap_or_default();
     let own = canonical(here);
 
-    let scan = read_views(runner, here)?;
+    // Sessions that cannot be read are a gap in the listing, here as in
+    // every other worktree, never a failure of the command.
+    let scan = views_or_gap(runner, here);
     let mut unreadable = scan.unreadable;
     let mut held = Held::default();
     if !unreadable.is_empty() {
@@ -299,19 +301,7 @@ pub fn clone_report(
 
     let mut elsewhere = Vec::new();
     for copy in checkouts.iter().filter(|copy| canonical(&copy.dir) != own) {
-        // Another worktree whose sessions cannot be read is a gap in the
-        // listing, and that worktree is held, never a failure of the command.
-        let scan = match read_views(runner, &copy.dir) {
-            Ok(scan) => scan,
-            Err(error) => Views {
-                views: Vec::new(),
-                unreadable: vec![format!(
-                    "{} ({:#})",
-                    copy.dir.join(SESSIONS_SUBDIR).display(),
-                    error.root_cause()
-                )],
-            },
-        };
+        let scan = views_or_gap(runner, &copy.dir);
         if !scan.unreadable.is_empty() {
             held.paths.push(canonical(&copy.dir));
         }
@@ -526,6 +516,22 @@ fn canonical(path: &Path) -> PathBuf {
 struct Views {
     views: Vec<SessionView>,
     unreadable: Vec<String>,
+}
+
+/// One working copy's markers, read, or the sessions folder named as a gap
+/// when it cannot be listed.
+fn views_or_gap(runner: &dyn CommandRunner, dir: &Path) -> Views {
+    match read_views(runner, dir) {
+        Ok(scan) => scan,
+        Err(error) => Views {
+            views: Vec::new(),
+            unreadable: vec![format!(
+                "{} ({:#})",
+                dir.join(SESSIONS_SUBDIR).display(),
+                error.root_cause()
+            )],
+        },
+    }
 }
 
 fn read_views(runner: &dyn CommandRunner, root: &Path) -> Result<Views> {
