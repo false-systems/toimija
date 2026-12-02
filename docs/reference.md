@@ -1236,8 +1236,13 @@ generated-state folders at the root.
   delivered, and the agent is always the command you name.
 - `run` starts the command directly with its arguments. No shell interprets
   them.
-- Nothing runs after the command you started ends.
-- Toimija makes no network calls.
+- Toimija runs no daemon and leaves nothing of its own running: `run` ends
+  with its agent and `side` with its pane. A git, sykli, vessa or ohjaa
+  process `side` was still waiting for when its pane closed runs to its own
+  end.
+- Toimija's own code makes no network calls. `side` asks vessa with
+  `--no-collect`, so vessa starts no collect, which would reach the network,
+  and `sykli status` reads only the clone.
 - Nothing is written or deleted through a symlink. Every directory Toimija
   writes into or deletes from under `.toimija/`, in the working copy or in
   the common git dir, must be a real directory, checked from there down.

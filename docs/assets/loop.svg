@@ -22,5 +22,5 @@
 <text x="64" y="218">TOIMIJA</text><text x="290" y="218">SYKLI · DECIDES WHAT REACHES MAIN</text>
 <text x="64" y="278" fill="#57594f">VESSA · WHAT AGENTS USED, AND WHICH SESSION MADE EACH COMMIT</text>
 </g>
-<path d="M290 226H1136" stroke="#b9b3a5" stroke-width="2"/>
+<path d="M290 226H910" stroke="#b9b3a5" stroke-width="2"/>
 </svg>

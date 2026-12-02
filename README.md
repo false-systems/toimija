@@ -142,10 +142,10 @@ session still works but has no repository context. See
 Toimija is one of four small tools for working with coding agents. Each one does
 one job and works alone.
 
-<img src="docs/assets/loop.svg" alt="A piece of work moves through five steps: start, check, review, land, deploy. toimija starts it. sykli checks and reviews it, lets it land on main only with proof and a review, and runs the deploy. ohjaa holds what agents know, and vessa counts what agents used and points each commit back to its session." width="100%">
+<img src="docs/assets/loop.svg" alt="A piece of work moves through five steps: start, check, review, land, deploy. toimija starts it. sykli checks and reviews it, and lets it land on main only with proof and a review. ohjaa holds what agents know, and vessa counts what agents used and points each commit back to its session." width="100%">
 
 - **toimija** starts the session and tells the agent where the work stands.
-- **sykli** decides whether a change may reach main: it runs the declared checks, keeps the proof and has a second agent review the change, and its hook refuses a push to main without both. Deploys run through it too.
+- **sykli** decides whether a change may reach main: it runs the declared checks, keeps the proof and has a second agent review the change, and its hook refuses a push to main without both.
 - **ohjaa** holds what agents are told, and writes it into each agent's own instruction file. A person decides it.
 - **vessa** counts what agents used, and points each commit back to the agent sessions behind it.
 
@@ -161,8 +161,11 @@ one job and works alone.
   a lock.
 - It keeps no copy of the packet. Ask again, with `toimija enter`, to see the
   state as it is now.
-- It makes no network calls and leaves no process running after a command
-  ends. `toimija side` is a command that ends when you close its pane. While an agent runs under `toimija run`, it starts no git process.
+- Its own code makes no network calls, and it runs no daemon. `toimija run`
+  ends with its agent and `toimija side` with its pane. The tools `side`
+  asks are asked for what they already know: vessa with `--no-collect`, so
+  it starts no collect, which would reach the network. While an agent runs
+  under `toimija run`, it starts no git process.
 - It does not parse source code or keep an index. What to read first comes
   from file paths.
 
