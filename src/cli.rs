@@ -1645,8 +1645,28 @@ fn session_root(
     if let Some(outside) = session::outside_root().filter(|root| session::marker_exists(root, id)) {
         return Ok(outside);
     }
+    let here = here.context("not a Git repository")?;
+    // A git dir kept apart under another name than `.git` does not say where
+    // its main working copy is, to git or to toimija: from another worktree
+    // a session there cannot be found, which is not a session that ended.
+    if let Some(common) = here.common_dir.as_deref()
+        && crate::work::main_copy_unnamed(common)
+        && here
+            .absolute_git_dir
+            .as_deref()
+            .and_then(|own| std::fs::canonicalize(own).ok())
+            != std::fs::canonicalize(common).ok()
+    {
+        anyhow::bail!(
+            "no session marker for {id} in this worktree, the clone's other worktrees it \
+             could find, or outside any repository; the clone's main working copy could not \
+             be looked in, as a git dir not named .git does not say where its main working \
+             copy is ({}): if the session runs there, run `toimija intent` there",
+            common.display()
+        );
+    }
     // None holds it: let the worktree's path report the missing marker.
-    here.map(|here| here.root).context("not a Git repository")
+    Ok(here.root)
 }
 
 fn run_handover(args: HandoverArgs) -> Result<()> {
