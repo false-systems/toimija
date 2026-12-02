@@ -399,15 +399,26 @@ pub fn of_clone(
         .into_iter()
         .filter_map(|copy| copy.branch)
         .collect();
-    let mut refs: Option<RefFiles> = None;
-    for work in &mut shown {
-        if let Some(branch) = work.branch.as_deref()
-            && work.sessions.is_empty()
-            && !checked_out.iter().any(|out| out == branch)
-        {
-            // Read once, and only where there is a work to ask about.
-            let refs = refs.get_or_insert_with(|| RefFiles::read(common));
-            work.branch_deleted = refs.has(branch) == Some(false);
+    let candidates: Vec<usize> = shown
+        .iter()
+        .enumerate()
+        .filter(|(_, work)| {
+            work.sessions.is_empty()
+                && work
+                    .branch
+                    .as_deref()
+                    .is_some_and(|branch| !checked_out.iter().any(|out| out == branch))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    if !candidates.is_empty() {
+        let branches: Vec<&str> = candidates
+            .iter()
+            .filter_map(|at| shown[*at].branch.as_deref())
+            .collect();
+        let present = branches_present(common, &branches);
+        for (at, present) in candidates.into_iter().zip(present) {
+            shown[at].branch_deleted = present == Some(false);
         }
     }
     (shown, more, unreadable)
@@ -417,78 +428,103 @@ pub fn of_clone(
 /// then not known.
 const PACKED_REFS_READ_CAP: u64 = 8 * 1024 * 1024;
 
-/// What a clone's ref files say of its local branches: loose refs looked up
-/// one by one, `packed-refs` read once, whole, up to
-/// [`PACKED_REFS_READ_CAP`]. No git process.
-pub struct RefFiles {
-    common: PathBuf,
-    /// The branches `packed-refs` names; `None` where the files cannot say:
-    /// a reftable store, or a `packed-refs` that cannot be read or is
-    /// larger than the cap.
-    packed: Option<std::collections::BTreeSet<String>>,
+/// Which of `branches` the clone whose common git dir is `common` has, in
+/// their order, from its ref files: `Some(true)`, `Some(false)` where it is
+/// gone, `None` where the files cannot say (a reftable store, a ref or
+/// `packed-refs` that cannot be read, a `packed-refs` over
+/// [`PACKED_REFS_READ_CAP`], or a name no branch can have). No git process.
+///
+/// Every loose ref is looked up before `packed-refs` is read, once: git
+/// packs a ref by writing `packed-refs` before it removes the loose file,
+/// so a ref packed meanwhile is found in one or the other, never read as
+/// gone.
+pub fn branches_present(common: &Path, branches: &[&str]) -> Vec<Option<bool>> {
+    branches_present_with(common, branches, || {})
 }
 
-impl RefFiles {
-    pub fn read(common: &Path) -> Self {
-        use std::io::Read as _;
-        let packed = (!common.join("reftable").exists())
-            .then(|| {
-                let mut text = String::new();
-                match fs::File::open(common.join("packed-refs")) {
-                    Ok(file) => file
-                        .take(PACKED_REFS_READ_CAP + 1)
-                        .read_to_string(&mut text)
-                        .ok()
-                        .filter(|read| (*read as u64) <= PACKED_REFS_READ_CAP)
-                        .map(|_| text),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        Some(String::new())
-                    }
-                    Err(_) => None,
-                }
-            })
-            .flatten()
-            .map(|text| {
-                text.lines()
-                    .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
-                    .filter_map(|line| line.split_once(' '))
-                    .filter_map(|(_, name)| name.strip_prefix("refs/heads/"))
-                    .map(str::to_string)
-                    .collect()
-            });
-        Self {
-            common: common.to_path_buf(),
-            packed,
-        }
+/// [`branches_present`], with `between` run after the loose refs are looked
+/// up and before `packed-refs` is read: where a test packs refs.
+fn branches_present_with(
+    common: &Path,
+    branches: &[&str],
+    between: impl FnOnce(),
+) -> Vec<Option<bool>> {
+    if common.join("reftable").exists() {
+        return vec![None; branches.len()];
     }
+    let loose: Vec<Option<Option<bool>>> = branches
+        .iter()
+        .map(|branch| loose_ref(common, branch))
+        .collect();
+    if loose.iter().all(Option::is_some) {
+        return loose.into_iter().flatten().collect();
+    }
+    between();
+    let packed = packed_branches(common);
+    loose
+        .into_iter()
+        .zip(branches)
+        .map(|(settled, branch)| {
+            settled.unwrap_or_else(|| packed.as_ref().map(|packed| packed.contains(*branch)))
+        })
+        .collect()
+}
 
-    /// Whether the clone has the local branch `branch`: a loose ref under
-    /// `refs/heads/`, or a line of `packed-refs`. `None` where the files
-    /// cannot say: see [`RefFiles::packed`], a loose ref that cannot be
-    /// looked up, or a name no branch can have.
-    pub fn has(&self, branch: &str) -> Option<bool> {
-        use std::path::Component;
-        if !Path::new(branch)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return None;
-        }
-        // Only a lookup that says there is no such file says the loose ref
-        // is absent; one that could not look is no answer.
-        match fs::metadata(self.common.join("refs/heads").join(branch)) {
-            Ok(found) if found.is_file() => return Some(true),
-            // A folder of refs: other branches under this name, not this one.
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(_) => return None,
-        }
-        self.packed.as_ref().map(|packed| packed.contains(branch))
+/// What the loose ref of `branch` settles: `Some(Some(true))` it is there,
+/// `Some(None)` it cannot be looked up (or no branch can have that name),
+/// `None` there is no loose ref, and `packed-refs` must say.
+fn loose_ref(common: &Path, branch: &str) -> Option<Option<bool>> {
+    use std::path::Component;
+    if !Path::new(branch)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Some(None);
     }
+    match fs::metadata(common.join("refs/heads").join(branch)) {
+        Ok(found) if found.is_file() => Some(Some(true)),
+        // A folder of refs: other branches under this name, not this one.
+        Ok(_) => None,
+        // Only a lookup that says there is no such file says it is absent.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(_) => Some(None),
+    }
+}
+
+/// The branches `packed-refs` names, read whole up to
+/// [`PACKED_REFS_READ_CAP`]; none when there is no such file. `None` where
+/// it cannot be read or is larger.
+fn packed_branches(common: &Path) -> Option<std::collections::BTreeSet<String>> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    match fs::File::open(common.join("packed-refs")) {
+        Ok(file) => {
+            let read = file
+                .take(PACKED_REFS_READ_CAP + 1)
+                .read_to_string(&mut text)
+                .ok()?;
+            if read as u64 > PACKED_REFS_READ_CAP {
+                return None;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(
+        text.lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
+            .filter_map(|line| line.split_once(' '))
+            .filter_map(|(_, name)| name.strip_prefix("refs/heads/"))
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// A listed session as a listing of works names it.
@@ -642,6 +678,10 @@ mod tests {
         }
     }
 
+    fn branches_present_one(common: &Path, branch: &str) -> Option<bool> {
+        branches_present(common, &[branch])[0]
+    }
+
     /// A branch is there by a loose ref or a line of `packed-refs`, and
     /// gone by neither; where the files cannot say, it is not known.
     #[test]
@@ -656,13 +696,13 @@ mod tests {
              ^4567\n0123 refs/tags/tagged\n",
         )
         .unwrap();
-        assert_eq!(RefFiles::read(common).has("feat/loose"), Some(true));
-        assert_eq!(RefFiles::read(common).has("packed"), Some(true));
-        assert_eq!(RefFiles::read(common).has("gone"), Some(false));
-        assert_eq!(RefFiles::read(common).has("tagged"), Some(false));
+        assert_eq!(branches_present_one(common, "feat/loose"), Some(true));
+        assert_eq!(branches_present_one(common, "packed"), Some(true));
+        assert_eq!(branches_present_one(common, "gone"), Some(false));
+        assert_eq!(branches_present_one(common, "tagged"), Some(false));
         // A folder of refs is not a branch.
-        assert_eq!(RefFiles::read(common).has("feat"), Some(false));
-        assert_eq!(RefFiles::read(common).has("../packed-refs"), None);
+        assert_eq!(branches_present_one(common, "feat"), Some(false));
+        assert_eq!(branches_present_one(common, "../packed-refs"), None);
         // A ref that cannot be looked up is not a branch that is gone.
         #[cfg(unix)]
         {
@@ -672,7 +712,7 @@ mod tests {
             fs::write(locked.join("x"), "0123\n").unwrap();
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
             let unreadable = fs::metadata(locked.join("x")).is_err();
-            let found = RefFiles::read(common).has("locked/x");
+            let found = branches_present_one(common, "locked/x");
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
             if unreadable {
                 assert_eq!(found, None);
@@ -684,11 +724,31 @@ mod tests {
         let mut large = vec![b'#'; PACKED_REFS_READ_CAP as usize];
         large.push(b'\n');
         fs::write(common.join("packed-refs"), &large).unwrap();
-        assert_eq!(RefFiles::read(common).has("gone"), None);
-        assert_eq!(RefFiles::read(common).has("feat/loose"), Some(true));
+        assert_eq!(branches_present_one(common, "gone"), None);
+        assert_eq!(branches_present_one(common, "feat/loose"), Some(true));
         fs::write(common.join("packed-refs"), packed).unwrap();
         fs::create_dir_all(common.join("reftable")).unwrap();
-        assert_eq!(RefFiles::read(common).has("gone"), None);
+        assert_eq!(branches_present_one(common, "gone"), None);
+    }
+
+    /// `git pack-refs` writes a ref into packed-refs, then removes its loose
+    /// file. A lookup that spans that must find the branch, never read it
+    /// as deleted.
+    #[test]
+    fn a_branch_packed_while_it_is_looked_up_is_never_read_as_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        fs::create_dir_all(common.join("refs/heads/feat")).unwrap();
+        fs::write(common.join("refs/heads/feat/x"), "0123\n").unwrap();
+        // Packed between the reads, as git packs it: packed-refs first,
+        // then the loose file goes.
+        let present = branches_present_with(common, &["feat/x", "gone"], || {
+            fs::write(common.join("packed-refs"), "0123 refs/heads/feat/x\n").unwrap();
+            fs::remove_file(common.join("refs/heads/feat/x")).unwrap();
+        });
+        assert_eq!(present, [Some(true), Some(false)]);
+        // Packed before the lookup: found in packed-refs.
+        assert_eq!(branches_present(common, &["feat/x"]), [Some(true)]);
     }
 
     #[test]
