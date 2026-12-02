@@ -645,7 +645,9 @@ signals its own agent, when `run` itself is told to stop.
   could not be read, sessions outside any repository that could not be read
   (`coverage` is then `degraded`), or finished worktrees that could not all
   be worked out (a warning says so). Outside a repository and with
-  `--outside-repos` too. A whole listing exits 0.
+  `--outside-repos` too. A whole listing exits 0. A caller reads the JSON on
+  exit 4 as well, as a partial answer: the sessions in it were read, and
+  `coverage` and the warnings say what was not.
 - Outside a repository, or with `--outside-repos`, `sessions` lists the
   sessions opened outside any repository, and says so. That listing is as it
   was: no `work` and no `elsewhere`.
