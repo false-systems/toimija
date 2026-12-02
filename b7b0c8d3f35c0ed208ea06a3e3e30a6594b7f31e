@@ -1,0 +1,43 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "b7b0c8d3f35c0ed208ea06a3e3e30a6594b7f31e",
+  "head": "0f216284858217e556450a16e394a745c18ee1ef",
+  "base": "df92e37efd95cd477395f7a2fab0b41c00d60208",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/work.rs:76 — On a case-insensitive filesystem, writing a handover for `fix` overwrites the separate handover for `Fix`, and the branch check on read cannot recover the lost note."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:210 — Leaving Git’s usual `../..` common-directory path unresolved makes checkout discovery omit the main working copy when a workspace entry is a linked worktree, hiding the main copy’s sessions from that entry."
+    },
+    {
+      "level": "blocking",
+      "text": "src/sessions.rs:307 — An unreadable marker in one worktree only protects that worktree, even though its declared scope could name another worktree that the command then offers for removal."
+    },
+    {
+      "level": "blocking",
+      "text": "src/sessions.rs:371 — Removal protection uses the worktree path inside each marker, so a live marker with an empty `worktree` field no longer protects the checkout that contains it."
+    },
+    {
+      "level": "blocking",
+      "text": "src/sessions.rs:871 — Comparing scope strings without resolving them against each session’s working directory reports two separate worktrees’ `src/lib.rs` paths as overlapping and misses relative and absolute paths that name the same file."
+    },
+    {
+      "level": "look",
+      "text": "src/sessions.rs:823 — Branch overlap warnings use the branch recorded at launch, so after a branch switch they can disagree with the current branch shown in the listing."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796184486,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
