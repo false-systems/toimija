@@ -1019,7 +1019,8 @@ workspace folder or any of its repositories:
   the reason behind a `?`. A part sykli does not give is left out.
 - A repository's line: `▸` when it is the one picked, sykli's mark for the
   branch checked out, the name, `●` when a session is open there, the
-  branch, `±3` for three uncommitted paths, `↑2 ↓40` for commits ahead of
+  branch, `±3` for three uncommitted paths (counted as the packet counts
+  them: each untracked file, and no Toimija or sykli state), `↑2 ↓40` for commits ahead of
   and behind its base. The marks, which the row above the keys repeats:
   `✓` proven, `✗` failed, `○` not run, `⌂` a working copy; `?` is unknown, and in the graph `–` is a
   commit with no gate, `◉` is the base, and a review that is not `none` is

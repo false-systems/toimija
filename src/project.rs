@@ -91,7 +91,14 @@ pub fn ask_with(runner: &dyn CommandRunner, dir: &Path, sykli: &str) -> Asked {
     match runner.run(
         dir,
         "git",
-        &["--no-optional-locks", "status", "--porcelain=v2", "-z"],
+        // Every untracked file on its own, as the packet counts them.
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--untracked-files=all",
+            "-z",
+        ],
     ) {
         Ok(output) if output.status == 0 => asked.changed = Some(changed_paths(&output.stdout)),
         Ok(output) => asked.warnings.push(format!(
@@ -535,6 +542,34 @@ mod tests {
             ? notes.txt\0u UU N... 1 1 1 1 a a a both.rs\0";
         assert_eq!(changed_paths(porcelain), 4);
         assert_eq!(changed_paths(b""), 0);
+    }
+
+    /// The view counts as the packet counts: every untracked file on its
+    /// own, so an untracked `.toimija/repo.yaml` is work though the rest of
+    /// `.toimija/` and `.sykli/` is not.
+    #[test]
+    fn the_view_counts_untracked_files_as_the_packet_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status();
+        assert!(status.is_ok_and(|status| status.success()));
+        for (path, text) in [
+            (".toimija/repo.yaml", "repo:\n  name: x\n"),
+            (".toimija/sessions/1-1/session.json", "{}"),
+            (".sykli/receipt.json", "{}"),
+        ] {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let asked = ask_with(
+            &crate::command::ProcessCommandRunner,
+            dir,
+            "sykli-that-is-not-installed",
+        );
+        assert_eq!(asked.changed, Some(1), "{asked:?}");
     }
 
     /// Toimija's and sykli's own files are not the repository's work, here as
