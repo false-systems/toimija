@@ -691,9 +691,15 @@ fn branch_status_from(sykli: &str, repo_root: &Path) -> Result<serde_json::Value
 /// `status` (`sykli status --json`, or why it could not be asked). A tip is
 /// given one only where a person is asked, the approval kept cannot be read,
 /// or sykli cannot say; then a warning names it. The default branch's tip, as
-/// sykli names it, and a commit that carries no contract are given none. A sykli older than landing workflows
+/// sykli names it, is given none, nor is a commit that carries no contract
+/// unless the base it lands on does (`base_has_contract`, asked of sykli's
+/// base commit). A sykli older than landing workflows
 /// gives no `land` for any branch, and its hook asks nothing of a person.
-pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, String>) {
+pub fn with_approvals(
+    graph: &mut Graph,
+    status: &Result<serde_json::Value, String>,
+    base_has_contract: &dyn Fn(&str) -> bool,
+) {
     let listed: &[serde_json::Value] = match status {
         Ok(status) => status["branches"].as_array().map_or(&[], Vec::as_slice),
         Err(_) => &[],
@@ -712,6 +718,11 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
         .as_ref()
         .ok()
         .and_then(|status| status["base"]["commit"].as_str());
+    // A commit with no contract asks nothing of a person where the base has
+    // none either (a repository that does not use sykli); where the base
+    // has one, sykli's hook refuses taking it away. Asked once, and only
+    // where there is such a commit.
+    let contract_at_base = std::cell::OnceCell::new();
     let (mut unknown, mut unreadable) = (Vec::new(), Vec::new());
     // The branches whose landing sykli could not say, for its warnings.
     let mut gaps: Vec<String> = Vec::new();
@@ -720,7 +731,9 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
             continue;
         };
         let base = measured_against.is_some_and(|commit| tip.commit == commit);
-        if base || tip.proof == Proof::NoGate {
+        let ungated = tip.proof == Proof::NoGate
+            && !*contract_at_base.get_or_init(|| measured_against.is_some_and(base_has_contract));
+        if base || ungated {
             continue;
         }
         // What sykli says of the branch at this commit: one that has moved
@@ -839,7 +852,7 @@ fn approval_of(land: &serde_json::Value) -> Option<Approval> {
     })
 }
 
-fn carries_contract(repo_root: &Path, commit: &str) -> bool {
+pub fn carries_contract(repo_root: &Path, commit: &str) -> bool {
     ["sykli.json", "sykli.rs"].iter().any(|contract| {
         // Pinned to this repository: no inherited GIT_DIR answers for another.
         crate::command::git_command(repo_root)
@@ -1649,7 +1662,7 @@ mod tests {
         };
 
         let mut read = graph();
-        with_approvals(&mut read, &Ok(status.clone()));
+        with_approvals(&mut read, &Ok(status.clone()), &|_| false);
         assert_eq!(
             approval(&read, "needs"),
             Some(("needed".to_string(), owned(&["AGENTS.md", "land itself"])))
@@ -1703,7 +1716,7 @@ mod tests {
             Line::Tip { tip, .. } => tip.branches == ["odd"] || tip.branches == ["fine"],
             Line::Edge { .. } => true,
         });
-        with_approvals(&mut only_odd, &Ok(status.clone()));
+        with_approvals(&mut only_odd, &Ok(status.clone()), &|_| false);
         assert!(
             only_odd
                 .warnings
@@ -1726,7 +1739,7 @@ mod tests {
         // branch's own tip is what sykli measures against.
         let mut against = graph();
         against.base = Some("needs".to_string());
-        with_approvals(&mut against, &Ok(status.clone()));
+        with_approvals(&mut against, &Ok(status.clone()), &|_| false);
         assert_eq!(
             approval(&against, "needs")
                 .map(|(state, _)| state)
@@ -1741,7 +1754,11 @@ mod tests {
         // taken for it, whatever base the graph is drawn against.
         let mut unasked = graph();
         unasked.base = Some("needs".to_string());
-        with_approvals(&mut unasked, &Err("sykli is not installed".to_string()));
+        with_approvals(
+            &mut unasked,
+            &Err("sykli is not installed".to_string()),
+            &|_| true,
+        );
         for unknown in ["fine", "needs", "origin/main"] {
             assert_eq!(
                 approval(&unasked, unknown),
@@ -1765,9 +1782,39 @@ mod tests {
         with_approvals(
             &mut older,
             &Ok(serde_json::json!({"branches": [{"branch": "needs"}]})),
+            &|_| true,
         );
         assert!(tips(&older).iter().all(|tip| tip.approval.is_none()));
         assert!(older.warnings.is_empty(), "{:?}", older.warnings);
+
+        // A commit with no contract lands on a base that has one: sykli's
+        // hook refuses taking the contract away, so what it needs is
+        // unknown, never quiet. Where the base has none either, the
+        // repository does not use sykli, and nothing is said.
+        let mut deleted = graph();
+        let asked = std::cell::RefCell::new(Vec::new());
+        with_approvals(&mut deleted, &Ok(status.clone()), &|commit| {
+            asked.borrow_mut().push(commit.to_string());
+            true
+        });
+        assert_eq!(
+            asked.into_inner(),
+            ["origin/main0000000"],
+            "asked of sykli's base, once"
+        );
+        assert_eq!(
+            approval(&deleted, "nogate"),
+            Some(("unknown".to_string(), Vec::new()))
+        );
+        assert!(
+            deleted
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("nogate")),
+            "{:?}",
+            deleted.warnings
+        );
+        assert_eq!(approval(&read, "nogate"), None);
     }
 
     /// Without sykli the branches' landing cannot be asked: said, never an

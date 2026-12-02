@@ -661,7 +661,9 @@ impl Seen {
         // landing waits for from a person.
         let status = crate::graph::sykli_branch_status(dir);
         if let Ok(graph) = &mut graph {
-            crate::graph::with_approvals(graph, &status);
+            crate::graph::with_approvals(graph, &status, &|commit| {
+                crate::graph::carries_contract(dir, commit)
+            });
         }
         Self {
             graph,
