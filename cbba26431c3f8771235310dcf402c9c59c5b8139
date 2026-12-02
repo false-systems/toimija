@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "cbba26431c3f8771235310dcf402c9c59c5b8139",
+  "head": "11c0ec858be75ec76397abfa59f82a0f912a972e",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/land.rs:85 — The packet matches raw path bytes while the pinned Sykli matches paths after lossy UTF-8 conversion, so a literal replacement-character pattern can require approval in the hook while `toimija enter` reports no matching paths."
+    },
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:735 — The graph treats an unknown base or a failed contract lookup as proof that the base has no contract, so a branch that deletes the contract can lose its approval warning when Sykli is unavailable."
+    },
+    {
+      "level": "look",
+      "text": "src/graph.rs:807 — When Sykli cannot read a branch’s contract, it reports the reason under `the proof is unknown`, which this filter drops even though that failure also makes the landing workflow unknown."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796225370,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.13.1/bin/node",
+      "sha256": "a56388d53be92f39c69f60e25f18ef2d6c84b9692c67ac03fe4f9f208c40c208"
+    }
+  }
+}
