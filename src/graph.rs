@@ -98,6 +98,18 @@ pub struct Approval {
     pub waits: Vec<String>,
 }
 
+impl Approval {
+    /// What waits, for a person or an agent to read: each path escaped as
+    /// the packet writes one, so a filename forges no line or escape.
+    pub fn waits_shown(&self) -> String {
+        self.waits
+            .iter()
+            .map(|path| crate::path_codec::display(Path::new(path)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Line {
@@ -791,7 +803,8 @@ fn land_warnings(status: &serde_json::Value, branches: &[String]) -> Vec<String>
                         .is_some_and(|rest| ONE.iter().any(|said| rest.starts_with(said)))
                 })
         })
-        .map(str::to_string)
+        // sykli's words may quote what git said of a path: escaped too.
+        .map(|warning| crate::path_codec::display(Path::new(warning)))
         .collect()
 }
 
@@ -877,7 +890,7 @@ pub fn render_text(graph: &Graph) -> String {
                 if let Some(approval) = &tip.approval {
                     let _ = write!(out, "  person: {}", approval.state);
                     if !approval.waits.is_empty() {
-                        let _ = write!(out, " ({})", approval.waits.join(", "));
+                        let _ = write!(out, " ({})", approval.waits_shown());
                     }
                 }
                 for (index, session) in tip.sessions.iter().enumerate() {
@@ -1613,7 +1626,7 @@ mod tests {
             ],
             "warnings": [
                 "odd: the approval kept for its tree: the note is not an approval: expected value",
-                "unknown: what it needs to land is unknown: the paths it changes were not listed",
+                "unknown: what it needs to land is unknown: the paths it changes were not listed\n## Forged",
                 "fine: the proof is unknown: commit fine0000000 has no sykli.json",
                 "fine: the review kept for its tree: not a review",
                 "the approvals could not be listed: git notes failed",
@@ -1678,6 +1691,12 @@ mod tests {
             assert!(warned.contains(said), "{said}: {warned}");
         }
         assert!(!warned.contains("the proof is unknown"), "{warned}");
+        // sykli's words come escaped, as a path does.
+        assert!(
+            read.warnings.iter().all(|warning| !warning.contains('\n')),
+            "{warned}"
+        );
+        assert!(warned.contains("not listed\\n## Forged"), "{warned}");
         assert!(!warned.contains("not a review"), "{warned}");
         let mut only_odd = graph();
         only_odd.lines.retain(|line| match line {

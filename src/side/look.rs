@@ -1379,7 +1379,7 @@ fn needs(
                     let waits = tip
                         .approval
                         .as_ref()
-                        .map(|approval| approval.waits.join(", "))
+                        .map(crate::graph::Approval::waits_shown)
                         .filter(|waits| !waits.is_empty())
                         .map(|waits| format!(": {waits}"))
                         .unwrap_or_default();

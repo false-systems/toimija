@@ -1900,6 +1900,91 @@ fn applescript_string(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A path or pattern from a landing workflow or an approval reaches a
+    /// person or an agent only escaped: a filename with a newline and a
+    /// terminal escape is walked through the packet, the launch prompt,
+    /// the graph's text and side's NEEDS YOU, and forges no line and no
+    /// escape in any of them.
+    #[test]
+    fn a_control_character_path_forges_nothing_in_any_view() {
+        let forged = "docs/a\n## Forged\u{1b}[2J";
+        // `[` is refused in a pattern; another escape, then.
+        let pattern = "x\n## Forged pattern\u{1b}c";
+        let shown = |view: &str, text: &str| {
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("## Forged")),
+                "{view}: {text}"
+            );
+            assert!(!text.contains('\u{1b}'), "{view}: {text:?}");
+            assert!(text.contains("docs/a\\n## Forged"), "{view}: {text}");
+        };
+
+        // The packet, and the launch prompt that carries it.
+        let mut land = crate::land::Landing::read(Some(&serde_json::json!({
+            "person": ["docs/**", pattern],
+        })));
+        land.judge(vec![std::path::PathBuf::from(forged)], None);
+        let plan = crate::validate::ValidationPlan {
+            source: crate::validate::ValidationSource::Sykli,
+            gate: Some(crate::validate::DeclaredGate {
+                contract: "sykli.json".to_string(),
+                command: "sykli run".to_string(),
+                tasks: Vec::new(),
+                review: Some("sykli review".to_string()),
+                land: Some(land),
+            }),
+            focused: Vec::new(),
+            fast: Vec::new(),
+            strict: Vec::new(),
+            full: Vec::new(),
+            privileged: Vec::new(),
+            notes: Vec::new(),
+        };
+        let packet = crate::render::render_validation_plan(&plan);
+        shown("packet", &packet);
+        assert!(packet.contains("x\\n## Forged pattern"), "{packet}");
+        let prompt = crate::adapters::agents::compose_launch_prompt(
+            "claude",
+            &packet,
+            None,
+            &Default::default(),
+        )
+        .expect("claude takes a launch prompt");
+        shown("launch prompt", &prompt);
+
+        // The graph's text and side's NEEDS YOU, from what sykli says.
+        let graph = crate::graph::Graph {
+            schema: "toimija-graph.v1",
+            base: Some("origin/main".to_string()),
+            lines: vec![crate::graph::Line::Tip {
+                graph: "* ".to_string(),
+                tip: crate::graph::Tip {
+                    commit: "abcdef0123".to_string(),
+                    branches: vec!["feat/x".to_string()],
+                    subject: String::new(),
+                    proof: crate::graph::Proof::Passed,
+                    review: crate::graph::Review::None,
+                    sessions: Vec::new(),
+                    approval: Some(crate::graph::Approval {
+                        state: "needed".to_string(),
+                        waits: vec![forged.to_string()],
+                    }),
+                },
+            }],
+            warnings: Vec::new(),
+        };
+        shown("graph", &crate::graph::render_text(&graph));
+        let gates = std::collections::HashMap::new();
+        let card = look::needs_you(None, Some(("toimija", &graph, &gates)), None, None, 200)
+            .iter()
+            .map(look::Text::plain)
+            .collect::<Vec<_>>()
+            .join("\n");
+        shown("NEEDS YOU", &card);
+    }
+
     /// Where the shell is, Toimija's and sykli's own files are not listed as
     /// work not committed, as the packet does not count them: only
     /// `.toimija/repo.yaml` is.
