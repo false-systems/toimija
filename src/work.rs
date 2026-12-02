@@ -500,7 +500,9 @@ fn loose_ref(common: &Path, branch: &str) -> Option<Option<bool>> {
 
 /// The branches `packed-refs` names, read whole up to
 /// [`PACKED_REFS_READ_CAP`]; none when there is no such file. `None` where
-/// it cannot be read or is larger.
+/// it cannot be read, is larger, or holds a line that is not as git writes
+/// one (`<oid> <ref>`, `^<oid>` or a `#` comment): a damaged file says
+/// nothing certain of any branch.
 fn packed_branches(common: &Path) -> Option<std::collections::BTreeSet<String>> {
     use std::io::Read as _;
     let mut text = String::new();
@@ -517,14 +519,30 @@ fn packed_branches(common: &Path) -> Option<std::collections::BTreeSet<String>> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return None,
     }
-    Some(
-        text.lines()
-            .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
-            .filter_map(|line| line.split_once(' '))
-            .filter_map(|(_, name)| name.strip_prefix("refs/heads/"))
-            .map(str::to_string)
-            .collect(),
-    )
+    let oid = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut branches = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(peeled) = line.strip_prefix('^') {
+            if !oid(peeled) {
+                return None;
+            }
+            continue;
+        }
+        let (id, name) = line.split_once(' ')?;
+        let well_formed = oid(id)
+            && name.starts_with("refs/")
+            && !name.chars().any(|c| c.is_whitespace() || c.is_control());
+        if !well_formed {
+            return None;
+        }
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            branches.insert(branch.to_string());
+        }
+    }
+    Some(branches)
 }
 
 /// A listed session as a listing of works names it.
@@ -678,6 +696,39 @@ mod tests {
         }
     }
 
+    const OID: &str = "0123456789abcdef0123456789abcdef01234567";
+    const PEELED: &str = "4567456745674567456745674567456745674567";
+
+    /// A packed-refs line that is not `<oid> <ref>`, `^<oid>` or a comment
+    /// is a file not read as git wrote it: what it says of any branch is not
+    /// known, and no branch is read as gone from it.
+    #[test]
+    fn a_damaged_packed_refs_never_reads_a_branch_as_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        let sha256 = "ab".repeat(32);
+        let whole = format!(
+            "# pack-refs with: peeled fully-peeled sorted\n{OID} refs/heads/kept\n\
+             {sha256} refs/heads/long\n^{PEELED}\n"
+        );
+        fs::write(common.join("packed-refs"), &whole).unwrap();
+        assert_eq!(branches_present_one(common, "kept"), Some(true));
+        assert_eq!(branches_present_one(common, "long"), Some(true));
+        assert_eq!(branches_present_one(common, "gone"), Some(false));
+        for damaged in [
+            "refs/heads/gone\n".to_string(),
+            format!("{OID}refs/heads/gone\n"),
+            "0123 refs/heads/gone\n".to_string(),
+            format!("{OID} \n"),
+            "\n".to_string(),
+            "^nothex\n".to_string(),
+            format!("{OID} refs/heads/a b\n"),
+        ] {
+            fs::write(common.join("packed-refs"), format!("{whole}{damaged}")).unwrap();
+            assert_eq!(branches_present_one(common, "gone"), None, "{damaged:?}");
+        }
+    }
+
     fn branches_present_one(common: &Path, branch: &str) -> Option<bool> {
         branches_present(common, &[branch])[0]
     }
@@ -692,8 +743,10 @@ mod tests {
         fs::write(common.join("refs/heads/feat/loose"), "0123\n").unwrap();
         fs::write(
             common.join("packed-refs"),
-            "# pack-refs with: peeled fully-peeled sorted\n0123 refs/heads/packed\n\
-             ^4567\n0123 refs/tags/tagged\n",
+            format!(
+                "# pack-refs with: peeled fully-peeled sorted\n{OID} refs/heads/packed\n\
+                 {OID} refs/tags/tagged\n^{PEELED}\n"
+            ),
         )
         .unwrap();
         assert_eq!(branches_present_one(common, "feat/loose"), Some(true));
@@ -743,7 +796,11 @@ mod tests {
         // Packed between the reads, as git packs it: packed-refs first,
         // then the loose file goes.
         let present = branches_present_with(common, &["feat/x", "gone"], || {
-            fs::write(common.join("packed-refs"), "0123 refs/heads/feat/x\n").unwrap();
+            fs::write(
+                common.join("packed-refs"),
+                format!("{OID} refs/heads/feat/x\n"),
+            )
+            .unwrap();
             fs::remove_file(common.join("refs/heads/feat/x")).unwrap();
         });
         assert_eq!(present, [Some(true), Some(false)]);

@@ -272,7 +272,8 @@ and conflicted files apart, and `--budget` caps the Markdown.
   work whose branch was deleted keeps its handover and says so (`work
   feat/x (branch deleted; its handover is kept)`, and `branch_deleted: true`
   in the JSON), read from the clone's ref files; where they cannot say (a
-  reftable store), nothing is claimed. The JSON has them under `works` and
+  reftable store, a ref that cannot be read, or a `packed-refs` that is not
+  as git writes it), nothing is claimed. The JSON has them under `works` and
   `more_works`.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
