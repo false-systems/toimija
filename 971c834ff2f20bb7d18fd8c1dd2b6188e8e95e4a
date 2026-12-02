@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "971c834ff2f20bb7d18fd8c1dd2b6188e8e95e4a",
+  "head": "103afa2f851f7c4b2b880ca32f87f1530589e92f",
+  "base": "4a5eb96ee601883d63a45f3afafeea222081cc64",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/side.rs:757 — HERE now renders raw filename bytes as terminal text, so filenames containing newlines or escape sequences can break the pane layout or inject terminal controls that Git previously escaped."
+    },
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1548 — Returning exit 4 for degraded `sessions --json` makes Ohjaa discard the readable sessions because its scanner rejects every nonzero exit before parsing stdout."
+    },
+    {
+      "level": "blocking",
+      "text": "src/validate.rs:108 — The packet can falsely claim that a review is required when a Git config include sets `core.hooksPath` and Git uses a different hook directory."
+    },
+    {
+      "level": "blocking",
+      "text": "src/validate.rs:143 — An executable hook that exits successfully before reaching a later `sykli hook pre-push` line is reported as enforcing review even though that command never runs."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:440 — The workspace packet reads the entire `packed-refs` file into memory for each candidate branch, violating the repository’s bounded file-read rule."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796212613,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
