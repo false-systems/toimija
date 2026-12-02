@@ -75,21 +75,38 @@ pub fn pattern(text: &str) -> Result<Pattern, String> {
 
 impl Pattern {
     /// Whether `path` (from the repository's root, `/`-separated) is one the
-    /// pattern matches, or is under one.
+    /// pattern matches, or is under one: whether it matches some leading
+    /// run of the path's segments. Worked out segment by segment, so a
+    /// pattern with many `**` costs no more than its segments times the
+    /// path's.
     pub fn covers(&self, path: &str) -> bool {
-        let parts = path.split('/').collect::<Vec<_>>();
-        (1..=parts.len()).any(|leading| matches(&self.segments, &parts[..leading]))
-    }
-}
-
-/// Whether the segments match the path's parts exactly.
-fn matches(pattern: &[Segment], path: &[&str]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((Segment::Any, rest)) => (0..=path.len()).any(|skip| matches(rest, &path[skip..])),
-        Some((Segment::Glob(glob), rest)) => path.split_first().is_some_and(|(first, tail)| {
-            wildcard(glob.as_bytes(), first.as_bytes()) && matches(rest, tail)
-        }),
+        let parts: Vec<&str> = path.split('/').collect();
+        // `reached[j]`: the segments read so far match the first `j` parts.
+        let mut reached = vec![false; parts.len() + 1];
+        reached[0] = true;
+        for segment in &self.segments {
+            reached =
+                match segment {
+                    // Any number of whole segments: from anywhere reached, on.
+                    Segment::Any => {
+                        let mut any = false;
+                        reached
+                            .iter()
+                            .map(|&at| {
+                                any |= at;
+                                any
+                            })
+                            .collect()
+                    }
+                    Segment::Glob(glob) => std::iter::once(false)
+                        .chain(parts.iter().enumerate().map(|(j, part)| {
+                            reached[j] && wildcard(glob.as_bytes(), part.as_bytes())
+                        }))
+                        .collect(),
+                };
+        }
+        // A pattern is never empty, so matching no part at all covers nothing.
+        reached.iter().skip(1).any(|&at| at)
     }
 }
 
@@ -432,6 +449,72 @@ mod tests {
             let pattern = pattern(text).unwrap_or_else(|error| panic!("{text}: {error}"));
             assert_eq!(pattern.covers(path), covered, "{text:?} covers {path:?}");
         }
+    }
+
+    /// A valid pattern with many `**` segments matches a deep path that
+    /// it does not cover in time linear in its segments and the path's,
+    /// never by trying every way to split the path: the packet never stalls
+    /// on one.
+    #[test]
+    fn many_double_stars_never_stall_on_a_deep_path() {
+        let pattern = pattern("**/a/**/a/**/a/**/a/**/a/**/b").unwrap();
+        let path = format!("{}/c", vec!["a"; 48].join("/"));
+        let started = std::time::Instant::now();
+        assert!(!pattern.covers(&path));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+    }
+
+    /// The rule read the plain way, as sykli's own matcher does: try every
+    /// leading run of the path, and every number of segments for a `**`.
+    fn covers_plainly(pattern: &Pattern, path: &str) -> bool {
+        fn matches(pattern: &[Segment], path: &[&str]) -> bool {
+            match pattern.split_first() {
+                None => path.is_empty(),
+                Some((Segment::Any, rest)) => {
+                    (0..=path.len()).any(|skip| matches(rest, &path[skip..]))
+                }
+                Some((Segment::Glob(glob), rest)) => {
+                    path.split_first().is_some_and(|(first, tail)| {
+                        wildcard(glob.as_bytes(), first.as_bytes()) && matches(rest, tail)
+                    })
+                }
+            }
+        }
+        let parts = path.split('/').collect::<Vec<_>>();
+        (1..=parts.len()).any(|leading| matches(&pattern.segments, &parts[..leading]))
+    }
+
+    /// Every pattern of up to four segments, against every path of up to
+    /// four, gives the answer the plain reading gives.
+    #[test]
+    fn the_linear_match_answers_as_the_plain_reading_does() {
+        fn every(of: &[&str], most: usize) -> Vec<String> {
+            let mut all: Vec<String> = of.iter().map(|one| one.to_string()).collect();
+            let mut last = all.clone();
+            for _ in 1..most {
+                last = last
+                    .iter()
+                    .flat_map(|before| of.iter().map(move |one| format!("{before}/{one}")))
+                    .collect();
+                all.extend(last.iter().cloned());
+            }
+            all
+        }
+        let paths = every(&["a", "b", "ab"], 4);
+        let mut compared = 0;
+        for text in every(&["**", "*", "a", "a*", "*b", "b"], 4) {
+            let pattern = pattern(&text).unwrap();
+            for path in &paths {
+                assert_eq!(
+                    pattern.covers(path),
+                    covers_plainly(&pattern, path),
+                    "{text:?} covers {path:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 1554 * 120);
     }
 
     /// What sykli refuses is refused here, with why, never taken literally.

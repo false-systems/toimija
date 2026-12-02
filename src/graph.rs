@@ -693,26 +693,40 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
         state: "unknown".to_string(),
         waits: Vec::new(),
     };
+    // The tip sykli measures every branch against: the default branch's.
+    // Where sykli does not name it, the base the graph is drawn against.
+    let measured_against = status
+        .as_ref()
+        .ok()
+        .and_then(|status| status["base"]["commit"].as_str());
     let mut unknown = Vec::new();
     for line in &mut graph.lines {
         let Line::Tip { tip, .. } = line else {
             continue;
         };
-        let base = graph
-            .base
-            .as_ref()
-            .is_some_and(|base| tip.branches.contains(base));
+        let base = match measured_against {
+            Some(commit) => tip.commit == commit,
+            None => graph
+                .base
+                .as_ref()
+                .is_some_and(|base| tip.branches.contains(base)),
+        };
         if base || tip.proof == Proof::NoGate {
             continue;
         }
+        // What sykli says of the branch at this commit: one that has moved
+        // since the graph was read is said of another commit.
         let land = tip.branches.iter().find_map(|name| {
             listed
                 .iter()
-                .find(|branch| branch["branch"] == name.as_str())
+                .find(|branch| {
+                    branch["branch"] == name.as_str() && branch["commit"] == tip.commit.as_str()
+                })
                 .map(|branch| &branch["land"])
         });
         let approval = match land {
-            // sykli did not answer, or does not list the branch.
+            // sykli did not answer, does not list the branch, or read it at
+            // another commit.
             None => Some(unknown_approval()),
             Some(land) => approval_of(land),
         };
@@ -1512,6 +1526,7 @@ mod tests {
             base: Some("origin/main".to_string()),
             lines: [
                 "needs", "stale", "odd", "unknown", "unread", "fine", "approved", "missing",
+                "moved",
             ]
             .into_iter()
             .map(|name| tip(name, Proof::Passed))
@@ -1531,18 +1546,25 @@ mod tests {
                 "approved_by": null,
             })
         };
+        // sykli names each branch at the commit it read; the tips are at
+        // `<name>0000000`.
+        let at = |name: &str, land: serde_json::Value| serde_json::json!({"branch": name, "commit": format!("{name}0000000"), "land": land});
         let status = serde_json::json!({
             "schema": "sykli-branch-status.v1",
+            "base": {"branch": "main", "commit": "origin/main0000000"},
             "branches": [
-                {"branch": "needs", "land": land("needed", &["AGENTS.md"], true)},
-                {"branch": "stale", "land": land("stale", &["AGENTS.md"], false)},
-                {"branch": "odd", "land": land("unreadable", &[], true)},
-                {"branch": "unknown", "land": land("unknown", &[], false)},
-                {"branch": "unread", "land": null},
-                {"branch": "fine", "land": land("not-needed", &[], false)},
-                {"branch": "approved", "land": land("approved", &["AGENTS.md"], false)},
-                {"branch": "nogate", "land": null},
-                {"branch": "main", "land": land("-", &[], false)},
+                at("needs", land("needed", &["AGENTS.md"], true)),
+                at("stale", land("stale", &["AGENTS.md"], false)),
+                at("odd", land("unreadable", &[], true)),
+                at("unknown", land("unknown", &[], false)),
+                at("unread", serde_json::Value::Null),
+                at("fine", land("not-needed", &[], false)),
+                at("approved", land("approved", &["AGENTS.md"], false)),
+                at("nogate", serde_json::Value::Null),
+                // Moved on since the graph was read: what sykli says is of
+                // another commit.
+                {"branch": "moved", "commit": "elsewhere", "land": land("not-needed", &[], false)},
+                {"branch": "main", "commit": "origin/main0000000", "land": land("-", &[], false)},
             ],
         });
         let approval = |graph: &Graph, name: &str| {
@@ -1562,7 +1584,7 @@ mod tests {
         };
 
         let mut read = graph();
-        with_approvals(&mut read, &Ok(status));
+        with_approvals(&mut read, &Ok(status.clone()));
         assert_eq!(
             approval(&read, "needs"),
             Some(("needed".to_string(), owned(&["AGENTS.md", "land itself"])))
@@ -1575,7 +1597,7 @@ mod tests {
             approval(&read, "odd"),
             Some(("unreadable".to_string(), owned(&["land itself"])))
         );
-        for unknown in ["unknown", "unread", "missing"] {
+        for unknown in ["unknown", "unread", "missing", "moved"] {
             assert_eq!(
                 approval(&read, unknown),
                 Some(("unknown".to_string(), Vec::new())),
@@ -1586,7 +1608,10 @@ mod tests {
             assert_eq!(approval(&read, quiet), None, "{quiet}");
         }
         let warned = read.warnings.join("\n");
-        assert!(warned.contains("unknown, unread, missing"), "{warned}");
+        assert!(
+            warned.contains("unknown, unread, missing, moved"),
+            "{warned}"
+        );
         let text = render_text(&read);
         assert!(
             text.contains("person: needed (AGENTS.md, land itself)"),
@@ -1595,6 +1620,20 @@ mod tests {
         assert!(text.contains("person: unknown"), "{text}");
         let fine = text.lines().find(|line| line.contains(" fine ")).unwrap();
         assert!(!fine.contains("person"), "{text}");
+
+        // Drawn against another base (`--base feat/x`), a branch still
+        // lands on the default branch: its approval is shown; the default
+        // branch's own tip is what sykli measures against.
+        let mut against = graph();
+        against.base = Some("needs".to_string());
+        with_approvals(&mut against, &Ok(status.clone()));
+        assert_eq!(
+            approval(&against, "needs")
+                .map(|(state, _)| state)
+                .as_deref(),
+            Some("needed")
+        );
+        assert_eq!(approval(&against, "origin/main"), None);
 
         // No answer from sykli: every gated tip's approval is unknown, and
         // a warning says why.

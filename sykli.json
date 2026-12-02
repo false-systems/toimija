@@ -372,6 +372,8 @@
       "src/repo.rs",
       "src/context.rs",
       "src/render.rs",
+      "src/validate.rs",
+      "src/land.rs",
       "src/adapters/agents.rs"
     ]
   }
