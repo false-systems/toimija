@@ -137,17 +137,30 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// Whether a line of the hook runs `sykli hook pre-push`, directly or with
-/// `exec`: a line that only names it (in `echo`, in a comment) does not.
+/// Whether the hook does nothing but hand over to sykli's pre-push check,
+/// as the script `sykli hook install --pre-push` writes does: a `#!` line,
+/// comments, and one command, `exec sykli hook pre-push`, with no other
+/// words than `--share` and `"$@"`. Of a hook that runs anything else, or
+/// may end before it gets there, what it runs is not known.
 fn runs_sykli_pre_push(hook: &str) -> bool {
-    hook.lines().any(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let command = match words.first() {
-            Some(&"exec") => &words[1..],
-            _ => &words[..],
-        };
-        command.starts_with(&SYKLI_PRE_PUSH.split(' ').collect::<Vec<_>>())
-    })
+    let mut lines = hook.lines();
+    if !lines.next().is_some_and(|first| first.starts_with("#!")) {
+        return false;
+    }
+    let commands: Vec<&str> = lines
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let [command] = commands.as_slice() else {
+        return false;
+    };
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.len() >= 4
+        && words[0] == "exec"
+        && words[1..4] == SYKLI_PRE_PUSH.split(' ').collect::<Vec<_>>()[..]
+        && words[4..]
+            .iter()
+            .all(|word| *word == "--share" || *word == "\"$@\"")
 }
 
 /// Whether a git config file sets `core.hooksPath`, read as git spells it:
@@ -489,6 +502,23 @@ mod tests {
         install("#!/bin/sh\necho \"sykli hook pre-push\"\n", 0o755);
         assert!(!review_needed_with(common, &global));
         install("#!/bin/sh\n# sykli hook pre-push\nexit 0\n", 0o755);
+        assert!(!review_needed_with(common, &global));
+        // A hook that may end before it gets there, or does more: what it
+        // runs is not known, so nothing is claimed.
+        install(
+            "#!/bin/sh\nexit 0\nexec sykli hook pre-push \"$@\"\n",
+            0o755,
+        );
+        assert!(!review_needed_with(common, &global));
+        install(
+            "#!/bin/sh\n[ -n \"$SKIP\" ] && exit 0\nexec sykli hook pre-push \"$@\"\n",
+            0o755,
+        );
+        assert!(!review_needed_with(common, &global));
+        install(
+            "#!/bin/sh\nexec sykli hook pre-push \"$@\" || true\n",
+            0o755,
+        );
         assert!(!review_needed_with(common, &global));
         // core.hooksPath sends git to other hooks, in the clone's config or
         // the person's.
