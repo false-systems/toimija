@@ -863,8 +863,9 @@ What it holds:
 
   The JSON keeps `sessions` (every worktree's, and those that name it, each
   with `work` and, when not in the main working copy, `found`), adds `works`
-  and `more_works`, and keeps `handover` for the branch its main working copy
-  has checked out.
+  and `more_works`, and keeps `handover` for the branch the entry's own
+  folder has checked out (its main working copy, or the linked worktree the
+  entry is).
 - **Sessions in this folder**: the sessions `run` opened in the workspace
   folder or a plain folder below it, including their declared scope.
 - **Repository relationships**: declared connections and inferred dependencies,

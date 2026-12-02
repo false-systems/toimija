@@ -1081,7 +1081,15 @@ fn join_labels(group: &[&SessionView]) -> String {
 pub fn render_text(report: &SessionsReport, empty: &str) -> String {
     let mut out = String::new();
     if report.sessions.is_empty() && report.elsewhere.is_empty() {
-        out.push_str(empty);
+        // What could not be read may hold a session: never "none" then.
+        if report.coverage.status == crate::coverage::CoverageStatus::Available {
+            out.push_str(empty);
+        } else {
+            out.push_str(
+                "No open sessions were found, but not every session marker could be read: \
+                 the listing is partial (see WARNINGS).",
+            );
+        }
         out.push('\n');
     }
     let now = now_secs();
@@ -1692,6 +1700,39 @@ mod tests {
             root.join("a/real")
         );
         assert_eq!(canonical(Path::new("/w/x/../y")), PathBuf::from("/w/y"));
+    }
+
+    /// An empty listing that could not read everything is not an absence:
+    /// its first line says the listing is partial.
+    #[test]
+    fn an_empty_partial_listing_does_not_say_none() {
+        let mut report = SessionsReport {
+            sessions: Vec::new(),
+            warnings: vec![Warning {
+                severity: Severity::Warning,
+                message: "session marker unreadable: /w/.toimija/sessions/1-1/session.json"
+                    .to_string(),
+            }],
+            coverage: Coverage::degraded(MARKER_SCAN_SOURCE, "1 session marker(s) unreadable"),
+            finished_worktrees: Vec::new(),
+            elsewhere: Vec::new(),
+            by_work: true,
+            held: Held::default(),
+        };
+        let text = render_text(&report, "No open sessions here.");
+        assert!(
+            text.starts_with(
+                "No open sessions were found, but not every session marker could be read: \
+                 the listing is partial (see WARNINGS).\n"
+            ),
+            "{text}"
+        );
+        report.coverage = Coverage::available(MARKER_SCAN_SOURCE);
+        report.warnings.clear();
+        assert_eq!(
+            render_text(&report, "No open sessions here."),
+            "No open sessions here.\n"
+        );
     }
 
     /// A declared path is the path as declared: spaces at either end are

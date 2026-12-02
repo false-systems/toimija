@@ -172,8 +172,8 @@ pub struct Repository {
     /// The open sessions of every worktree of the repository, and those
     /// opened outside any repository whose declared scope names it.
     pub sessions: Vec<OpenSession>,
-    /// The handover of the work (branch) its main working copy has checked
-    /// out.
+    /// The handover of the work (branch) its own folder has checked out:
+    /// its main working copy, or the linked worktree the entry is.
     pub handover: Option<WaitingHandover>,
     /// Its works (branches) with a handover or an open session, newest
     /// first, at most [`work::SHOWN`].
