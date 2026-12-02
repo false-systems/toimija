@@ -1,0 +1,47 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "2e1ab46279c26cc7911aac468409ec850c515e32",
+  "head": "9146533509e7f32ce99d0b5349ba132a6778933e",
+  "base": "4a5eb96ee601883d63a45f3afafeea222081cc64",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1548 Returning exit 4 before Ohjaa supports it causes Ohjaa’s `scan.rs:285` to discard every readable session and the coverage warnings from a partial listing."
+    },
+    {
+      "level": "blocking",
+      "text": "src/project.rs:94 Git can collapse a wholly untracked `.toimija/` directory into one entry, so filtering that entry hides an untracked `.toimija/repo.yaml` and reports zero changes."
+    },
+    {
+      "level": "blocking",
+      "text": "src/side.rs:737 Splitting every status line on ` -> ` can hide ordinary changed files such as `src/a -> .sykli/file` by treating part of the filename as a rename destination."
+    },
+    {
+      "level": "blocking",
+      "text": "src/side/look.rs:1425 The card can still say `✓ nothing right now` when the selected branch graph failed to load, leaving blocking reviews and failed gates on its tips unknown."
+    },
+    {
+      "level": "blocking",
+      "text": "src/validate.rs:83 A non-executable hook or a hook that merely prints `sykli hook pre-push` makes the packet claim that Git enforces a review."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:427 `is_file()` treats a failed ref lookup as absence, so an inaccessible loose ref can make a live branch appear deleted."
+    },
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1636 The cross-worktree lookup misses the main working copy of a clone created with `--separate-git-dir` because `checkouts` only recognizes the main copy when the common directory is named `.git`."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796211634,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
