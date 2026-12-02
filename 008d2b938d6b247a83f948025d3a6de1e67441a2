@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "008d2b938d6b247a83f948025d3a6de1e67441a2",
+  "head": "429ed2991ab52dc41afdefb8a77f54eb7f66918b",
+  "base": "4a5eb96ee601883d63a45f3afafeea222081cc64",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/git.rs:223 — A valid `core.hooksPath` containing a newline makes discovery discard the Git directory, common directory, and shallow status, so changing the hook location can remove handover and worktree information from the packet."
+    },
+    {
+      "level": "blocking",
+      "text": "src/validate.rs:88 — The read accepts a truncated hook as a complete script, so a command that prevents the check from running can be hidden beyond the 64 KiB cap while the packet still claims review is required."
+    },
+    {
+      "level": "blocking",
+      "text": "src/validate.rs:116 — An executable hook beginning with `#!/bin/true` passes the script check if its body contains the expected command, even though Git runs an interpreter that ignores the body and never invokes sykli."
+    },
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1550 — Returning exit 4 with usable `sessions --json` output breaks the existing caller identified in commit `28d8dfd`, which discards the sessions Toimija successfully read whenever the scan is partial."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:411 — Reading `packed-refs` before looking up loose refs can mark a live branch deleted if `git pack-refs` moves the ref between those two reads."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796213282,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
