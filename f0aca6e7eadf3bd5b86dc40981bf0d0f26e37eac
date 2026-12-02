@@ -1,0 +1,43 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "f0aca6e7eadf3bd5b86dc40981bf0d0f26e37eac",
+  "head": "359069afe28b73723921cbc4c4493c026c8abcd0",
+  "base": "df92e37efd95cd477395f7a2fab0b41c00d60208",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1655 Git can abbreviate a branch to `heads/topic` when a tag also names `topic`, so `handover` can write the note under a different key from the one `enter` and `side` read."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:250 Worktree discovery silently drops unreadable Git metadata, so `sessions` can report full coverage and offer to remove a worktree named in the scope of a session it never scanned."
+    },
+    {
+      "level": "blocking",
+      "text": "src/sessions.rs:486 For a scope path whose final component does not exist yet, collapsing `..` before resolving symlinks can point the scope at the wrong directory and leave the worktree it actually names eligible for removal."
+    },
+    {
+      "level": "blocking",
+      "text": "src/sessions.rs:869 After a worktree detaches HEAD, the overlap warning still uses the launch branch and can report that sessions share a branch while the listing shows that they have no branch checked out."
+    },
+    {
+      "level": "blocking",
+      "text": "src/side/follow.rs:196 When the workspace entry is a main checkout created with `--separate-git-dir`, `side` now omits that checkout itself and loses its session and handover display."
+    },
+    {
+      "level": "blocking",
+      "text": "src/workspace.rs:392 An unreadable session directory suppresses all handovers for that workspace entry even when the shared handover directory is readable."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796185008,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
