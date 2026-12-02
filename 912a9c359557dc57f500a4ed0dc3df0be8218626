@@ -1,0 +1,35 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "912a9c359557dc57f500a4ed0dc3df0be8218626",
+  "head": "5a95be394551ba6d39515ded1d2883d293e8f34c",
+  "base": "4a5eb96ee601883d63a45f3afafeea222081cc64",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/work.rs:397 The checkout list omits the main worktree when its Git directory has a separate name, so an unborn branch with a handover is falsely marked deleted even though the common directory’s `HEAD` still names it."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:520 The packed-ref parser silently skips malformed records, so a damaged `packed-refs` file can turn an unknown branch state into a definite deletion."
+    },
+    {
+      "level": "blocking",
+      "text": "src/side/look.rs:1435 NEEDS YOU can still show “nothing right now” when sykli returns valid JSON without a readable proof for a non-picked repository’s checked-out branch, because that missing proof adds no warning."
+    },
+    {
+      "level": "look",
+      "text": "src/cli.rs:1548 Ohjaa’s existing scanner discards readable sessions on exit 4, so the compatible Ohjaa change must be in use before this Toimija change reaches that caller."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796213884,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
