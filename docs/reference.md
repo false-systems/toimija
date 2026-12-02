@@ -1280,7 +1280,7 @@ cargo test
 cargo test -p xtask
 ```
 
-`cargo xtask gate` runs the first three. `cargo xtask install-pre-commit-hook`
+`cargo xtask gate` runs all four, in this order. `cargo xtask install-pre-commit-hook`
 installs a Git pre-commit hook, once per clone and again after `xtask`
 changes. The hook formats the staged crates, stages the result, then runs
 clippy and the tests, and blocks the commit when either fails.
