@@ -22,6 +22,13 @@ pub struct Digest {
     pub sessions: Vec<Session>,
     #[serde(default)]
     pub warnings: Vec<serde_json::Value>,
+    /// When vessa collected the snapshot these numbers come from (UTC,
+    /// RFC 3339). Asked with `--no-collect`, it can be old.
+    #[serde(default)]
+    pub collected_at: Option<String>,
+    /// `false` when vessa has collected nothing yet, and so has no numbers.
+    #[serde(default)]
+    pub collected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -73,8 +80,9 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// Ask both tools. Takes seconds: vessa collects first when its snapshot
-    /// is old. Call it off the thread that draws.
+    /// Ask both tools for what they already know: vessa's snapshot as it is,
+    /// never a collect. Can still take a second or two; call it off the
+    /// thread that draws.
     pub fn read(root: &Path) -> Self {
         Self {
             agents: read_agents(root),
@@ -98,8 +106,18 @@ fn run(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), String> 
     Ok((code, String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
+/// What `side` asks vessa: the last day, as JSON, from the snapshot vessa
+/// already has. Without `--no-collect` vessa starts a collect of its own
+/// when its snapshot is old, which reads every repository and asks the
+/// network; the pane says how old the snapshot is instead.
+const DIGEST_ARGS: &[&str] = &["digest", "--since", "24h", "--json", "--no-collect"];
+
 fn read_agents(root: &Path) -> Result<Agents, String> {
-    let (code, out) = run("vessa", &["digest", "--since", "24h", "--json"], root)?;
+    read_agents_with("vessa", root)
+}
+
+fn read_agents_with(vessa: &str, root: &Path) -> Result<Agents, String> {
+    let (code, out) = run(vessa, DIGEST_ARGS, root)?;
     agents_from(code, &out)
 }
 
@@ -110,6 +128,9 @@ fn agents_from(code: i32, out: &str) -> Result<Agents, String> {
     }
     let digest: Digest = serde_json::from_str(out)
         .map_err(|error| format!("vessa digest was not understood: {error}"))?;
+    if digest.collected == Some(false) {
+        return Err("vessa has collected nothing yet: run vessa collect".to_string());
+    }
     let partial = code == 4 || !digest.warnings.is_empty();
     Ok(Agents { digest, partial })
 }
@@ -176,6 +197,13 @@ pub fn ago(seconds: u64) -> String {
     }
 }
 
+/// How long ago vessa collected the snapshot it answered from, as of `now`
+/// in Unix seconds; `None` when it did not say or said it in another form.
+pub fn collected_ago(digest: &Digest, now: u64) -> Option<u64> {
+    let at = unix_seconds(digest.collected_at.as_deref()?)?;
+    Some(now.saturating_sub(at))
+}
+
 /// How long ago a session last wrote, as of `now` in Unix seconds.
 pub fn age(last_at: Option<&str>, now: u64) -> String {
     match last_at.and_then(unix_seconds) {
@@ -209,7 +237,8 @@ mod tests {
             {"agent": "claude", "cwd": "/work/beta", "last_at": "2026-01-02T11:00:00Z",
              "output_tokens": 900, "subagents": 0}
         ],
-        "warnings": []
+        "warnings": [],
+        "collected_at": "2026-01-02T11:30:00+00:00"
     }"#;
     /// 2026-01-02T12:00:00Z.
     const NOON: u64 = 1_767_355_200;
@@ -258,8 +287,53 @@ mod tests {
             "vessa digest failed (exit 1)"
         );
         assert!(agents_from(0, "not json").is_err());
+        // A vessa that has collected nothing has no numbers: not a quiet day.
+        assert_eq!(
+            agents_from(4, r#"{"schema": "vessa-digest.v1", "collected": false}"#).unwrap_err(),
+            "vessa has collected nothing yet: run vessa collect"
+        );
+        assert_eq!(
+            whole.digest.collected_at.as_deref(),
+            Some("2026-01-02T11:30:00+00:00")
+        );
         assert_eq!(place(Some("/work/alpha")), "alpha");
         assert_eq!(place(None), "?");
+    }
+
+    /// A stand-in for vessa that writes the arguments it was given, one a
+    /// line, beside itself and prints `digest`.
+    #[cfg(unix)]
+    fn fake_vessa(dir: &Path, digest: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = dir.join("vessa");
+        let said = dir.join("args");
+        std::fs::write(dir.join("digest.json"), digest).unwrap();
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}'\n",
+                said.display(),
+                dir.join("digest.json").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vessa_is_asked_for_what_it_has_and_never_made_to_collect() {
+        let dir = tempfile::tempdir().unwrap();
+        let vessa = fake_vessa(dir.path(), DIGEST);
+        let agents = read_agents_with(vessa.to_str().unwrap(), dir.path()).expect("read");
+        assert_eq!(agents.digest.sessions.len(), 3);
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        // Without `--no-collect` vessa starts a collect of its own when its
+        // snapshot is old, which runs git, sykli and the network.
+        assert!(args.contains(&"--no-collect"), "{args:?}");
+        assert_eq!(args[..4], ["digest", "--since", "24h", "--json"]);
     }
 
     #[test]

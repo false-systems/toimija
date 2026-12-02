@@ -686,6 +686,21 @@ pub fn agents(
     if agents.partial {
         rows.push(Text::of(Tone::Warn, "partial: vessa could not read it all"));
     }
+    rows.push(match tools::collected_ago(digest, now) {
+        Some(seconds) => Text::of(
+            // An hour old is worth a look: `vessa collect` brings it up to date.
+            if seconds >= 3_600 {
+                Tone::Warn
+            } else {
+                Tone::Dim
+            },
+            match tools::ago(seconds).as_str() {
+                "now" => "as vessa collected just now".to_string(),
+                age => format!("as vessa collected {age} ago"),
+            },
+        ),
+        None => Text::of(Tone::Warn, "when vessa collected is not known"),
+    });
     card("AGENTS", note, rows, width)
 }
 
@@ -1712,6 +1727,8 @@ mod tests {
                         },
                     ],
                     warnings: Vec::new(),
+                    collected_at: Some("2026-01-02T11:30:00+00:00".to_string()),
+                    collected: None,
                 },
                 partial: true,
             }),
@@ -1738,8 +1755,27 @@ mod tests {
         assert!(lines[5].starts_with("│ opencode not recorded"), "{lines:?}");
         assert!(lines[5].ends_with("      ? │"), "{lines:?}");
         assert_eq!(lines[6], "│ partial: vessa could not read it a │");
+        // vessa is asked for its snapshot as it is: how old it is is said.
+        assert_eq!(lines[7], "│ as vessa collected 30m ago         │");
         assert!(
             lines.iter().all(|line| line.chars().count() == 38),
+            "{lines:?}"
+        );
+        let mut old = facts();
+        if let Ok(agents) = &mut old.agents {
+            agents.digest.collected_at = Some("2026-01-02T09:00:00Z".to_string());
+        }
+        let lines = plain(&agents(Some(&old), NOON, 4, false, 7, 38));
+        assert!(
+            lines.contains(&"│ as vessa collected 3h ago          │".to_string()),
+            "{lines:?}"
+        );
+        if let Ok(agents) = &mut old.agents {
+            agents.digest.collected_at = None;
+        }
+        let lines = plain(&agents(Some(&old), NOON, 4, false, 7, 38));
+        assert!(
+            lines.contains(&"│ when vessa collected is not known  │".to_string()),
             "{lines:?}"
         );
         // One more than the limit is counted, not dropped.

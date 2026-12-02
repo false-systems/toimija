@@ -987,11 +987,15 @@ workspace folder or any of its repositories:
   `✓` proven, `✗` failed, `○` not run, `⌂` a working copy; `?` is unknown, and in the graph `–` is a
   commit with no gate, `◉` is the base, and a review that is not `none` is
   written before the mark. What is unknown shows `?`, never nothing.
-- The agent sessions come from `vessa digest --since 24h --json` and the
-  knowledge card from the summary line of `ohjaa check`, each asked every
-  two minutes in the background. A tool that is not installed or fails is
-  said so in its card; a count vessa does not know shows as `?` with no
-  bar, never as zero, and a partial read is marked partial. A session that
+- The agent sessions come from `vessa digest --since 24h --json
+  --no-collect` and the knowledge card from the summary line of `ohjaa
+  check`, each asked every two minutes in the background. vessa answers from
+  the snapshot it already has and is never made to collect; the card says
+  when that snapshot was collected (`as vessa collected 30m ago`), marked
+  once it is an hour old, and `vessa collect` brings it up to date. A tool
+  that is not installed or fails, and a vessa that has collected nothing
+  yet, is said so in its card; a count vessa does not know shows as `?` with
+  no bar, never as zero, and a partial read is marked partial. A session that
   wrote within the last two minutes has a mark that beats. Toimija reads
   no conversation.
 - The pane opened by `--open` follows the shell it was opened from: when
