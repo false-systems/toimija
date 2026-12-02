@@ -67,14 +67,19 @@ impl Handover {
 }
 
 /// Where the handover of `branch` lives in the clone whose common git dir is
-/// `common`. The branch is one file name: every byte but ASCII letters,
-/// digits, `_`, `-` and a `.` that does not lead is written `%XX`, so the
-/// name holds no `/` and never starts with a dot.
+/// `common`. The branch is one file name: every byte but lowercase ASCII
+/// letters, digits, `_`, `-` and a `.` that does not lead is written `%XX`,
+/// so the name holds no `/`, never starts with a dot, and two branches that
+/// differ only in case get names that differ on a disk that folds case too.
 pub fn handover_path(common: &Path, branch: &str) -> PathBuf {
     let mut name = String::new();
     for (at, byte) in branch.bytes().enumerate() {
-        if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || (byte == b'.' && at > 0)
-        {
+        let plain = byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || byte == b'_'
+            || byte == b'-'
+            || (byte == b'.' && at > 0);
+        if plain {
             name.push(char::from(byte));
         } else {
             write!(name, "%{byte:02X}").expect("writing to a String");
@@ -125,8 +130,7 @@ pub fn write_handover(common: &Path, handover: &Handover) -> Result<()> {
 pub fn read_handover(common: &Path, branch: &str) -> Option<Handover> {
     let path = handover_path(common, branch);
     match read_handover_at(&path) {
-        // On a disk that folds case, `Fix` and `fix` name one file: only the
-        // branch the handover says it is for is shown it.
+        // Only the branch the handover says it is for is shown it.
         Ok(handover) => handover.filter(|handover| handover.branch.as_deref() == Some(branch)),
         Err(error) => {
             warn!(event = "toimija.handover.unreadable", path = %path.display(), error = %error);
@@ -166,8 +170,7 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
             continue;
         };
         match read_handover_at(&entry.path()) {
-            // The branch it says it is for, where it says one: the file name
-            // may be another's on a disk that folds case.
+            // The branch it says it is for, where it says one.
             Ok(Some(handover)) => found.push((handover.branch.clone().unwrap_or(branch), handover)),
             Ok(None) => {}
             Err(reason) => unreadable.push(format!("{}: {reason}", entry.path().display())),
@@ -498,6 +501,47 @@ mod tests {
         }
     }
 
+    /// Branches that differ only in case get names that differ even where
+    /// the disk folds case, so neither handover overwrites the other.
+    #[test]
+    fn branches_that_differ_in_case_never_share_a_file() {
+        let common = Path::new("/c/.git");
+        let name = |branch: &str| {
+            handover_path(common, branch)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        for (a, b) in [
+            ("Fix", "fix"),
+            ("feat/A", "feat/a"),
+            ("Ä", "ä"),
+            ("README", "readme"),
+        ] {
+            assert_ne!(name(a).to_lowercase(), name(b).to_lowercase(), "{a} / {b}");
+            for branch in [a, b] {
+                assert_eq!(branch_of(&name(branch)).as_deref(), Some(branch));
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        write_handover(&common, &note(100, "Fix", "upper")).unwrap();
+        write_handover(&common, &note(200, "fix", "lower")).unwrap();
+        assert_eq!(
+            read_handover(&common, "Fix"),
+            Some(note(100, "Fix", "upper"))
+        );
+        assert_eq!(
+            read_handover(&common, "fix"),
+            Some(note(200, "fix", "lower"))
+        );
+        let (all, _) = handovers(&common);
+        assert_eq!(all.len(), 2, "{all:?}");
+    }
+
     #[test]
     fn a_handover_is_kept_per_work_and_replaced_whole() {
         let temp = tempfile::tempdir().unwrap();
@@ -524,8 +568,8 @@ mod tests {
         assert!(unreadable[0].contains("broken.json: malformed JSON"));
         assert_eq!(read_handover(&common, "broken"), None);
 
-        // A file holding another branch's handover, as one disk that folds
-        // case makes of `Fix` and `fix`, is shown only for that branch.
+        // A file holding another branch's handover is shown only for the
+        // branch it names.
         fs::write(
             handover_path(&common, "fix"),
             serde_json::to_string(&note(500, "Fix", "on Fix")).unwrap(),

@@ -41,8 +41,10 @@ AGENTS.md, CLAUDE.md                   yours     Toimija never writes them
 A work is its branch. The handover of a branch is kept once for the whole
 clone, in its common git dir, so every worktree of the clone reads the same
 one and removing a worktree keeps it. In the file name every character of the
-branch but letters, digits, `_`, `-` and a `.` that does not lead is written
-`%XX` (`feat/login` is `feat%2Flogin.json`).
+branch but lowercase letters, digits, `_`, `-` and a `.` that does not lead
+is written `%XX` (`feat/login` is `feat%2Flogin.json`, `Fix` is
+`%46ix.json`), so branches that differ only in case never share a file, even
+where the disk folds case.
 
 Toimija needs no setup and installs nothing on a repository: no Git hook, no
 agent document, no harness setting. Both files marked yours are optional and
@@ -1251,9 +1253,7 @@ Known limits of what it does:
   named there, so its sessions are seen only from inside it.
 - A handover's file name is its branch, encoded. A branch whose encoded name
   is longer than the file system allows has no handover: `handover` fails
-  and leaves none. Where the disk folds case, two branches that differ only
-  in case share one file: the later handover replaces the earlier, and is
-  shown only for its own branch.
+  and leaves none.
 - Coverage says what Toimija read, not what is certain.
 
 ## Working on Toimija
