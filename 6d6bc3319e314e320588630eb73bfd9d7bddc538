@@ -1,0 +1,43 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "6d6bc3319e314e320588630eb73bfd9d7bddc538",
+  "head": "6e7f0e3dfcd24e75b8bdc0f3bc5d0743c315fb0e",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "sykli.json:365 The new `land` field breaks hosted CI because `.github/workflows/ci.yml` pins Sykli to `4901829`, whose strict contract parser rejects that field."
+    },
+    {
+      "level": "blocking",
+      "text": "src/render.rs:250 The landing plan prints matched filenames without the repository’s path escaping, so a filename containing a newline can forge a heading or instruction in the agent’s launch prompt."
+    },
+    {
+      "level": "blocking",
+      "text": "src/context.rs:485 Lossy UTF-8 conversion can report a different filename in `gate.land.touched` and can falsely match a literal pattern containing the replacement character, violating the packet’s lossless path contract."
+    },
+    {
+      "level": "look",
+      "text": "src/validate.rs:226 Parsing through `serde_json::Value` silently takes the last duplicate task name, so a contract the packet previously reported as unreadable can now display a task name as authoritative."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796220027,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.13.1/bin/node",
+      "sha256": "a56388d53be92f39c69f60e25f18ef2d6c84b9692c67ac03fe4f9f208c40c208"
+    }
+  }
+}
