@@ -479,6 +479,32 @@ fn the_plan_names_sykli_review_where_sykli_s_pre_push_hook_asks_for_one() {
         assert!(gate.contains(named), "{text}");
         assert_eq!(field, "sykli review");
     }
+
+    // The hooks git runs are where git says: core.hooksPath, however it is
+    // set, even through an included file, sends it elsewhere.
+    let elsewhere = root.join("other-hooks");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(
+        root.join("included.config"),
+        format!("[core]\n\thooksPath = {}\n", elsewhere.display()),
+    )
+    .unwrap();
+    run_git(
+        &repo,
+        &[
+            "config",
+            "include.path",
+            root.join("included.config").to_str().unwrap(),
+        ],
+    );
+    let (text, field) = review(&repo);
+    assert!(!text.contains("sykli review"), "{text}");
+    assert!(field.is_null(), "{field}");
+    // And where that folder holds sykli's hook, it is the one git runs.
+    fs::copy(&hook, elsewhere.join("pre-push")).unwrap();
+    let (text, field) = review(&repo);
+    assert!(text.contains(named), "{text}");
+    assert_eq!(field, "sykli review");
 }
 
 /// A detached HEAD is no work: a handover there is refused and nothing is

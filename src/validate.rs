@@ -68,46 +68,15 @@ pub struct DeclaredGate {
     pub review: Option<String>,
 }
 
-/// Whether git runs sykli's pre-push hook for the clone whose common git
-/// dir is `common`, so that landing needs a review as well as the gate: an
-/// executable `hooks/pre-push` there whose commands include `sykli hook
-/// pre-push` (`sykli hook install --pre-push` writes it), and no
-/// `core.hooksPath` in the clone's config or the person's sending git to
-/// other hooks. Bounded file reads; no git process.
-pub fn review_needed(common: &Path) -> bool {
-    review_needed_with(common, &person_git_configs())
-}
-
-/// The person's own git configuration files, as git finds them.
-fn person_git_configs() -> Vec<std::path::PathBuf> {
-    let var = |name: &str| {
-        std::env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-    };
-    let home = var("HOME");
-    let mut configs: Vec<std::path::PathBuf> = vec![std::path::PathBuf::from("/etc/gitconfig")];
-    match var("GIT_CONFIG_GLOBAL") {
-        Some(global) => configs.push(global),
-        None => {
-            configs.extend(
-                var("XDG_CONFIG_HOME")
-                    .or_else(|| home.as_ref().map(|home| home.join(".config")))
-                    .map(|config| config.join("git/config")),
-            );
-            configs.extend(home.map(|home| home.join(".gitconfig")));
-        }
-    }
-    configs
-}
-
-fn review_needed_with(common: &Path, person: &[std::path::PathBuf]) -> bool {
-    let hook = common.join("hooks/pre-push");
-    executable(&hook)
-        && read_capped(&hook).is_some_and(|hook| runs_sykli_pre_push(&hook))
-        && !std::iter::once(common.join("config"))
-            .chain(person.iter().cloned())
-            .any(|config| read_capped(&config).is_some_and(|config| sets_hooks_path(&config)))
+/// Whether git runs sykli's pre-push hook from `hooks`, the folder git
+/// names for a worktree's hooks (`git rev-parse --git-path hooks`, which
+/// follows `core.hooksPath` wherever it is set), so that landing needs a
+/// review as well as the gate: an executable `pre-push` there that does
+/// nothing but run sykli's check ([`runs_sykli_pre_push`]). One bounded
+/// file read; no git process.
+pub fn review_needed(hooks: &Path) -> bool {
+    let hook = hooks.join("pre-push");
+    executable(&hook) && read_capped(&hook).is_some_and(|hook| runs_sykli_pre_push(&hook))
 }
 
 /// At most [`HOOK_READ_CAP`] bytes of a file, or `None` where it cannot be
@@ -161,26 +130,6 @@ fn runs_sykli_pre_push(hook: &str) -> bool {
         && words[4..]
             .iter()
             .all(|word| *word == "--share" || *word == "\"$@\"")
-}
-
-/// Whether a git config file sets `core.hooksPath`, read as git spells it:
-/// section and key in any case.
-fn sets_hooks_path(config: &str) -> bool {
-    let mut in_core = false;
-    config.lines().any(|line| {
-        let mut line = line.trim();
-        if let Some(header) = line.strip_prefix('[') {
-            let (section, rest) = header.split_once(']').unwrap_or((header, ""));
-            in_core = section.trim().eq_ignore_ascii_case("core");
-            line = rest.trim();
-        }
-        in_core
-            && !line.starts_with(['#', ';'])
-            && line
-                .split('=')
-                .next()
-                .is_some_and(|key| key.trim().eq_ignore_ascii_case("hookspath"))
-    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -470,76 +419,55 @@ mod tests {
 
     /// A directory without `sykli.json` (the crate root has one).
     /// Landing needs a review only where git runs sykli's pre-push hook: an
-    /// executable hooks/pre-push in the common git dir that runs `sykli hook
-    /// pre-push`, with no `core.hooksPath` sending git elsewhere.
+    /// executable `pre-push` in the hooks folder git names, that does
+    /// nothing but run `sykli hook pre-push`. Where git looks for hooks
+    /// (`core.hooksPath`) is git's to say; the packet test covers it.
     #[cfg(unix)]
     #[test]
     fn a_review_is_named_only_where_git_runs_sykli_s_pre_push_hook() {
         use std::os::unix::fs::PermissionsExt as _;
-        let common = tempfile::tempdir().unwrap();
-        let common = common.path();
-        let home = tempfile::tempdir().unwrap();
-        let global = [home.path().join(".gitconfig")];
-        std::fs::create_dir_all(common.join("hooks")).unwrap();
-        let hook = common.join("hooks/pre-push");
+        let hooks = tempfile::tempdir().unwrap();
+        let hooks = hooks.path();
+        let hook = hooks.join("pre-push");
         let install = |text: &str, mode: u32| {
             std::fs::write(&hook, text).unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(mode)).unwrap();
         };
+        assert!(!review_needed(hooks));
         let sykli = "#!/bin/sh\n# Installed by `sykli hook install`; the check lives in sykli.\n\
                      exec sykli hook pre-push \"$@\"\n";
         install(sykli, 0o755);
-        assert!(review_needed_with(common, &global));
+        assert!(review_needed(hooks));
         install(
             "#!/bin/sh\nexec sykli hook pre-push --share \"$@\"\n",
             0o755,
         );
-        assert!(review_needed_with(common, &global));
+        assert!(review_needed(hooks));
         // Git does not run a hook that is not executable.
         install(sykli, 0o644);
-        assert!(!review_needed_with(common, &global));
+        assert!(!review_needed(hooks));
         // Naming the command is not running it.
         install("#!/bin/sh\necho \"sykli hook pre-push\"\n", 0o755);
-        assert!(!review_needed_with(common, &global));
+        assert!(!review_needed(hooks));
         install("#!/bin/sh\n# sykli hook pre-push\nexit 0\n", 0o755);
-        assert!(!review_needed_with(common, &global));
+        assert!(!review_needed(hooks));
         // A hook that may end before it gets there, or does more: what it
         // runs is not known, so nothing is claimed.
         install(
             "#!/bin/sh\nexit 0\nexec sykli hook pre-push \"$@\"\n",
             0o755,
         );
-        assert!(!review_needed_with(common, &global));
+        assert!(!review_needed(hooks));
         install(
             "#!/bin/sh\n[ -n \"$SKIP\" ] && exit 0\nexec sykli hook pre-push \"$@\"\n",
             0o755,
         );
-        assert!(!review_needed_with(common, &global));
+        assert!(!review_needed(hooks));
         install(
             "#!/bin/sh\nexec sykli hook pre-push \"$@\" || true\n",
             0o755,
         );
-        assert!(!review_needed_with(common, &global));
-        // core.hooksPath sends git to other hooks, in the clone's config or
-        // the person's.
-        install(sykli, 0o755);
-        std::fs::write(
-            common.join("config"),
-            "[core]\n\tbare = false\n\thooksPath = .githooks\n",
-        )
-        .unwrap();
-        assert!(!review_needed_with(common, &global));
-        std::fs::write(common.join("config"), "[core]\n\tbare = false\n").unwrap();
-        assert!(review_needed_with(common, &global));
-        std::fs::write(
-            &global[0],
-            "[user]\n\tname = x\n[Core]\n  HooksPath=~/hooks\n",
-        )
-        .unwrap();
-        assert!(!review_needed_with(common, &global));
-        // A key of that name in another section is not it.
-        std::fs::write(&global[0], "[alias]\n\thookspath = x\n").unwrap();
-        assert!(review_needed_with(common, &global));
+        assert!(!review_needed(hooks));
     }
 
     fn no_contract() -> tempfile::TempDir {

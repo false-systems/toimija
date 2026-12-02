@@ -142,14 +142,18 @@ pub struct Worktree {
     pub common_dir: Option<PathBuf>,
     /// `git rev-parse --is-shallow-repository`, read with the discovery.
     pub shallow: Option<bool>,
+    /// `git rev-parse --git-path hooks`, joined to the root: the folder git
+    /// runs this worktree's hooks from, `core.hooksPath` and all.
+    pub hooks: Option<PathBuf>,
 }
 
 /// One `git rev-parse` for everything a command needs to know about where it
 /// is. `--show-toplevel` comes first: where it fails (outside a repository, a
 /// bare one, inside `.git`), the whole call fails, as `--show-toplevel` alone
 /// would. `--show-prefix` says whether Git ran at the root, which is where the
-/// relative answers (`--git-dir`, `--git-common-dir`) are wanted.
-const DISCOVERY: [&str; 7] = [
+/// relative answers (`--git-dir`, `--git-common-dir`, `--git-path`) are
+/// wanted.
+const DISCOVERY: [&str; 9] = [
     "rev-parse",
     "--show-toplevel",
     "--show-prefix",
@@ -157,6 +161,8 @@ const DISCOVERY: [&str; 7] = [
     "--absolute-git-dir",
     "--git-common-dir",
     "--is-shallow-repository",
+    "--git-path",
+    "hooks",
 ];
 
 impl Worktree {
@@ -168,6 +174,7 @@ impl Worktree {
             absolute_git_dir: None,
             common_dir: None,
             shallow: None,
+            hooks: None,
         }
     }
 }
@@ -199,6 +206,7 @@ pub fn discover(runner: &impl CommandRunner, cwd: &Path) -> Result<Worktree, Toi
                 _ => Worktree {
                     git_dir: None,
                     common_dir: None,
+                    hooks: None,
                     ..from_below
                 },
             })
@@ -215,7 +223,16 @@ fn parse_discovery(stdout: &[u8]) -> Option<(Worktree, bool)> {
         .split(|byte| *byte == b'\n')
         .map(trim_ascii_end)
         .collect();
-    let [root, prefix, git_dir, absolute_git_dir, common_dir, shallow] = lines.as_slice() else {
+    let [
+        root,
+        prefix,
+        git_dir,
+        absolute_git_dir,
+        common_dir,
+        shallow,
+        hooks,
+    ] = lines.as_slice()
+    else {
         return None;
     };
     let shallow = match *shallow {
@@ -235,6 +252,7 @@ fn parse_discovery(stdout: &[u8]) -> Option<(Worktree, bool)> {
         // Relative to the directory git ran in; `join` keeps an absolute one.
         common_dir: Some(root.join(crate::path_codec::from_git_bytes(common_dir))),
         shallow: Some(shallow),
+        hooks: Some(root.join(crate::path_codec::from_git_bytes(hooks))),
         root,
     };
     Some((worktree, at_root))
@@ -281,6 +299,7 @@ pub fn locate(runner: &impl CommandRunner, cwd: &Path) -> Result<Worktree, Toimi
             absolute_git_dir: Some(crate::path_codec::from_git_bytes(git_dir)),
             common_dir: Some(crate::path_codec::from_git_bytes(common_dir)),
             shallow: None,
+            hooks: None,
         }),
         _ => discover_repo_root(runner, cwd).map(Worktree::at_root),
     }
@@ -1347,7 +1366,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
     }
 
     /// What [`DISCOVERY`] prints at the root of a plain checkout at `/repo`.
-    const DISCOVERED: &str = "/repo\n\n.git\n/repo/.git\n.git\nfalse\n";
+    const DISCOVERED: &str = "/repo\n\n.git\n/repo/.git\n.git\nfalse\n.git/hooks\n";
 
     const STATUS: [&str; 6] = [
         "--no-optional-locks",
@@ -1541,12 +1560,13 @@ R094\tsrc/old.rs\tsrc/renamed.rs
                 absolute_git_dir: Some(PathBuf::from("/repo/.git")),
                 common_dir: Some(PathBuf::from("/repo/.git")),
                 shallow: Some(false),
+                hooks: Some(PathBuf::from("/repo/.git/hooks")),
             }
         );
 
         // A linked worktree: its own git dir, absolute, and the main
         // checkout's common dir; a shallow clone says so.
-        let linked = b"/wt\n\n/main/.git/worktrees/wt\n/main/.git/worktrees/wt\n/main/.git\ntrue\n";
+        let linked = b"/wt\n\n/main/.git/worktrees/wt\n/main/.git/worktrees/wt\n/main/.git\ntrue\n/main/.git/hooks\n";
         let (worktree, _) = parse_discovery(linked).unwrap();
         assert_eq!(
             worktree.git_dir.as_deref(),
@@ -1559,7 +1579,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
         assert_eq!(worktree.shallow, Some(true));
 
         // Below the root: the relative answers are this directory's.
-        let below = b"/repo\nsrc/\n/repo/.git\n/repo/.git\n../.git\nfalse\n";
+        let below = b"/repo\nsrc/\n/repo/.git\n/repo/.git\n../.git\nfalse\n../.git/hooks\n";
         assert!(!parse_discovery(below).unwrap().1);
     }
 
@@ -1567,14 +1587,14 @@ R094\tsrc/old.rs\tsrc/renamed.rs
     fn an_answer_that_cannot_be_split_is_not_guessed_at() {
         for stdout in [
             // A root with a newline in it: seven lines for six questions.
-            &b"/re\npo\n\n.git\n/re\npo/.git\n.git\nfalse\n"[..],
+            &b"/re\npo\n\n.git\n/re\npo/.git\n.git\nfalse\n.git/hooks\n"[..],
             // A git that does not know a question echoes it back.
             b"/repo\n\n.git\n/repo/.git\n.git\n--is-shallow-repository\n",
             // Not one answer per line at all.
             b"/repo\n",
             b"",
             // A root that is not a path from the filesystem root.
-            b"repo\n\n.git\n/repo/.git\n.git\nfalse\n",
+            b"repo\n\n.git\n/repo/.git\n.git\nfalse\n.git/hooks\n",
         ] {
             assert_eq!(parse_discovery(stdout), None, "{stdout:?}");
         }
@@ -1585,7 +1605,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
             .with(
                 &DISCOVERY,
                 0,
-                "/re\npo\n\n.git\n/re\npo/.git\n.git\nfalse\n",
+                "/re\npo\n\n.git\n/re\npo/.git\n.git\nfalse\n.git/hooks\n",
             )
             .with(&["rev-parse", "--show-toplevel"], 0, "/re\npo\n");
         assert_eq!(
@@ -1642,7 +1662,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
             .with(
                 "/repo/src",
                 &DISCOVERY,
-                "/repo\nsrc/\n/repo/.git\n/repo/.git\n../.git\nfalse\n",
+                "/repo\nsrc/\n/repo/.git\n/repo/.git\n../.git\nfalse\n../.git/hooks\n",
             )
             .with("/repo", &DISCOVERY, DISCOVERED);
         let worktree = discover(&runner, Path::new("/repo/src")).unwrap();
@@ -1658,7 +1678,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
         let runner = WhereRunner::default().with(
             "/repo/src",
             &DISCOVERY,
-            "/repo\nsrc/\n/repo/.git\n/repo/.git\n../.git\nfalse\n",
+            "/repo\nsrc/\n/repo/.git\n/repo/.git\n../.git\nfalse\n../.git/hooks\n",
         );
         let worktree = discover(&runner, Path::new("/repo/src")).unwrap();
         assert_eq!(worktree.git_dir, None);

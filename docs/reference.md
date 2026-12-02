@@ -461,15 +461,15 @@ the gate. Only `validation.gate` changes it: `gate: false` names no gate, and
 a string names that command instead, for example `mise exec -- sykli …`. A
 blank string is refused when the configuration loads.
 
-Where the clone's hooks folder (`.git/hooks/pre-push`, in the common git
-dir) holds sykli's pre-push hook, a push to the default branch needs a review
-that is not blocking as well as the gate's receipt, so the plan names the
-step after the gate, `- then: sykli review`, and the JSON gate has `review:
-"sykli review"`. It is named only where git runs that hook: the file is
-executable, one of its commands is `sykli hook pre-push`, and no
-`core.hooksPath` in the clone's config or the person's (`/etc/gitconfig`,
-`~/.gitconfig`, `~/.config/git/config`, or `GIT_CONFIG_GLOBAL`) sends git to
-other hooks. Bounded file reads; no git process.
+Where git runs sykli's pre-push hook, a push to the default branch needs a
+review that is not blocking as well as the gate's receipt, so the plan names
+the step after the gate, `- then: sykli review`, and the JSON gate has
+`review: "sykli review"`. The hook is looked for in the folder git names for
+the worktree's hooks (`git rev-parse --git-path hooks`, asked in the same
+`rev-parse` that finds the worktree, so it follows `core.hooksPath` wherever
+it is set): an executable `pre-push` there that does nothing but `exec sykli
+hook pre-push`, as the script `sykli hook install` writes does. One bounded
+file read; no more git processes.
 
 **The focused tier** is derived from the changed surface. In a Rust repository
 it maps changed `.rs` files to the crate that owns them and prints `cargo test
