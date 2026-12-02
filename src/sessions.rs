@@ -863,7 +863,11 @@ fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
 
     // Multiple live sessions on the same branch — and, among them, any that
     // declared no intent (you can see who is here, but not why).
-    for (branch, group) in group_live_by(&live, |view| view.marker.branch.clone()) {
+    // The branch is the work checked out now where it is known, else the
+    // one the session started on.
+    for (branch, group) in group_live_by(&live, |view| {
+        view.work.clone().or_else(|| view.marker.branch.clone())
+    }) {
         if group.len() < 2 {
             continue;
         }
@@ -1639,6 +1643,28 @@ mod tests {
         ];
         let warnings = overlap_warnings(&views);
         assert!(!has_message(&warnings, "overlapping scope"));
+    }
+
+    /// Sessions share a branch by the work their worktree has checked out
+    /// now, not the branch each started on.
+    #[test]
+    fn a_shared_branch_is_the_work_checked_out_now() {
+        let mut a = view("1-1", "claude", "feat/x", Liveness::Active, Some("a"), &[]);
+        let mut b = view("2-2", "codex", "feat/x", Liveness::Active, Some("b"), &[]);
+        a.work = Some("feat/a".to_string());
+        b.work = Some("feat/b".to_string());
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(
+            !has_message(&warnings, "live sessions on branch"),
+            "{warnings:?}"
+        );
+        b.marker.branch = Some("main".to_string());
+        b.work = Some("feat/a".to_string());
+        let warnings = overlap_warnings(&[a, b]);
+        assert!(
+            has_message(&warnings, "2 live sessions on branch feat/a"),
+            "{warnings:?}"
+        );
     }
 
     /// A scope path is a place in the folder its session works in: the same
