@@ -131,6 +131,7 @@ fn stamps(root: &Path, names: &[String]) -> Vec<Fingerprint> {
         ];
         held.extend(
             crate::work::checkouts(&common)
+                .0
                 .iter()
                 .map(|copy| stamp(copy.dir.join(".toimija/sessions"))),
         );

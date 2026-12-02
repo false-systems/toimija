@@ -194,6 +194,7 @@ pub fn working_copies(repo: &Path) -> Vec<WorkingCopy> {
     };
     let common = crate::work::common_dir_of(&git_dir);
     crate::work::checkouts(&common)
+        .0
         .into_iter()
         .map(|copy| WorkingCopy {
             handover: copy

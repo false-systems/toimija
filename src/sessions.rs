@@ -279,7 +279,7 @@ pub fn clone_report(
     common: Option<&Path>,
     outside: &Outside,
 ) -> Result<SessionsReport> {
-    let checkouts = common.map(crate::work::checkouts).unwrap_or_default();
+    let (checkouts, gaps_in_layout) = common.map(crate::work::checkouts).unwrap_or_default();
     let own = canonical(here);
 
     let scan = read_views(runner, here)?;
@@ -329,7 +329,15 @@ pub fn clone_report(
     let dirs: Vec<PathBuf> = std::iter::once(own.clone())
         .chain(checkouts.iter().map(|copy| canonical(&copy.dir)))
         .collect();
-    let mut gaps = Vec::new();
+    // A worktree the common git dir names but that cannot be read: its
+    // sessions were never scanned, and any of them may name another.
+    let mut gaps: Vec<String> = gaps_in_layout
+        .into_iter()
+        .map(|gap| format!("worktree not read: {gap}"))
+        .collect();
+    if let Some(gap) = gaps.first() {
+        held.unknown = Some(gap.clone());
+    }
     match outside {
         Outside::Skipped => {}
         Outside::NotRead(reason) => {
@@ -1643,6 +1651,41 @@ mod tests {
         ];
         let warnings = overlap_warnings(&views);
         assert!(!has_message(&warnings, "overlapping scope"));
+    }
+
+    /// A worktree the common git dir names but whose entry cannot be read
+    /// is a gap: its sessions were never scanned, so coverage says so and no
+    /// worktree can be offered for removal.
+    #[test]
+    fn a_worktree_entry_that_cannot_be_read_is_a_gap() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let common = repo.join(".git");
+        fs::create_dir_all(&common).unwrap();
+        fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        // `gitdir` should be a file naming the worktree's `.git`; a folder
+        // there cannot be read as one.
+        fs::create_dir_all(common.join("worktrees/broken/gitdir")).unwrap();
+        let report = clone_report(
+            &crate::command::ProcessCommandRunner,
+            &repo,
+            Some(&common),
+            &Outside::Skipped,
+        )
+        .unwrap();
+        assert_eq!(
+            report.coverage.status,
+            crate::coverage::CoverageStatus::Degraded,
+            "{report:?}"
+        );
+        assert!(report.held.unknown.is_some(), "{report:?}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.message.contains("worktrees/broken/gitdir")),
+            "{report:?}"
+        );
     }
 
     /// Sessions share a branch by the work their worktree has checked out

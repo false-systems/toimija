@@ -233,12 +233,15 @@ pub fn branch_at(git_dir: &Path) -> Option<String> {
 
 /// The working copies of the clone whose common git dir is `common`: the
 /// main one when the clone has one, then each linked worktree whose folder is
-/// there, by folder. Read from files.
-pub fn checkouts(common: &Path) -> Vec<Checkout> {
+/// there, by folder. Read from files. A worktree whose folder is gone is no
+/// working copy; one the common git dir names but whose entry or folder
+/// cannot be read is a gap, said in the second list, never a quiet absence.
+pub fn checkouts(common: &Path) -> (Vec<Checkout>, Vec<String>) {
     // `.git/worktrees/x/../..` is `.git`: resolved, its name says so.
     let resolved = fs::canonicalize(common).ok();
     let common = resolved.as_deref().unwrap_or(common);
     let mut copies = Vec::new();
+    let mut gaps = Vec::new();
     if common.file_name().is_some_and(|name| name == ".git")
         && let Some(main) = common.parent()
     {
@@ -247,22 +250,53 @@ pub fn checkouts(common: &Path) -> Vec<Checkout> {
             branch: branch_at(common),
         });
     }
-    let Ok(linked) = fs::read_dir(common.join("worktrees")) else {
-        return copies;
+    let folder = common.join("worktrees");
+    let linked = match fs::read_dir(&folder) {
+        Ok(linked) => linked,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (copies, gaps),
+        Err(error) => {
+            gaps.push(format!("{} ({error})", folder.display()));
+            return (copies, gaps);
+        }
     };
     let mut rest = Vec::new();
-    for entry in linked.flatten() {
+    for entry in linked {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                gaps.push(format!("{} ({error})", folder.display()));
+                continue;
+            }
+        };
         // `gitdir` names the `.git` file inside the worktree's folder, as an
         // absolute path or one relative to this folder.
-        let Ok(named) = fs::read_to_string(entry.path().join("gitdir")) else {
-            continue;
+        let gitdir = entry.path().join("gitdir");
+        let named = match fs::read_to_string(&gitdir) {
+            Ok(named) => named,
+            // An entry with no `gitdir` names no worktree.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                gaps.push(format!("{} ({error})", gitdir.display()));
+                continue;
+            }
         };
         let dot_git = entry.path().join(named.trim());
         let Some(dir) = dot_git.parent() else {
+            gaps.push(format!("{} (names no folder)", gitdir.display()));
             continue;
         };
-        if !dir.is_dir() {
-            continue;
+        match fs::metadata(dir) {
+            Ok(found) if found.is_dir() => {}
+            // Its folder is gone: nothing works there.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(_) => {
+                gaps.push(format!("{} (not a folder)", dir.display()));
+                continue;
+            }
+            Err(error) => {
+                gaps.push(format!("{} ({error})", dir.display()));
+                continue;
+            }
         }
         rest.push(Checkout {
             dir: dir.to_path_buf(),
@@ -270,8 +304,9 @@ pub fn checkouts(common: &Path) -> Vec<Checkout> {
         });
     }
     rest.sort_by(|a, b| a.dir.cmp(&b.dir));
+    gaps.sort();
     copies.extend(rest);
-    copies
+    (copies, gaps)
 }
 
 /// A session on a work, as a listing of works names it.
@@ -620,7 +655,8 @@ mod tests {
             &common.join("worktrees/gone/gitdir"),
             &format!("{}\n", root.join("w/gone/.git").display()),
         );
-        let found = checkouts(&common);
+        let (found, gaps) = checkouts(&common);
+        assert!(gaps.is_empty(), "{gaps:?}");
         let seen: Vec<(PathBuf, Option<&str>)> = found
             .iter()
             .map(|copy| (copy.dir.canonicalize().unwrap(), copy.branch.as_deref()))
@@ -641,7 +677,7 @@ mod tests {
             &root.join("w/b/.git"),
             &format!("gitdir: {}\n", common.join("worktrees/b").display()),
         );
-        let from_linked = checkouts(&common_dir_of(&git_dir_of(&root.join("w/b")).unwrap()));
+        let (from_linked, _) = checkouts(&common_dir_of(&git_dir_of(&root.join("w/b")).unwrap()));
         let dirs: Vec<PathBuf> = from_linked
             .iter()
             .map(|copy| copy.dir.canonicalize().unwrap())
@@ -650,7 +686,7 @@ mod tests {
         // A bare clone has no main working copy.
         let bare = root.join("bare.git");
         write(&bare.join("HEAD"), "ref: refs/heads/main\n");
-        assert!(checkouts(&bare).is_empty());
+        assert!(checkouts(&bare).0.is_empty());
         // A reftable HEAD names no branch the file can tell.
         write(&bare.join("HEAD"), "ref: refs/heads/.invalid\n");
         assert_eq!(branch_at(&bare), None);
