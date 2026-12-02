@@ -463,12 +463,13 @@ fn base_of(view: &SessionView) -> Option<PathBuf> {
         .or_else(|| (!worktree.is_empty()).then(|| PathBuf::from(worktree)))
 }
 
-/// A declared scope path as a place on disk: `~` from HOME, a relative one
-/// taken from `base`, then [`canonical`]. `None` for a relative path with no
-/// base, or a blank one.
+/// A declared scope path as a place on disk, exactly as declared: `~` from
+/// HOME, a relative one taken from `base`, then [`canonical`]. `None` for a
+/// relative path with no base, or a blank one.
 fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
-    let scope = scope.trim();
-    if scope.is_empty() {
+    // Spaces at either end may be part of a folder's name: only a blank
+    // path names nothing.
+    if scope.trim().is_empty() {
         return None;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1691,6 +1692,28 @@ mod tests {
             root.join("a/real")
         );
         assert_eq!(canonical(Path::new("/w/x/../y")), PathBuf::from("/w/y"));
+    }
+
+    /// A declared path is the path as declared: spaces at either end are
+    /// part of a folder's name, and a session naming such a worktree holds
+    /// it. Only a blank path names nothing.
+    #[test]
+    fn a_scope_path_keeps_its_spaces() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let spaced = root.join(" wt ");
+        fs::create_dir_all(&spaced).unwrap();
+        let named = spaced.display().to_string();
+        assert_eq!(resolve_scope(&named, None), Some(spaced.clone()));
+        assert_eq!(resolve_scope("  ", Some(&root)), None);
+        let mut holder = view("1-1", "pi", "x", Liveness::Active, Some("a"), &[&named]);
+        holder.marker.worktree = root.join("elsewhere").display().to_string();
+        let held = Held {
+            paths: used_by(&holder).collect(),
+            unknown: None,
+        };
+        assert!(held.holds(&spaced), "{held:?}");
+        assert!(!held.holds(&root.join("wt")), "{held:?}");
     }
 
     /// A git dir kept apart under another name than `.git` does not say
