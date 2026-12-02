@@ -8,6 +8,7 @@ mod coverage;
 mod error;
 mod git;
 mod graph;
+mod land;
 pub mod logging;
 mod owned;
 mod path_codec;

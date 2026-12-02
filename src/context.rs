@@ -357,6 +357,17 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
     if validation_plan.gate.is_none() {
         validation_plan.focused = adapter.focused_validation(&git.repo_root, &changed_surface);
     }
+    // Which changed paths wait for a person is judged on every path git
+    // lists, before any exclusion: a path the contract says waits for a
+    // person waits wherever it is.
+    if let Some(land) = validation_plan
+        .gate
+        .as_mut()
+        .and_then(|gate| gate.land.as_mut())
+    {
+        let notes = land.judge(landing_paths(&git));
+        validation_plan.notes.extend(notes);
+    }
     let read_first = read_first(
         &git.repo_root,
         &config,
@@ -445,6 +456,31 @@ fn all_changed(git: &GitState) -> Vec<ChangedFile> {
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     files
+}
+
+/// Every path the working copy and its branch change, from the repository's
+/// root, as git lists them: committed since the merge-base, staged,
+/// unstaged, untracked and in conflict, a rename by both its paths. Nothing
+/// is filtered out. Why not, where the branch's changes are not known.
+fn landing_paths(git: &GitState) -> Result<Vec<String>, String> {
+    let coverage = &git.branch_diff_coverage;
+    if !coverage.is_available() {
+        return Err(format!(
+            "the branch's changes since the merge-base are not known ({})",
+            coverage.reason.as_deref().unwrap_or("not read")
+        ));
+    }
+    let shown = |path: &Path| path.to_string_lossy().into_owned();
+    Ok(git
+        .branch_files
+        .iter()
+        .chain(&git.staged_files)
+        .chain(&git.unstaged_files)
+        .flat_map(|file| std::iter::once(&file.path).chain(&file.original_path))
+        .chain(&git.untracked_files)
+        .chain(&git.conflicted_files)
+        .map(|path| shown(path))
+        .collect())
 }
 
 /// The changed files that are the repository's work: not under a configured

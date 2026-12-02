@@ -164,12 +164,13 @@ pub fn render_validation_plan(plan: &ValidationPlan) -> String {
         } else {
             writeln!(&mut output, "- tasks: {}", gate.tasks.join(", ")).unwrap();
         }
-        if let Some(review) = &gate.review {
-            writeln!(
-                &mut output,
-                "- then: {review} (sykli's pre-push hook needs it where installed)"
-            )
-            .unwrap();
+        match &gate.land {
+            Some(land) => write_landing(&mut output, &gate.contract, gate.review.as_deref(), land),
+            None => {
+                if let Some(review) = &gate.review {
+                    write_review_step(&mut output, review);
+                }
+            }
         }
     }
     if !plan.focused.is_empty() {
@@ -198,6 +199,75 @@ pub fn render_validation_plan(plan: &ValidationPlan) -> String {
     write_h3(&mut output, "Notes");
     write_str_list(&mut output, &plan.notes, "none");
     output
+}
+
+fn write_review_step(output: &mut String, review: &str) {
+    writeln!(
+        output,
+        "- then: {review} (sykli's pre-push hook needs it where installed)"
+    )
+    .unwrap();
+}
+
+/// What a push needs after the gate's proof, as the contract's `land`
+/// declares it: the review unless it is off, and a person's approval where
+/// the change touches a `person` path, with the paths changed here that
+/// wait for one. A workflow that cannot be read is said to be unknown.
+fn write_landing(
+    output: &mut String,
+    contract: &str,
+    review: Option<&str>,
+    land: &crate::land::Landing,
+) {
+    if let Some(why) = &land.unreadable {
+        writeln!(
+            output,
+            "- then: unknown: the landing workflow in {contract} cannot be read ({why}); \
+             sykli refuses a contract it cannot read"
+        )
+        .unwrap();
+        return;
+    }
+    match (land.review, review) {
+        (Some(crate::land::Review::Off), _) => {
+            writeln!(output, "- then: no review (land.review is off)").unwrap();
+        }
+        (_, Some(review)) => write_review_step(output, review),
+        (_, None) => {}
+    }
+    if land.person.is_empty() {
+        return;
+    }
+    writeln!(
+        output,
+        "- then: a person's `sykli approve \"<why>\"` where the change touches: {}",
+        joined(&land.person)
+    )
+    .unwrap();
+    match land.touched.as_deref() {
+        None => writeln!(output, "- waits for a person: unknown (see Notes)").unwrap(),
+        Some([]) => writeln!(
+            output,
+            "- waits for a person: none of the paths changed here"
+        )
+        .unwrap(),
+        Some(touched) => writeln!(output, "- waits for a person: {}", joined(touched)).unwrap(),
+    }
+}
+
+/// Items on one line, at most [`MAX_LIST_SHOWN`] of them, saying how many
+/// more there are.
+fn joined(items: &[String]) -> String {
+    let mut line = items
+        .iter()
+        .take(MAX_LIST_SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > MAX_LIST_SHOWN {
+        write!(line, ", and {} more", items.len() - MAX_LIST_SHOWN).unwrap();
+    }
+    line
 }
 
 fn primary_language_evidence(kind: RepoKind) -> &'static str {

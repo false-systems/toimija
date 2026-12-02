@@ -469,6 +469,131 @@ fn the_plan_names_sykli_review_after_a_declared_sykli_gate() {
     assert!(gate.is_null(), "{gate}");
 }
 
+/// The landing workflow `sykli.json` declares (`land`) is read from the file
+/// with the task names, and the plan says what a push needs after the proof:
+/// the review unless `review` is off, and a person's `sykli approve` where
+/// the change touches a `person` path. Which of the paths this working copy
+/// and its branch change wait for a person is said where every change is
+/// known, a rename by both its paths, nothing filtered out; where not all
+/// are known it is unknown; and a `land` sykli would refuse is said to be
+/// unreadable, never read as no person paths.
+#[test]
+fn the_plan_says_what_a_push_needs_as_the_contract_declares_it() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap();
+    init_git_repo(&repo);
+    let contract = |land: &str| {
+        format!(
+            r#"{{"schema": "sykli-contract.v1", "tasks": [{{"name": "test", "run": "true", "inputs": []}}], "land": {land}}}"#
+        )
+    };
+    fs::write(
+        repo.join("sykli.json"),
+        contract(r#"{"person": ["AGENTS.md", ".github/**", "src/*.rs"]}"#),
+    )
+    .unwrap();
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("src/old.rs"), "pub fn old() {}\n").unwrap();
+    // Configured as do-not-scan, and still a path that waits for a person.
+    fs::create_dir_all(repo.join(".toimija")).unwrap();
+    fs::write(
+        repo.join(".toimija/repo.yaml"),
+        "repo:\n  name: demo\n  role: a demo\ncontext:\n  safe_to_ignore:\n    - .github\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "-A"]);
+    run_git(&repo, &["commit", "-q", "-m", "contract"]);
+    let packet = |dir: &Path| {
+        let (ok, text, stderr) = toimija_in(dir, &["enter"]);
+        assert!(ok, "{stderr}");
+        let (_, json, _) = toimija_in(dir, &["enter", "--json"]);
+        let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+        (text, packet["validation_plan"]["gate"]["land"].clone())
+    };
+    let review = "- then: sykli review (sykli's pre-push hook needs it where installed)\n";
+    let person = "- then: a person's `sykli approve \"<why>\"` where the change touches: AGENTS.md, .github/**, src/*.rs\n";
+
+    // No base to measure the branch against (no remote, no main): the
+    // branch's changes are not known, so neither is what waits for a person.
+    run_git(&repo, &["branch", "-m", "trunk"]);
+    let (text, land) = packet(&repo);
+    assert!(text.contains(review), "{text}");
+    assert!(text.contains(person), "{text}");
+    assert!(
+        text.contains("- waits for a person: unknown (see Notes)\n"),
+        "{text}"
+    );
+    assert!(land["touched"].is_null(), "{land}");
+
+    run_git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    run_git(&repo, &["checkout", "-q", "-b", "feat/x"]);
+    let (text, land) = packet(&repo);
+    assert!(
+        text.contains("- waits for a person: none of the paths changed here\n"),
+        "{text}"
+    );
+    assert_eq!(land["touched"], serde_json::json!([]), "{land}");
+
+    fs::write(repo.join("AGENTS.md"), "# Agents\n").unwrap();
+    fs::create_dir_all(repo.join("lib")).unwrap();
+    run_git(&repo, &["mv", "src/old.rs", "lib/new.rs"]);
+    run_git(&repo, &["add", "-A"]);
+    run_git(&repo, &["commit", "-q", "-m", "work"]);
+    fs::write(repo.join("README.md"), "# Demo, changed\n").unwrap();
+    fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    fs::write(repo.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    let (text, land) = packet(&repo);
+    assert!(text.contains(review), "{text}");
+    assert!(
+        text.contains("- waits for a person: .github/workflows/ci.yml, AGENTS.md, src/old.rs\n"),
+        "{text}"
+    );
+    assert_eq!(
+        land,
+        serde_json::json!({
+            "declared": true,
+            "review": "required",
+            "person": ["AGENTS.md", ".github/**", "src/*.rs"],
+            "touched": [".github/workflows/ci.yml", "AGENTS.md", "src/old.rs"],
+        })
+    );
+
+    // A review turned off is no review step.
+    fs::write(
+        repo.join("sykli.json"),
+        contract(r#"{"review": "off", "person": ["AGENTS.md"]}"#),
+    )
+    .unwrap();
+    let (text, land) = packet(&repo);
+    assert!(!text.contains(review), "{text}");
+    assert!(
+        text.contains("- then: no review (land.review is off)\n"),
+        "{text}"
+    );
+    assert_eq!(land["review"], "off", "{land}");
+    assert!(text.contains("sykli.json is changed"), "{text}");
+
+    // A pattern sykli refuses: the workflow cannot be read, and nothing is
+    // claimed of it.
+    fs::write(
+        repo.join("sykli.json"),
+        contract(r#"{"person": ["docs/"]}"#),
+    )
+    .unwrap();
+    let (text, land) = packet(&repo);
+    assert!(
+        text.contains("- then: unknown: the landing workflow in sykli.json cannot be read (land.person pattern \"docs/\" has a trailing /)"),
+        "{text}"
+    );
+    assert!(!text.contains(review), "{text}");
+    assert!(!text.contains("waits for a person"), "{text}");
+    assert!(land["unreadable"].is_string(), "{land}");
+    assert!(land["touched"].is_null(), "{land}");
+}
+
 /// A detached HEAD is no work: a handover there is refused and nothing is
 /// written. A branch with no commit yet is a work.
 #[test]

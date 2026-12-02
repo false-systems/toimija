@@ -60,6 +60,12 @@ pub struct DeclaredGate {
     /// hook is read for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
+    /// The landing workflow the contract declares (`land`): whether the
+    /// review is asked, the paths whose change waits for a person's
+    /// `sykli approve`, and which changed paths here they cover. Read from
+    /// the file with the task names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<crate::land::Landing>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,12 +165,13 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             "{declared} It writes .sykli/receipt.json and checks it against the contract."
         )],
     };
-    let tasks = match sykli_task_names(&contract) {
-        Ok(tasks) => {
+    let read = read_contract(&contract);
+    let tasks = match &read {
+        Ok((tasks, _)) => {
             if tasks.is_empty() {
                 notes.push(format!("{SYKLI_CONTRACT} declares no tasks."));
             }
-            tasks
+            tasks.clone()
         }
         Err(reason) => {
             notes.push(format!(
@@ -173,20 +180,30 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             Vec::new()
         }
     };
+    let land = match read {
+        Ok((_, land)) => land,
+        Err(reason) => crate::land::Landing::unreadable(format!(
+            "{SYKLI_CONTRACT} could not be read ({reason})"
+        )),
+    };
     (
         Some(DeclaredGate {
             contract: SYKLI_CONTRACT.to_string(),
             command,
             tasks,
             review: Some(SYKLI_REVIEW.to_string()),
+            land: Some(land),
         }),
         notes,
     )
 }
 
-/// The task names a Sykli contract declares, in file order. Reads only the
-/// `tasks[].name` fields; everything else in the contract is Sykli's.
-fn sykli_task_names(contract: &Path) -> Result<Vec<String>, String> {
+/// What toimija reads of a Sykli contract, in one read of the file: the task
+/// names, in file order, and the landing workflow (`land`). Everything else
+/// in the contract is Sykli's. Task names that cannot be read make the whole
+/// read fail, as before `land` was read; a `land` that cannot be read is
+/// said in the workflow.
+fn read_contract(contract: &Path) -> Result<(Vec<String>, crate::land::Landing), String> {
     #[derive(Deserialize)]
     struct Contract {
         #[serde(default)]
@@ -204,8 +221,18 @@ fn sykli_task_names(contract: &Path) -> Result<Vec<String>, String> {
     if raw.len() as u64 > SYKLI_CONTRACT_READ_CAP {
         return Err(format!("larger than {SYKLI_CONTRACT_READ_CAP} bytes"));
     }
-    let parsed: Contract = serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
-    Ok(parsed.tasks.into_iter().map(|task| task.name).collect())
+    let value: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
+    let parsed = Contract::deserialize(&value).map_err(|error| error.to_string())?;
+    let land = if value.is_object() {
+        crate::land::Landing::read(value.get("land"))
+    } else {
+        crate::land::Landing::unreadable(format!("{SYKLI_CONTRACT} is not a JSON object"))
+    };
+    Ok((
+        parsed.tasks.into_iter().map(|task| task.name).collect(),
+        land,
+    ))
 }
 fn inferred_plan(repo_root: &Path, kind: RepoKind) -> ValidationPlan {
     if kind == RepoKind::Generic {
@@ -418,6 +445,47 @@ mod tests {
         let opted_out = validation_plan(temp.path(), &config, RepoKind::Rust);
         assert_eq!(opted_out.source, ValidationSource::RepoConfig);
         assert!(opted_out.gate.is_none());
+    }
+
+    /// The landing workflow is read from the contract with its task names:
+    /// declared, defaulted where there is no `land`, and unreadable, with
+    /// why, wherever the contract or its `land` cannot be read.
+    #[test]
+    fn the_gate_carries_the_landing_workflow_the_contract_declares() {
+        let land = |contract: &str| {
+            let temp = with_contract(contract);
+            validation_plan(temp.path(), &RepoConfig::default(), RepoKind::Rust)
+                .gate
+                .and_then(|gate| gate.land)
+                .expect("a declared gate carries its landing workflow")
+        };
+        let declared =
+            land(r#"{"tasks":[{"name":"test"}],"land":{"review":"off","person":["AGENTS.md"]}}"#);
+        assert!(declared.declared);
+        assert_eq!(declared.review, Some(crate::land::Review::Off));
+        assert_eq!(declared.person, ["AGENTS.md"]);
+
+        let defaulted = land(r#"{"tasks":[{"name":"test"}]}"#);
+        assert!(!defaulted.declared);
+        assert_eq!(defaulted.review, Some(crate::land::Review::Required));
+
+        for contract in [
+            "{ not json",
+            "[]",
+            r#"{"tasks":[{"name":"test"}],"land":{"person":["/AGENTS.md"]}}"#,
+        ] {
+            let unreadable = land(contract);
+            assert!(
+                unreadable.unreadable.is_some(),
+                "{contract}: {unreadable:?}"
+            );
+            assert_eq!(unreadable.review, None, "{contract}");
+        }
+        let json = serde_json::to_value(land(r#"{"land":{"person":["AGENTS.md"]}}"#)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"declared": true, "review": "required", "person": ["AGENTS.md"], "touched": null})
+        );
     }
 
     #[test]
