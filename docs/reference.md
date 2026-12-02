@@ -467,6 +467,60 @@ review (sykli's pre-push hook needs it where installed)`, and the JSON gate
 has `review: "sykli review"`. It claims no more than that: no hook file is
 read for it, and whether a hook is installed is sykli's to say.
 
+**The landing workflow.** What a push to the default branch needs beyond its
+proof is the repository's to declare, in the optional `land` object of
+`sykli.json` (`sykli plan --land` prints it). Toimija reads it in the same
+read as the task names, starts no process for it, and says the steps after
+the gate:
+
+```text
+### Gate (sykli.json)
+- mkdir -p .sykli && sykli run sykli.json --json > .sykli/receipt.json && sykli verify .sykli/receipt.json --contract sykli.json
+- tasks: fmt, clippy, test
+- then: sykli review (sykli's pre-push hook needs it where installed)
+- then: a person's `sykli approve "<why>"` where the change touches: AGENTS.md, .github/**
+- waits for a person: AGENTS.md
+```
+
+- The review line is `- then: no review (land.review is off)` where `land`
+  turns it off. Without `land`, the plan is as before: proof and a review.
+- With `land.person` patterns, the plan names them, then the paths this
+  working copy and its branch change that a pattern covers: what is
+  committed since the merge-base with the base, staged, unstaged, untracked
+  or in conflict, a rename by both its paths, nothing excluded (a path
+  under `safe_to_ignore` still waits for a person). `none of the paths
+  changed here` is said only where all of those are known; where the
+  branch's changes are not (no base to measure against), it is `unknown`,
+  and a note says why.
+- Patterns are read as sykli reads them: a path from the repository's root;
+  `*` within one segment, a leading dot included; `**` as a whole segment,
+  any number of segments, none included; every other character itself,
+  case included; a pattern covers what it matches and everything under it.
+  What sykli refuses (`?`, `[`, `]`, `{`, `}`, `\`, a leading `!`, an empty
+  pattern, a leading or trailing `/`, an empty, `.` or `..` segment, `**`
+  inside a segment), an unknown key in `land`, a `review` that is neither
+  `required` nor `off`, or a contract that cannot be read make the workflow
+  unreadable: the plan says `- then: unknown: the landing workflow in
+  sykli.json cannot be read (<why>)`, and claims no review step and no person
+  paths.
+- This is the working copy's `sykli.json`. sykli's pre-push hook also
+  applies the base's `land`, and a change to what `land` means waits for a
+  person too; where `sykli.json` is among the changed paths a note says so.
+  `sykli status` says what the hook will ask of each branch.
+
+In the JSON packet the gate has `land`, beside `review`:
+
+| Field | Meaning |
+| --- | --- |
+| `declared` | Whether `sykli.json` has a `land` object; `false` means sykli's defaults |
+| `review` | `"required"` or `"off"`; null where the workflow cannot be read |
+| `person` | The `land.person` patterns, as written (`[]` when none) |
+| `touched` | The changed paths here that a `person` pattern covers, sorted; null where the branch's changes are not known or the workflow cannot be read |
+| `unreadable` | Why the workflow cannot be read; absent where it can |
+
+`gate.review` is unchanged: it names the review step with every declared
+gate, and `land.review` says whether the contract asks for it.
+
 **The focused tier** is derived from the changed surface. In a Rust repository
 it maps changed `.rs` files to the crate that owns them and prints `cargo test
 -p <crate>`. In an Elixir umbrella it maps changed files to their app and
@@ -762,19 +816,31 @@ facts and no detail:
   `git merge-base` for each tip that has a review.
 - **who is there**: the open sessions on that branch in any worktree of the
   clone, live or stale, each with its intent.
+- **person**, only where the branch's landing asks something of a person or
+  sykli cannot say: what one `sykli status --json` (for every branch at
+  once, against origin's default branch) says of a person's `sykli approve`
+  of its change. `person: needed` names what waits, the changed paths a
+  `land.person` pattern covers and `land itself` where the change alters
+  what `land` means; `stale` is an approval kept against another tip, to be
+  given again; `unreadable` a note that is not an approval of the tree;
+  `unknown` where sykli says so, cannot read the branch's contract, does
+  not list the branch or gives no answer, with a warning naming the
+  branches. The base, a commit with no contract (`no gate`), and a sykli
+  older than landing workflows ask nothing of a person and show nothing.
 
 ```text
 $ toimija graph
-* 553a1ff  feat/review-task  proven   review: fine      claude live: "local land step"
+* 553a1ff  feat/review-task  proven   review: fine       person: needed (AGENTS.md)  claude live: "local land step"
 | * 77296cc  perf/budgets    not run  review: none
 |/
 * abf372f  origin/main, main proven   review: none
 ```
 
 `--json` prints `toimija-graph.v1`: the base, the lines in order (a tip with
-its commit, branches, subject, proof, review and sessions, or a graph edge)
-and `warnings` naming what could not be read. With a warning the graph is
-still printed and the exit code is 4: it is not the whole picture. A branch
+its commit, branches, subject, proof, review, sessions and, where it shows
+one, `approval` (`state`, and `waits` where something waits), or a graph
+edge) and `warnings` naming what could not be read. With a warning the graph
+is still printed and the exit code is 4: it is not the whole picture. A branch
 that was squash-merged is not an ancestor of the base, so it stays in the
 graph until it is deleted. It is read-only and asks no network.
 
@@ -1025,7 +1091,10 @@ workspace folder or any of its repositories:
   and behind its base. The marks, which the row above the keys repeats:
   `✓` proven, `✗` failed, `○` not run, `⌂` a working copy; `?` is unknown, and in the graph `–` is a
   commit with no gate, `◉` is the base, and a review that is not `none` is
-  written before the mark. What is unknown shows `?`, never nothing.
+  written before the mark, and before that `person needed`, `person stale`
+  or `person?` (unreadable or unknown) where a tip's landing waits for a
+  person's approval or sykli cannot say, as `graph` shows it. What is
+  unknown shows `?`, never nothing.
 - The agent sessions come from `vessa digest --since 24h --json
   --no-collect` and the knowledge card from the summary line of `ohjaa
   check`, each asked every two minutes in the background. vessa answers from
@@ -1070,13 +1139,18 @@ workspace folder or any of its repositories:
 - What needs a person is said in sentences, the most pressing first, one
   line of it in the first view and all of it in view `4`: a gate that failed, with the
   task that failed where sykli names it (`toimija: clippy failed on
-  feat/x`), a review that blocks, knowledge with errors, proposals waiting, rules ohjaa flagged.
+  feat/x`), a review that blocks, a branch of the picked repository whose
+  landing waits for a person's approval (`toimija: feat/x waits for a
+  person's approval: AGENTS.md (sykli approve)`), one whose approval is
+  stale and is to be given again, an approval kept that cannot be read,
+  knowledge with errors, proposals waiting, rules ohjaa flagged.
   In view `4`, what could not be read follows with a `?`: ohjaa not asked
   yet, not installed or its summary not understood, a repository git or
   sykli did not answer for, a repository whose proof sykli could not say
   (none for the branch checked out, or a detached HEAD), and the picked
-  repository's branches (whose reviews and gates it reads) not read yet or
-  read with gaps. It says `✓ nothing right now` only when nothing
+  repository's branches (whose reviews, gates and approvals it reads) not
+  read yet or read with gaps, a branch whose approval sykli cannot say
+  among them. It says `✓ nothing right now` only when nothing
   needs you and everything it rests on was read.
 - `HERE` shows when your shell is in a working copy with files changed and
   not committed, and names them, from `git status --porcelain`, asked
@@ -1367,10 +1441,21 @@ Follow the [landing policy in the agent guide](../AGENTS.md#checks). Work lands
 with sykli's checks and a plain push, on the committed branch:
 
 ```bash
+sykli plan --land           # what this repository's landing workflow asks, beyond the proof
 sykli run                   # prove the commit: run the declared checks, keep the receipt
 sykli review                # a fresh agent reads the change and says fine, look or blocking
 git push origin HEAD:main   # sykli's pre-push hook lets it through when proven and reviewed
 ```
+
+`sykli.json` declares the landing workflow in `land`: a review, and a
+person's approval of a change that touches what other tools read
+(`src/sessions.rs`, `src/repo.rs`, the packet's `src/context.rs` and
+`src/render.rs`, the launch prompt's `src/adapters/agents.rs`), the agent
+instructions (`AGENTS.md`, `CLAUDE.md`) or CI (`.github/**`), or that changes
+`land` itself. A person gives it at a terminal, on the committed branch:
+`sykli approve "<why>"`; an agent never does. `toimija enter` names the
+changed paths that wait for it, and `sykli status` what the hook will ask of
+each branch.
 
 - `sykli review` starts a fresh agent, another one than the author where one
   is installed, with reading tools only. A reviewer that is missing, fails or
@@ -1380,8 +1465,10 @@ git push origin HEAD:main   # sykli's pre-push hook lets it through when proven 
 - sykli's pre-push hook (`sykli hook install --pre-push`; plain `install`
   would also take the pre-commit hook xtask installs) refuses a push to `main`
   unless the remote's tip is an ancestor of the commit, its tree has a passing
-  receipt, and the review of that tree against that tip is not blocking. It
-  shares the receipt and the review as git notes, then lets the push through.
+  receipt, the review of that tree against that tip is not blocking, and,
+  where the change touches a `land.person` path or changes `land`, a person
+  has approved that tree against that tip. It shares the receipt, the review
+  and the approval as git notes, then lets the push through.
 
 A tag `v*` builds the release binaries in CI.
 
@@ -1398,6 +1485,7 @@ with `sykli run`. A task whose inputs have not changed is served from cache.
 | `xtask-test` | `cargo test -p xtask` | `fmt` | every tracked file |
 | `installer` | `sh -n install.sh && sh installer/test.sh` | | the installer and its test |
 
+`land` is part of the contract, so changing it needs `sykli lock` too.
 Inputs are exact paths, not patterns. A new tracked file goes into `test` and
 `xtask-test`, and into `fmt` and `clippy` when it is code. Then `git add -A &&
 sykli lock sykli.json` pins the contract again. An input that is not declared

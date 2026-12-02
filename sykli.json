@@ -361,5 +361,18 @@
         "installer/test.sh"
       ]
     }
-  ]
+  ],
+  "land": {
+    "review": "required",
+    "person": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      ".github/**",
+      "src/sessions.rs",
+      "src/repo.rs",
+      "src/context.rs",
+      "src/render.rs",
+      "src/adapters/agents.rs"
+    ]
+  }
 }

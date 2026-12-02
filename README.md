@@ -114,7 +114,7 @@ order you meet them:
 toimija run claude         # start an agent as a session, with the packet in its prompt
 toimija enter              # the packet now, for an agent started some other way
 toimija sessions           # who is working on this repository, by branch, and why; which worktrees are finished
-toimija graph              # the branches in progress: proven or not, review level, who is there
+toimija graph              # the branches in progress: proven or not, review level, who is there, a person's approval where one is needed
 toimija side --open        # projects, a repository's graph and relations in a pane; again to close it
 toimija intent "fix the login redirect"          # a session says why it is here
 toimija handover --next "tests still to write"   # a note for the next agent on this branch
@@ -155,8 +155,11 @@ one job and works alone.
 
 - It does not decide. It assigns no work, judges no result and closes nothing.
 - It runs no checks. The packet names the validation commands and toimija
-  never runs them. `toimija graph` shows what sykli's receipts say of each
-  branch; it asks sykli and judges nothing.
+  never runs them, and says what the repository's landing workflow in
+  `sykli.json` asks of a push: the review, and a person's approval where the
+  change touches a path it names. `toimija graph` shows what sykli's
+  receipts say of each branch, and where sykli says a branch waits for a
+  person's approval; it asks sykli and judges nothing.
 - It does not coordinate agents. Overlap between sessions is a warning, never
   a lock.
 - It keeps no copy of the packet. Ask again, with `toimija enter`, to see the
