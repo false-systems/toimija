@@ -680,11 +680,15 @@ fn committed_from(refs: &str) -> std::collections::HashMap<String, u64> {
 }
 
 /// The files changed and not committed in the working copy at `top`, as
-/// `git status --porcelain` lists them.
-fn changed_in(top: &Path) -> Result<Vec<String>, String> {
-    use crate::command::CommandRunner as _;
-    let output = crate::command::ProcessCommandRunner
-        .run(top, "git", &["status", "--porcelain"])
+/// `git status --porcelain` lists them. Without Git's optional index-refresh
+/// lock, as `enter` and `graph` read: an agent committing there may hold it.
+fn changed_in(runner: &impl CommandRunner, top: &Path) -> Result<Vec<String>, String> {
+    let output = runner
+        .run(
+            top,
+            "git",
+            &["--no-optional-locks", "status", "--porcelain"],
+        )
         .map_err(|error| format!("git could not be run: {error}"))?;
     if output.status != 0 {
         return Err(format!("git status failed (exit {})", output.status));
@@ -1177,7 +1181,10 @@ fn live(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32
                 if changing.is_none() && (due || stale) {
                     let top = here.top.clone();
                     changed_at = Some(Instant::now());
-                    changing = Some((top.clone(), Job::start(move || changed_in(&top))));
+                    changing = Some((
+                        top.clone(),
+                        Job::start(move || changed_in(&crate::command::ProcessCommandRunner, &top)),
+                    ));
                 }
             }
             None => changed = None,
@@ -1808,6 +1815,40 @@ fn applescript_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pane reads a working copy beside an agent that may be committing:
+    /// its `git status` must not take the index lock to refresh the index,
+    /// as `enter` and `graph` do not.
+    #[test]
+    fn the_changed_files_are_read_without_taking_an_optional_lock() {
+        struct Recording(std::cell::RefCell<Vec<Vec<String>>>);
+        impl CommandRunner for Recording {
+            fn run(
+                &self,
+                _cwd: &Path,
+                program: &str,
+                args: &[&str],
+            ) -> std::io::Result<crate::command::CommandOutput> {
+                let mut argv = vec![program.to_string()];
+                argv.extend(args.iter().map(|arg| arg.to_string()));
+                self.0.borrow_mut().push(argv);
+                Ok(crate::command::CommandOutput {
+                    status: 0,
+                    stdout: b" M src/main.rs\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+        let runner = Recording(std::cell::RefCell::new(Vec::new()));
+        assert_eq!(
+            changed_in(&runner, Path::new("/w")),
+            Ok(vec![" M src/main.rs".to_string()])
+        );
+        assert_eq!(
+            runner.0.into_inner(),
+            [["git", "--no-optional-locks", "status", "--porcelain"]]
+        );
+    }
 
     /// The claim the whole design rests on: while nothing moves, a tick asks
     /// git and sykli nothing.
