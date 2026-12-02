@@ -1606,27 +1606,41 @@ fn run_intent(args: IntentArgs) -> Result<()> {
     Ok(())
 }
 
-/// Where session `id` lives: the repository the command runs in when its
-/// marker is there, else the state root when `run` opened it outside any
-/// repository — so an agent from such a session can still speak
-/// after changing into a repo. The root is found by looking, never taken from
-/// the environment, so a handshake cannot steer writes elsewhere.
+/// Where session `id` lives: the worktree the command runs in when its
+/// marker is there, else another worktree of the same clone (`run` writes
+/// the marker where it started, and its agent may have moved), else the
+/// state root when `run` opened it outside any repository — so an agent
+/// from such a session can still speak after changing into a repo. The root
+/// is found by looking, never taken from the environment, so a handshake
+/// cannot steer writes elsewhere. One git process; the clone's worktrees are
+/// read from its common git dir's files.
 fn session_root(
     runner: &ProcessCommandRunner,
     cwd: &std::path::Path,
     id: &str,
 ) -> Result<std::path::PathBuf> {
-    let repo = git::discover_repo_root(runner, cwd);
-    if let Ok(repo_root) = &repo
-        && session::marker_exists(repo_root, id)
-    {
-        return Ok(repo_root.clone());
+    let here = git::locate(runner, cwd);
+    if let Ok(here) = &here {
+        if session::marker_exists(&here.root, id) {
+            return Ok(here.root.clone());
+        }
+        let (copies, _) = here
+            .common_dir
+            .as_deref()
+            .map(crate::work::checkouts)
+            .unwrap_or_default();
+        if let Some(copy) = copies
+            .into_iter()
+            .find(|copy| session::marker_exists(&copy.dir, id))
+        {
+            return Ok(copy.dir);
+        }
     }
     if let Some(outside) = session::outside_root().filter(|root| session::marker_exists(root, id)) {
         return Ok(outside);
     }
-    // Neither holds it: let the repository path report the missing marker.
-    repo.context("not a Git repository")
+    // None holds it: let the worktree's path report the missing marker.
+    here.map(|here| here.root).context("not a Git repository")
 }
 
 fn run_handover(args: HandoverArgs) -> Result<()> {

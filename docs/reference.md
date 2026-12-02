@@ -690,7 +690,9 @@ toimija intent "repairing token refresh" --scope src/auth/
 ```
 
 A session declares or sharpens why it is there. `intent` finds its session
-through `TOIMIJA_SESSION`. `--scope` adds paths to the declared scope. Both
+through `TOIMIJA_SESSION`, and its marker wherever `run` wrote it: in the
+worktree it runs in, in another worktree of the same clone, or outside any
+repository. `--scope` adds paths to the declared scope. Both
 are advisory text on the marker. An ended session has no marker, and `intent`
 says so.
 
