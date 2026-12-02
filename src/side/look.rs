@@ -1432,11 +1432,32 @@ fn unread(
     let mut unread = Vec::new();
     match view {
         None => unread.push("the repositories are not read".to_string()),
-        Some(view) => unread.extend(
-            view.warnings
+        Some(view) => {
+            unread.extend(
+                view.warnings
+                    .iter()
+                    .map(|warning| format!("not read: {warning}")),
+            );
+            // A gate sykli could not say of (no proof for the branch checked
+            // out, a detached HEAD) may have failed. Once each, and not again
+            // where a warning already names the repository.
+            let mut named: Vec<&str> = Vec::new();
+            for row in view
+                .projects
                 .iter()
-                .map(|warning| format!("not read: {warning}")),
-        ),
+                .flat_map(|project| &project.repositories)
+            {
+                let unknown = matches!(row.proof.as_deref(), None | Some("unknown"));
+                let warned = view
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.starts_with(&format!("{}: ", row.name)));
+                if row.present && unknown && !warned && !named.contains(&row.name.as_str()) {
+                    named.push(&row.name);
+                    unread.push(format!("{}: sykli's proof not known", row.name));
+                }
+            }
+        }
     }
     unread.extend(graph_gap.map(str::to_string));
     if let Some((name, graph, _)) = graph {
@@ -2349,6 +2370,53 @@ mod tests {
         let quiet = plain(&needs_you(Some(&calm), None, None, Some(&read), 38));
         assert_eq!(quiet[0], "╭─ NEEDS YOU ────────────────────────╮");
         assert_eq!(quiet[1], "│ ✓ nothing right now                │");
+    }
+
+    /// A repository whose gate sykli could not say (no proof for the branch
+    /// checked out, a detached HEAD, sykli not read) may have failed: it is
+    /// named among what was not read, once, and quiet is never said.
+    #[test]
+    fn a_repository_whose_proof_is_unknown_is_never_called_quiet() {
+        let all_clear = "│ ✓ nothing right now                │".to_string();
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        for proof in [None, Some("unknown")] {
+            let unknown = view(vec![
+                row("alpha", "main", Some("proven")),
+                row("beta", "main", proof),
+            ]);
+            let lines = plain(&needs_you(Some(&unknown), None, None, Some(&read), 38));
+            assert!(!lines.contains(&all_clear), "{proof:?}: {lines:?}");
+            assert_eq!(
+                lines[1], "│ ? beta: sykli's proof not known    │",
+                "{proof:?}: {lines:?}"
+            );
+        }
+        // Said once, where sykli's own failure already names it.
+        let mut unread = view(vec![row("beta", "main", None)]);
+        unread
+            .warnings
+            .push("beta: sykli is not installed".to_string());
+        let lines = plain(&needs_you(Some(&unread), None, None, Some(&read), 38));
+        let about_beta = lines
+            .iter()
+            .filter(|line| line.contains("? ") && line.contains("beta"))
+            .count();
+        assert_eq!(about_beta, 1, "{lines:?}");
+        // A repository that is not in the folder is not an unknown gate.
+        let mut gone = row("gamma", "main", None);
+        gone.present = false;
+        let lines = plain(&needs_you(
+            Some(&view(vec![row("alpha", "main", Some("proven")), gone])),
+            None,
+            None,
+            Some(&read),
+            38,
+        ));
+        assert_eq!(lines[1], all_clear, "{lines:?}");
     }
 
     #[test]

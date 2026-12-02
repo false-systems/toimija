@@ -1072,8 +1072,10 @@ workspace folder or any of its repositories:
   feat/x`), a review that blocks, knowledge with errors, proposals waiting, rules ohjaa flagged.
   In view `4`, what could not be read follows with a `?`: ohjaa not asked
   yet, not installed or its summary not understood, a repository git or
-  sykli did not answer for, and the picked repository's branches (whose
-  reviews and gates it reads) not read yet or read with gaps. It says `✓ nothing right now` only when nothing
+  sykli did not answer for, a repository whose proof sykli could not say
+  (none for the branch checked out, or a detached HEAD), and the picked
+  repository's branches (whose reviews and gates it reads) not read yet or
+  read with gaps. It says `✓ nothing right now` only when nothing
   needs you and everything it rests on was read.
 - `HERE` shows when your shell is in a working copy with files changed and
   not committed, and names them, from `git status --porcelain`, asked
