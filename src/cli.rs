@@ -1437,7 +1437,7 @@ fn parent_shell() -> Option<u32> {
 }
 
 fn run_side(args: SideArgs) -> Result<i32> {
-    let cwd = std::env::current_dir().context("failed to read current directory")?;
+    let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
     let Some(root) = workspace_of(&runner, &cwd) else {
         anyhow::bail!(
@@ -1493,7 +1493,7 @@ fn run_side(args: SideArgs) -> Result<i32> {
 /// Exit code 4 when part of the picture could not be read: the graph is
 /// printed, with what is missing named, but it is not the whole of it.
 fn run_graph(args: GraphArgs) -> Result<i32> {
-    let cwd = std::env::current_dir().context("failed to read current directory")?;
+    let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
     let Ok(repo_root) = git::discover_repo_root(&runner, &cwd) else {
         // Outside a repository, in a workspace: where the work stands across

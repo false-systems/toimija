@@ -239,12 +239,14 @@ fn in_a_deleted_folder_every_command_says_so_once_and_starts_nothing() {
     let gone = parent.path().join("removed-worktree");
     let started = parent.path().join("agent-started");
     let toimija = assert_cmd::cargo::cargo_bin("toimija");
-    let commands: [Vec<&str>; 5] = [
+    let commands: [Vec<&str>; 7] = [
         vec!["run", "--", "touch", started.to_str().unwrap()],
         vec!["enter"],
         vec!["sessions"],
         vec!["intent", "why"],
         vec!["handover", "--next", "note"],
+        vec!["graph"],
+        vec!["side", "--once"],
     ];
     for args in commands {
         fs::create_dir(&gone).unwrap();
