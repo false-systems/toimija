@@ -15,14 +15,8 @@ pub const SYKLI_CONTRACT: &str = "sykli.json";
 /// running checks and keeping receipts is Sykli's.
 pub const SYKLI_GATE: &str = "mkdir -p .sykli && sykli run sykli.json --json > .sykli/receipt.json && sykli verify .sykli/receipt.json --contract sykli.json";
 
-/// The step after the gate where landing needs a review: named, never run.
+/// The step after a sykli gate: named, never run.
 pub const SYKLI_REVIEW: &str = "sykli review";
-
-/// What sykli's pre-push hook runs, by which it is known in a hooks folder.
-const SYKLI_PRE_PUSH: &str = "sykli hook pre-push";
-
-/// A hook larger than this is not read.
-const HOOK_READ_CAP: u64 = 64 * 1024;
 
 /// A contract larger than this is not read for its task names; the gate is
 /// still named.
@@ -60,76 +54,12 @@ pub struct DeclaredGate {
     /// The task names the contract declares, in file order. Empty when the
     /// contract could not be read; a note then says why.
     pub tasks: Vec<String>,
-    /// The step after the gate, `sykli review`, where the clone's hooks
-    /// folder holds sykli's pre-push hook, which refuses a push to the
-    /// default branch without a review that is not blocking. Absent
-    /// otherwise.
+    /// The step after the gate, `sykli review`: sykli's pre-push hook,
+    /// where it is installed, refuses a push to the default branch without
+    /// a review that is not blocking. Named with every declared gate; no
+    /// hook is read for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
-}
-
-/// Whether git runs sykli's pre-push hook from `hooks`, the folder git
-/// names for a worktree's hooks (`git rev-parse --git-path hooks`, which
-/// follows `core.hooksPath` wherever it is set), so that landing needs a
-/// review as well as the gate: an executable `pre-push` there that does
-/// nothing but run sykli's check ([`runs_sykli_pre_push`]). One bounded
-/// file read; no git process.
-pub fn review_needed(hooks: &Path) -> bool {
-    let hook = hooks.join("pre-push");
-    executable(&hook) && read_capped(&hook).is_some_and(|hook| runs_sykli_pre_push(&hook))
-}
-
-/// At most [`HOOK_READ_CAP`] bytes of a file, or `None` where it cannot be
-/// read.
-fn read_capped(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(HOOK_READ_CAP).read_to_string(&mut text))
-        .ok()?;
-    Some(text)
-}
-
-/// Whether git would run the file at `path`: on Unix, an executable bit set.
-fn executable(path: &Path) -> bool {
-    let Ok(found) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        found.is_file() && found.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        found.is_file()
-    }
-}
-
-/// Whether the hook does nothing but hand over to sykli's pre-push check,
-/// as the script `sykli hook install --pre-push` writes does: a `#!` line,
-/// comments, and one command, `exec sykli hook pre-push`, with no other
-/// words than `--share` and `"$@"`. Of a hook that runs anything else, or
-/// may end before it gets there, what it runs is not known.
-fn runs_sykli_pre_push(hook: &str) -> bool {
-    let mut lines = hook.lines();
-    if !lines.next().is_some_and(|first| first.starts_with("#!")) {
-        return false;
-    }
-    let commands: Vec<&str> = lines
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    let [command] = commands.as_slice() else {
-        return false;
-    };
-    let words: Vec<&str> = command.split_whitespace().collect();
-    words.len() >= 4
-        && words[0] == "exec"
-        && words[1..4] == SYKLI_PRE_PUSH.split(' ').collect::<Vec<_>>()[..]
-        && words[4..]
-            .iter()
-            .all(|word| *word == "--share" || *word == "\"$@\"")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -248,9 +178,7 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             contract: SYKLI_CONTRACT.to_string(),
             command,
             tasks,
-            // Where landing needs a review is known from the clone's hooks
-            // folder: `context::work_out` names it.
-            review: None,
+            review: Some(SYKLI_REVIEW.to_string()),
         }),
         notes,
     )
@@ -418,56 +346,18 @@ mod tests {
     }
 
     /// A directory without `sykli.json` (the crate root has one).
-    /// Landing needs a review only where git runs sykli's pre-push hook: an
-    /// executable `pre-push` in the hooks folder git names, that does
-    /// nothing but run `sykli hook pre-push`. Where git looks for hooks
-    /// (`core.hooksPath`) is git's to say; the packet test covers it.
-    #[cfg(unix)]
+    /// The step after a declared gate is `sykli review`; without a gate
+    /// there is none.
     #[test]
-    fn a_review_is_named_only_where_git_runs_sykli_s_pre_push_hook() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let hooks = tempfile::tempdir().unwrap();
-        let hooks = hooks.path();
-        let hook = hooks.join("pre-push");
-        let install = |text: &str, mode: u32| {
-            std::fs::write(&hook, text).unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        assert!(!review_needed(hooks));
-        let sykli = "#!/bin/sh\n# Installed by `sykli hook install`; the check lives in sykli.\n\
-                     exec sykli hook pre-push \"$@\"\n";
-        install(sykli, 0o755);
-        assert!(review_needed(hooks));
-        install(
-            "#!/bin/sh\nexec sykli hook pre-push --share \"$@\"\n",
-            0o755,
+    fn a_declared_gate_is_followed_by_sykli_review() {
+        let declared = with_contract(r#"{"tasks": [{"name": "test"}]}"#);
+        let plan = validation_plan(declared.path(), &RepoConfig::default(), RepoKind::Rust);
+        assert_eq!(
+            plan.gate.and_then(|gate| gate.review).as_deref(),
+            Some(SYKLI_REVIEW)
         );
-        assert!(review_needed(hooks));
-        // Git does not run a hook that is not executable.
-        install(sykli, 0o644);
-        assert!(!review_needed(hooks));
-        // Naming the command is not running it.
-        install("#!/bin/sh\necho \"sykli hook pre-push\"\n", 0o755);
-        assert!(!review_needed(hooks));
-        install("#!/bin/sh\n# sykli hook pre-push\nexit 0\n", 0o755);
-        assert!(!review_needed(hooks));
-        // A hook that may end before it gets there, or does more: what it
-        // runs is not known, so nothing is claimed.
-        install(
-            "#!/bin/sh\nexit 0\nexec sykli hook pre-push \"$@\"\n",
-            0o755,
-        );
-        assert!(!review_needed(hooks));
-        install(
-            "#!/bin/sh\n[ -n \"$SKIP\" ] && exit 0\nexec sykli hook pre-push \"$@\"\n",
-            0o755,
-        );
-        assert!(!review_needed(hooks));
-        install(
-            "#!/bin/sh\nexec sykli hook pre-push \"$@\" || true\n",
-            0o755,
-        );
-        assert!(!review_needed(hooks));
+        let plan = validation_plan(no_contract().path(), &RepoConfig::default(), RepoKind::Rust);
+        assert!(plan.gate.is_none());
     }
 
     fn no_contract() -> tempfile::TempDir {

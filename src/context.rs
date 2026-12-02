@@ -219,13 +219,6 @@ pub fn work_out(
     if let (Some(common), Some(branch)) = (common, packet.git.branch.as_deref()) {
         packet.handover = crate::work::read_handover(common, branch);
     }
-    if let (Some(gate), Some(hooks)) = (
-        packet.validation_plan.gate.as_mut(),
-        worktree.hooks.as_deref(),
-    ) && crate::validate::review_needed(hooks)
-    {
-        gate.review = Some(crate::validate::SYKLI_REVIEW.to_string());
-    }
     if let Some(common) = common.filter(|common| is_main(worktree, common)) {
         match crate::sessions::clone_report(
             runner,

@@ -400,12 +400,13 @@ fn a_handover_whose_branch_was_deleted_says_so() {
     assert!(work("feat/kept").get("branch_deleted").is_none());
 }
 
-/// Where sykli's pre-push hook is installed in the clone, a push to the
-/// default branch needs a review as well as the gate: the validation plan
-/// names `sykli review` as the step after it, in every worktree. Without
-/// that hook, or with another pre-push hook, it names none.
+/// Where sykli is the repository's gate (its `sykli.json` is there), the
+/// validation plan names `sykli review` as the step after `sykli run`, in
+/// every worktree, saying no more than that sykli's pre-push hook needs it
+/// where it is installed. No hook file is read for it: whatever hooks the
+/// clone has, the step is the same. Without a declared gate there is none.
 #[test]
-fn the_plan_names_sykli_review_where_sykli_s_pre_push_hook_asks_for_one() {
+fn the_plan_names_sykli_review_after_a_declared_sykli_gate() {
     if !git_available() {
         return;
     }
@@ -414,97 +415,58 @@ fn the_plan_names_sykli_review_where_sykli_s_pre_push_hook_asks_for_one() {
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat/x", "../linked"],
+    );
+    let named = "- then: sykli review (sykli's pre-push hook needs it where installed)\n";
+    let packet = |dir: &Path| {
+        let (ok, text, stderr) = toimija_in(dir, &["enter"]);
+        assert!(ok, "{stderr}");
+        let (_, json, _) = toimija_in(dir, &["enter", "--json"]);
+        let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+        (text, packet["validation_plan"]["gate"].clone())
+    };
+
+    // No gate declared: no review step either.
+    let (text, gate) = packet(&repo);
+    assert!(!text.contains("sykli review"), "{text}");
+    assert!(gate.is_null(), "{gate}");
+
     fs::write(
         repo.join("sykli.json"),
         r#"{"schema": "sykli-contract.v1", "tasks": [{"name": "test", "run": "true", "inputs": []}]}"#,
     )
     .unwrap();
-    run_git(&repo, &["add", "sykli.json"]);
-    run_git(&repo, &["commit", "-q", "-m", "gate"]);
-    run_git(
-        &repo,
-        &["worktree", "add", "-q", "-b", "feat/x", "../linked"],
-    );
-    // A home of its own: the person's git configuration may send git to
-    // other hooks.
-    let home = tempfile::tempdir().unwrap();
-    let enter = |dir: &Path, args: &[&str]| {
-        let output = Command::cargo_bin("toimija")
-            .unwrap()
-            .current_dir(dir)
-            .env_remove("TOIMIJA_SESSION")
-            .env_remove("GIT_CONFIG_GLOBAL")
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join("config"))
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let review = |dir: &Path| {
-        let text = enter(dir, &["enter"]);
-        assert!(text.contains("### Gate (sykli.json)\n"), "{text}");
-        let packet: serde_json::Value =
-            serde_json::from_str(&enter(dir, &["enter", "--json"])).unwrap();
-        (text, packet["validation_plan"]["gate"]["review"].clone())
-    };
-    let named = "- then: sykli review (sykli's pre-push hook refuses a push to the default branch without a review that is not blocking)\n";
-
-    let (text, field) = review(&repo);
-    assert!(!text.contains("sykli review"), "{text}");
-    assert!(field.is_null(), "{field}");
-
+    fs::copy(repo.join("sykli.json"), root.join("linked/sykli.json")).unwrap();
+    // Whatever pre-push hook the clone has, or none, the step is the same.
     let hook = repo.join(".git/hooks/pre-push");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
-    let (text, field) = review(&repo);
-    assert!(!text.contains("sykli review"), "{text}");
-    assert!(field.is_null(), "{field}");
-
-    fs::write(
-        &hook,
-        "#!/bin/sh\n# Installed by `sykli hook install`; the check lives in sykli.\nexec sykli hook pre-push \"$@\"\n",
-    )
-    .unwrap();
-    // Installed, a hook is executable: git runs no other.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    for dir in [&repo, &root.join("linked")] {
-        let (text, field) = review(dir);
-        let gate = &text[text.find("### Gate (sykli.json)\n").unwrap()..];
-        assert!(gate.contains(named), "{text}");
-        assert_eq!(field, "sykli review");
+    for hook_text in [None, Some("#!/bin/sh\nexit 0\n")] {
+        match hook_text {
+            Some(text) => fs::write(&hook, text).unwrap(),
+            None => {
+                let _ = fs::remove_file(&hook);
+            }
+        }
+        for dir in [&repo, &root.join("linked")] {
+            let (text, gate) = packet(dir);
+            let at = text.find("### Gate (sykli.json)\n").expect(&text);
+            assert!(text[at..].contains(named), "{text}");
+            assert_eq!(gate["review"], "sykli review", "{gate}");
+        }
     }
 
-    // The hooks git runs are where git says: core.hooksPath, however it is
-    // set, even through an included file, sends it elsewhere.
-    let elsewhere = root.join("other-hooks");
-    fs::create_dir_all(&elsewhere).unwrap();
+    // A gate turned off in repo.yaml names no step after it.
+    fs::create_dir_all(repo.join(".toimija")).unwrap();
     fs::write(
-        root.join("included.config"),
-        format!("[core]\n\thooksPath = {}\n", elsewhere.display()),
+        repo.join(".toimija/repo.yaml"),
+        "repo:\n  name: demo\n  role: a demo\nvalidation:\n  gate: false\n",
     )
     .unwrap();
-    run_git(
-        &repo,
-        &[
-            "config",
-            "include.path",
-            root.join("included.config").to_str().unwrap(),
-        ],
-    );
-    let (text, field) = review(&repo);
+    let (text, gate) = packet(&repo);
     assert!(!text.contains("sykli review"), "{text}");
-    assert!(field.is_null(), "{field}");
-    // And where that folder holds sykli's hook, it is the one git runs.
-    fs::copy(&hook, elsewhere.join("pre-push")).unwrap();
-    let (text, field) = review(&repo);
-    assert!(text.contains(named), "{text}");
-    assert_eq!(field, "sykli review");
+    assert!(gate.is_null(), "{gate}");
 }
 
 /// A detached HEAD is no work: a handover there is refused and nothing is
