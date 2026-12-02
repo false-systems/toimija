@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "656220ea412f88621ce6d8e158699049926a1ee6",
+  "head": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "base": "4a5eb96ee601883d63a45f3afafeea222081cc64",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1548 — Returning exit 4 breaks the current Ohjaa scanner, which discards the JSON and loses every readable session whenever the listing is partial."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:397 — The checkout scan ignores discovery gaps and omits the main checkout of a separate Git directory, so an unborn branch with a retained handover can be reported as deleted while checked out."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:524 — Parsing with `lines()` accepts a truncated final record such as `refs/heads/fe` cut from `refs/heads/feature`, letting a damaged file make a live branch appear deleted."
+    },
+    {
+      "level": "blocking",
+      "text": "src/work.rs:509 — The byte cap applies only after opening `packed-refs`, so a FIFO at that path can hang `enter` or `run` indefinitely."
+    },
+    {
+      "level": "look",
+      "text": "src/work.rs:536 — Rejecting Unicode whitespace makes a valid packed ref containing a nonbreaking space invalidate the entire file, hiding deletion status for unrelated branches."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796214245,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0
+}
