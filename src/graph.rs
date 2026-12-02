@@ -678,8 +678,8 @@ fn branch_status_from(sykli: &str, repo_root: &Path) -> Result<serde_json::Value
 /// Give each tip what sykli says of a person's approval of its change, from
 /// `status` (`sykli status --json`, or why it could not be asked). A tip is
 /// given one only where a person is asked, the approval kept cannot be read,
-/// or sykli cannot say; then a warning names it. The base and a commit that
-/// carries no contract are given none. A sykli older than landing workflows
+/// or sykli cannot say; then a warning names it. The default branch's tip, as
+/// sykli names it, and a commit that carries no contract are given none. A sykli older than landing workflows
 /// gives no `land` for any branch, and its hook asks nothing of a person.
 pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, String>) {
     let listed: &[serde_json::Value] = match status {
@@ -694,7 +694,8 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
         waits: Vec::new(),
     };
     // The tip sykli measures every branch against: the default branch's.
-    // Where sykli does not name it, the base the graph is drawn against.
+    // Which tip that is is sykli's to say; where it does not, none is taken
+    // for it, whatever base the graph is drawn against.
     let measured_against = status
         .as_ref()
         .ok()
@@ -704,13 +705,7 @@ pub fn with_approvals(graph: &mut Graph, status: &Result<serde_json::Value, Stri
         let Line::Tip { tip, .. } = line else {
             continue;
         };
-        let base = match measured_against {
-            Some(commit) => tip.commit == commit,
-            None => graph
-                .base
-                .as_ref()
-                .is_some_and(|base| tip.branches.contains(base)),
-        };
+        let base = measured_against.is_some_and(|commit| tip.commit == commit);
         if base || tip.proof == Proof::NoGate {
             continue;
         }
@@ -1637,14 +1632,19 @@ mod tests {
 
         // No answer from sykli: every gated tip's approval is unknown, and
         // a warning says why.
+        // Which tip is the default branch's is sykli's to say, so none is
+        // taken for it, whatever base the graph is drawn against.
         let mut unasked = graph();
+        unasked.base = Some("needs".to_string());
         with_approvals(&mut unasked, &Err("sykli is not installed".to_string()));
-        assert_eq!(
-            approval(&unasked, "fine"),
-            Some(("unknown".to_string(), Vec::new()))
-        );
+        for unknown in ["fine", "needs", "origin/main"] {
+            assert_eq!(
+                approval(&unasked, unknown),
+                Some(("unknown".to_string(), Vec::new())),
+                "{unknown}"
+            );
+        }
         assert_eq!(approval(&unasked, "nogate"), None);
-        assert_eq!(approval(&unasked, "origin/main"), None);
         assert!(
             unasked
                 .warnings

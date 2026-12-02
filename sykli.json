@@ -367,7 +367,9 @@
     "person": [
       "AGENTS.md",
       "CLAUDE.md",
+      ".toimija/repo.yaml",
       ".github/**",
+      "src/cli.rs",
       "src/sessions.rs",
       "src/repo.rs",
       "src/context.rs",

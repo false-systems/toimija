@@ -221,10 +221,11 @@ impl Landing {
         }
     }
 
-    /// Say which of `changed` wait for a person: every path the working copy
-    /// and its branch change, from the repository's root, or why they are
-    /// not all known. Returns the notes that go with the answer.
-    pub fn judge(&mut self, changed: Result<Vec<String>, String>) -> Vec<String> {
+    /// Say which of the changed paths wait for a person. `changed` is every
+    /// path the working copy and its branch change that is known, from the
+    /// repository's root; `missing` says why it is not all of them, where it
+    /// is not. Returns the notes that go with the answer.
+    pub fn judge(&mut self, changed: Vec<String>, missing: Option<String>) -> Vec<String> {
         if self.unreadable.is_some() {
             return Vec::new();
         }
@@ -237,19 +238,6 @@ impl Landing {
                     .to_string(),
             );
         }
-        let changed = match changed {
-            Ok(changed) => changed,
-            Err(why) => {
-                // Nothing can be covered where there is no pattern.
-                self.touched = self.person.is_empty().then(Vec::new);
-                if !self.person.is_empty() {
-                    notes.push(format!(
-                        "Which changed paths wait for a person is unknown: {why}."
-                    ));
-                }
-                return notes;
-            }
-        };
         if changed
             .iter()
             .any(|path| path == crate::validate::SYKLI_CONTRACT)
@@ -259,6 +247,16 @@ impl Landing {
                  approve too; sykli status says whether this one does.",
                 crate::validate::SYKLI_CONTRACT
             ));
+        }
+        if let Some(why) = missing {
+            // Nothing can be covered where there is no pattern.
+            self.touched = self.person.is_empty().then(Vec::new);
+            if !self.person.is_empty() {
+                notes.push(format!(
+                    "Which changed paths wait for a person is unknown: {why}."
+                ));
+            }
+            return notes;
         }
         let patterns: Vec<Pattern> = self
             .person
@@ -336,14 +334,17 @@ mod tests {
     #[test]
     fn the_changed_paths_a_person_pattern_covers_wait_for_a_person() {
         let mut landing = read(r#"{"person": ["AGENTS.md", ".github/**", "src/*.rs"]}"#);
-        let notes = landing.judge(Ok(vec![
-            "src/lib.rs".into(),
-            "AGENTS.md".into(),
-            "src/a/b.rs".into(),
-            ".github/workflows/ci.yml".into(),
-            "README.md".into(),
-            "AGENTS.md".into(),
-        ]));
+        let notes = landing.judge(
+            vec![
+                "src/lib.rs".into(),
+                "AGENTS.md".into(),
+                "src/a/b.rs".into(),
+                ".github/workflows/ci.yml".into(),
+                "README.md".into(),
+                "AGENTS.md".into(),
+            ],
+            None,
+        );
         assert_eq!(
             landing.touched.as_deref(),
             Some(
@@ -362,7 +363,7 @@ mod tests {
         );
 
         let mut none = landing.clone();
-        none.judge(Ok(vec!["README.md".into()]));
+        none.judge(vec!["README.md".into()], None);
         assert_eq!(none.touched.as_deref(), Some(&[][..]));
     }
 
@@ -371,7 +372,7 @@ mod tests {
     #[test]
     fn changes_not_all_known_leave_what_waits_unknown() {
         let mut landing = read(r#"{"person": ["AGENTS.md"]}"#);
-        let notes = landing.judge(Err("no merge-base".into()));
+        let notes = landing.judge(vec!["README.md".into()], Some("no merge-base".into()));
         assert_eq!(landing.touched, None);
         assert!(
             notes
@@ -382,12 +383,12 @@ mod tests {
 
         // With no person pattern nothing can be covered, whatever changed.
         let mut plain = Landing::read(None);
-        plain.judge(Err("no merge-base".into()));
+        plain.judge(Vec::new(), Some("no merge-base".into()));
         assert_eq!(plain.touched.as_deref(), Some(&[][..]));
 
         // An unreadable workflow claims nothing.
         let mut unreadable = read(r#"{"person": ["docs/"]}"#);
-        unreadable.judge(Ok(vec!["docs/a.md".into()]));
+        unreadable.judge(vec!["docs/a.md".into()], None);
         assert_eq!(unreadable.touched, None);
     }
 
@@ -396,11 +397,20 @@ mod tests {
     #[test]
     fn a_changed_contract_is_named_as_a_change_that_may_wait() {
         let mut landing = Landing::read(None);
-        let notes = landing.judge(Ok(vec!["sykli.json".into()]));
+        let notes = landing.judge(vec!["sykli.json".into()], None);
         assert!(
             notes
                 .iter()
                 .any(|note| note.contains("sykli.json is changed") && note.contains("sykli status")),
+            "{notes:?}"
+        );
+        // A change known here is named even where others are not known.
+        let mut partly = Landing::read(None);
+        let notes = partly.judge(vec!["sykli.json".into()], Some("no merge-base".into()));
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("sykli.json is changed")),
             "{notes:?}"
         );
     }

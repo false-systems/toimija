@@ -365,7 +365,8 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
         .as_mut()
         .and_then(|gate| gate.land.as_mut())
     {
-        let notes = land.judge(landing_paths(&git));
+        let (changed, missing) = landing_paths(&git);
+        let notes = land.judge(changed, missing);
         validation_plan.notes.extend(notes);
     }
     let read_first = read_first(
@@ -458,21 +459,26 @@ fn all_changed(git: &GitState) -> Vec<ChangedFile> {
     files
 }
 
-/// Every path the working copy and its branch change, from the repository's
-/// root, as git lists them: committed since the merge-base, staged,
-/// unstaged, untracked and in conflict, a rename by both its paths. Nothing
-/// is filtered out. Why not, where the branch's changes are not known.
-fn landing_paths(git: &GitState) -> Result<Vec<String>, String> {
+/// Every path the working copy and its branch change that is known, from
+/// the repository's root, as git lists them: committed since the merge-base,
+/// staged, unstaged, untracked and in conflict, a rename by both its paths.
+/// Nothing is filtered out. With them, why the branch's changes are not
+/// among them, where they are not known.
+fn landing_paths(git: &GitState) -> (Vec<String>, Option<String>) {
     let coverage = &git.branch_diff_coverage;
-    if !coverage.is_available() {
-        return Err(format!(
+    let missing = (!coverage.is_available()).then(|| {
+        format!(
             "the branch's changes since the merge-base are not known ({})",
             coverage.reason.as_deref().unwrap_or("not read")
-        ));
-    }
+        )
+    });
+    let committed: &[ChangedFile] = if missing.is_none() {
+        &git.branch_files
+    } else {
+        &[]
+    };
     let shown = |path: &Path| path.to_string_lossy().into_owned();
-    Ok(git
-        .branch_files
+    let changed = committed
         .iter()
         .chain(&git.staged_files)
         .chain(&git.unstaged_files)
@@ -480,7 +486,8 @@ fn landing_paths(git: &GitState) -> Result<Vec<String>, String> {
         .chain(&git.untracked_files)
         .chain(&git.conflicted_files)
         .map(|path| shown(path))
-        .collect())
+        .collect();
+    (changed, missing)
 }
 
 /// The changed files that are the repository's work: not under a configured

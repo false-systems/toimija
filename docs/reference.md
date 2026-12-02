@@ -491,7 +491,8 @@ the gate:
   under `safe_to_ignore` still waits for a person). `none of the paths
   changed here` is said only where all of those are known; where the
   branch's changes are not (no base to measure against), it is `unknown`,
-  and a note says why.
+  and a note says why; a changed `sykli.json` among the changes that are
+  known is still named.
 - Patterns are read as sykli reads them: a path from the repository's root;
   `*` within one segment, a leading dot included; `**` as a whole segment,
   any number of segments, none included; every other character itself,
@@ -825,8 +826,10 @@ facts and no detail:
   given again; `unreadable` a note that is not an approval of the tree;
   `unknown` where sykli says so, cannot read the branch's contract, does
   not list the branch or gives no answer, with a warning naming the
-  branches. The base, a commit with no contract (`no gate`), and a sykli
-  older than landing workflows ask nothing of a person and show nothing.
+  branches. The default branch's tip (as sykli names it), a commit with no
+  contract (`no gate`), and a sykli older than landing workflows ask
+  nothing of a person and show nothing. Where sykli gives no answer, every
+  other tip is `unknown`, whatever base the graph is drawn against.
 
 ```text
 $ toimija graph
@@ -1448,12 +1451,12 @@ git push origin HEAD:main   # sykli's pre-push hook lets it through when proven 
 ```
 
 `sykli.json` declares the landing workflow in `land`: a review, and a
-person's approval of a change that touches what other tools read
-(`src/sessions.rs`, `src/repo.rs`, the packet's `src/context.rs`,
-`src/render.rs`, `src/validate.rs` and `src/land.rs`, the launch prompt's
-`src/adapters/agents.rs`), the agent
-instructions (`AGENTS.md`, `CLAUDE.md`) or CI (`.github/**`), or that changes
-`land` itself. A person gives it at a terminal, on the committed branch:
+person's approval of a change that touches what other tools read (the
+commands and flags in `src/cli.rs`, `src/sessions.rs`, `src/repo.rs`, the
+packet's `src/context.rs`, `src/render.rs`, `src/validate.rs` and
+`src/land.rs`, the launch prompt's `src/adapters/agents.rs`), the agent
+instructions (`AGENTS.md`, `CLAUDE.md`, `.toimija/repo.yaml`) or CI
+(`.github/**`), or that changes `land` itself. A person gives it at a terminal, on the committed branch:
 `sykli approve "<why>"`; an agent never does. `toimija enter` names the
 changed paths that wait for it, and `sykli status` what the hook will ask of
 each branch.
