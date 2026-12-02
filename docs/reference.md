@@ -268,8 +268,12 @@ and conflicted files apart, and `--budget` caps the Markdown.
   work and has none.
 - **Works**, in the main working copy only: the repository's branches with a
   handover or an open session in any of its worktrees, newest first, at most
-  three, each session and handover dated, and how many more there are. The
-  JSON has them under `works` and `more_works`.
+  three, each session and handover dated, and how many more there are. A
+  work whose branch was deleted keeps its handover and says so (`work
+  feat/x (branch deleted; its handover is kept)`, and `branch_deleted: true`
+  in the JSON), read from the clone's ref files; where they cannot say (a
+  reftable store), nothing is claimed. The JSON has them under `works` and
+  `more_works`.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
   workset is allowed when a concrete dependency needs it, and is declared
@@ -711,7 +715,8 @@ and `--surprised` is required. The note is kept in the clone's common git dir
 (`.git/.toimija/handovers/<branch>.json`) and replaces the one before it on
 that branch. The packet of any worktree with that branch checked out shows it
 under "Last handover", with when it was written and HEAD at the time;
-removing a worktree keeps it. The main working copy's packet lists it under
+removing a worktree keeps it, and so does deleting the branch: "Works" then
+says the branch was deleted. The main working copy's packet lists it under
 "Works", and the workspace packet under the repository.
 
 On a detached HEAD there is no work, so `handover` refuses and writes

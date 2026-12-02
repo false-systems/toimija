@@ -362,6 +362,11 @@ pub struct Work {
     pub sessions: Vec<WorkSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<WorkHandover>,
+    /// The branch is gone from the clone (`git branch -D`) and only its
+    /// handover is left: kept, never shown as a branch still there. Set only
+    /// where the clone's ref files say so; absent where they cannot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub branch_deleted: bool,
 }
 
 /// The works of a clone with a handover or an open session, newest first: at
@@ -386,8 +391,53 @@ pub fn of_clone(
         )
         .map(|view| (view.work.clone(), session_of(view)))
         .collect();
-    let (shown, more) = works(&handovers, &sessions);
+    let (mut shown, more) = works(&handovers, &sessions);
+    // A work no session is on and no working copy has checked out (an
+    // unborn branch has no ref yet) may be one whose branch was deleted.
+    let checked_out: Vec<String> = checkouts(common)
+        .0
+        .into_iter()
+        .filter_map(|copy| copy.branch)
+        .collect();
+    for work in &mut shown {
+        if let Some(branch) = work.branch.as_deref()
+            && work.sessions.is_empty()
+            && !checked_out.iter().any(|out| out == branch)
+        {
+            work.branch_deleted = branch_exists(common, branch) == Some(false);
+        }
+    }
     (shown, more, unreadable)
+}
+
+/// Whether the clone whose common git dir is `common` has the local branch
+/// `branch`, from its ref files: a loose ref under `refs/heads/`, or a line
+/// of `packed-refs`. `None` where the files cannot say: a reftable store,
+/// an unreadable `packed-refs`, or a name no branch can have. No git
+/// process.
+pub fn branch_exists(common: &Path, branch: &str) -> Option<bool> {
+    use std::path::Component;
+    if common.join("reftable").exists()
+        || !Path::new(branch)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    if common.join("refs/heads").join(branch).is_file() {
+        return Some(true);
+    }
+    let packed = match fs::read_to_string(common.join("packed-refs")) {
+        Ok(packed) => packed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let full = format!("refs/heads/{branch}");
+    Some(packed.lines().any(|line| {
+        !line.starts_with('#')
+            && !line.starts_with('^')
+            && line.split_once(' ').is_some_and(|(_, name)| name == full)
+    }))
 }
 
 /// A listed session as a listing of works names it.
@@ -421,6 +471,7 @@ pub fn works(
                     at: 0,
                     sessions: Vec::new(),
                     handover: None,
+                    branch_deleted: false,
                 });
                 all.len() - 1
             }
@@ -457,6 +508,10 @@ pub fn render_works(out: &mut String, works: &[Work], more: usize, indent: &str)
     let brief = |text: &str| crate::path_codec::display(Path::new(&crate::workspace::brief(text)));
     for work in works {
         let name = match &work.branch {
+            Some(branch) if work.branch_deleted => format!(
+                "{} (branch deleted; its handover is kept)",
+                crate::path_codec::display(Path::new(branch))
+            ),
             Some(branch) => crate::path_codec::display(Path::new(branch)),
             None => "no branch (HEAD names none)".to_string(),
         };
@@ -534,6 +589,31 @@ mod tests {
             next: Some(next.to_string()),
             surprised: None,
         }
+    }
+
+    /// A branch is there by a loose ref or a line of `packed-refs`, and
+    /// gone by neither; where the files cannot say, it is not known.
+    #[test]
+    fn a_branch_is_read_from_the_ref_files_and_unknown_where_they_cannot_say() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        fs::create_dir_all(common.join("refs/heads/feat")).unwrap();
+        fs::write(common.join("refs/heads/feat/loose"), "0123\n").unwrap();
+        fs::write(
+            common.join("packed-refs"),
+            "# pack-refs with: peeled fully-peeled sorted\n0123 refs/heads/packed\n\
+             ^4567\n0123 refs/tags/tagged\n",
+        )
+        .unwrap();
+        assert_eq!(branch_exists(common, "feat/loose"), Some(true));
+        assert_eq!(branch_exists(common, "packed"), Some(true));
+        assert_eq!(branch_exists(common, "gone"), Some(false));
+        assert_eq!(branch_exists(common, "tagged"), Some(false));
+        // A folder of refs is not a branch.
+        assert_eq!(branch_exists(common, "feat"), Some(false));
+        assert_eq!(branch_exists(common, "../packed-refs"), None);
+        fs::create_dir_all(common.join("reftable")).unwrap();
+        assert_eq!(branch_exists(common, "gone"), None);
     }
 
     #[test]

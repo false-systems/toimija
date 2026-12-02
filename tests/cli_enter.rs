@@ -349,6 +349,57 @@ fn a_handover_follows_its_work_across_worktrees() {
     assert!(!switched.contains("main is where it was\n- "), "{switched}");
 }
 
+/// A handover outlives its branch: after the branch is deleted the note is
+/// kept, and the works say the branch is gone rather than list it as if it
+/// were still there. A branch git keeps packed, or checked out with no
+/// commit yet, is not gone.
+#[test]
+fn a_handover_whose_branch_was_deleted_says_so() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let main = git_out(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    for (branch, note) in [("feat/gone", "half done"), ("feat/kept", "still going")] {
+        run_git(&repo, &["switch", "-q", "-c", branch]);
+        let (ok, _, stderr) = toimija_in(&repo, &["handover", "--next", note]);
+        assert!(ok, "{stderr}");
+        run_git(&repo, &["switch", "-q", &main]);
+    }
+    run_git(&repo, &["branch", "-q", "-D", "feat/gone"]);
+    // Packed: no loose ref file, still a branch.
+    run_git(&repo, &["pack-refs", "--all"]);
+    assert!(!repo.join(".git/refs/heads/feat/kept").exists());
+
+    let (_, packet, _) = toimija_in(&repo, &["enter"]);
+    let works = &packet[packet.find("## Works\n").expect(&packet)..];
+    assert!(
+        works.contains("- work feat/gone (branch deleted; its handover is kept)\n  - handover, 20"),
+        "{works}"
+    );
+    assert!(
+        works.contains("- work feat/kept\n  - handover, 20"),
+        "{works}"
+    );
+    let (_, json, _) = toimija_in(&repo, &["enter", "--json"]);
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let work = |name: &str| {
+        packet["works"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|work| work["branch"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {packet:#}"))
+    };
+    assert_eq!(work("feat/gone")["branch_deleted"], true);
+    assert_eq!(work("feat/gone")["handover"]["first_line"], "half done");
+    assert!(work("feat/kept").get("branch_deleted").is_none());
+}
+
 /// A detached HEAD is no work: a handover there is refused and nothing is
 /// written. A branch with no commit yet is a work.
 #[test]

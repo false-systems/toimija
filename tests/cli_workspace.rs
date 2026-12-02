@@ -114,10 +114,15 @@ fn three_repositories() -> Sandbox {
         "store/beta-git/HEAD",
         "0123456789abcdef0123456789abcdef01234567\n",
     );
-    // A handover kept for a work in the clone's common git dir.
+    // A handover kept for a work in the clone's common git dir, and the
+    // work's branch.
     sandbox.write(
         "store/beta-git/.toimija/handovers/fix%2Flexer.json",
         r#"{"written_at": 1794000000, "branch": "fix/lexer", "next": "the parser is done; start at src/lexer.rs\nand read the tests"}"#,
+    );
+    sandbox.write(
+        "store/beta-git/refs/heads/fix/lexer",
+        "0123456789abcdef0123456789abcdef01234567\n",
     );
 
     sandbox.repo("gamma", "");
@@ -1409,6 +1414,11 @@ fn a_repository_lists_its_works_from_every_worktree() {
         sandbox.write(
             &format!("alpha/.git/.toimija/handovers/{branch}.json"),
             &format!(r#"{{"written_at": {at}, "branch": "{branch}", "next": "on {branch}"}}"#),
+        );
+        // The branch is there: a handover alone is not a branch.
+        sandbox.write(
+            &format!("alpha/.git/refs/heads/{branch}"),
+            "0123456789abcdef0123456789abcdef01234567\n",
         );
     }
     // Sessions outside any repository: one names alpha, one another folder.
