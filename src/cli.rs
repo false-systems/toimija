@@ -126,7 +126,9 @@ pub enum Command {
     /// and the sessions opened outside any repository whose declared scope
     /// names it or one of its worktrees, with descriptive overlap warnings. A
     /// session whose process is gone is over and is not listed. Read-only:
-    /// assigns nothing, signals nothing, no network. Outside a repository, or
+    /// assigns nothing, signals nothing, no network. A listing that could not
+    /// read every marker or worktree, or work out the finished worktrees, is
+    /// printed and exits 4. Outside a repository, or
     /// with `--outside-repos`, it lists the sessions `run` opened outside any
     /// repository instead.
     #[command(
@@ -487,7 +489,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     let result = match cli.command {
         Command::Run(args) => run_run(args),
         Command::Enter(args) => run_enter(args).map(|()| 0),
-        Command::Sessions(args) => run_sessions(args).map(|()| 0),
+        Command::Sessions(args) => run_sessions(args),
         Command::Graph(args) => run_graph(args),
         Command::Side(args) => run_side(args),
         Command::Intent(args) => run_intent(args).map(|()| 0),
@@ -1526,20 +1528,22 @@ fn run_graph(args: GraphArgs) -> Result<i32> {
     Ok(if graph.warnings.is_empty() { 0 } else { 4 })
 }
 
-fn run_sessions(args: SessionsArgs) -> Result<()> {
+/// Exit code 4 when part of the listing could not be read
+/// ([`sessions::SessionsReport::whole`]): it is printed all the same.
+fn run_sessions(args: SessionsArgs) -> Result<i32> {
     let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
     // One git process names the root and the folders every worktree shares,
     // so the other worktrees can be seen.
     let discovered = (!args.outside_repos).then(|| git::locate(&runner, &cwd));
     let outside = matches!(discovered, None | Some(Err(ToimijaError::NotGitRepo)));
-    let print = |report: &sessions::SessionsReport, empty: &str| -> Result<()> {
+    let print = |report: &sessions::SessionsReport, empty: &str| -> Result<i32> {
         if args.json {
             println!("{}", serde_json::to_string_pretty(report)?);
         } else {
             print!("{}", sessions::render_text(report, empty));
         }
-        Ok(())
+        Ok(if report.whole() { 0 } else { 4 })
     };
     if outside {
         // Sessions `run` opened outside any repository. Reading them never

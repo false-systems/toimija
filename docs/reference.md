@@ -633,6 +633,12 @@ signals its own agent, when `run` itself is told to stop.
   reports how much of the marker scan succeeded, across every worktree and
   the sessions outside any repository; an unreadable marker is named in the
   warnings, never silently dropped.
+- A listing that is not the whole picture is printed all the same, in text
+  and JSON, and the exit code is 4: a marker or a worktree's sessions that
+  could not be read, sessions outside any repository that could not be read
+  (`coverage` is then `degraded`), or finished worktrees that could not all
+  be worked out (a warning says so). Outside a repository and with
+  `--outside-repos` too. A whole listing exits 0.
 - Outside a repository, or with `--outside-repos`, `sessions` lists the
   sessions opened outside any repository, and says so. That listing is as it
   was: no `work` and no `elsewhere`.
@@ -1155,8 +1161,9 @@ Global options: `-v` and `-vv` for more log detail, `-q` for none,
 `--log-format text|json`, and `--no-color`. Logs go to stderr and command
 output goes to stdout. Text logs are coloured only when stderr is a terminal,
 and never with `--no-color` or a non-empty `NO_COLOR`. When toimija cannot do
-what was asked, it says why once, on stderr, and exits 1; otherwise `run`
-exits with its agent's status. `-v` also logs when each command starts and
+what was asked, it says why once, on stderr, and exits 1. When `sessions`,
+`graph` or `side --once` could read only part of what it shows, it prints it
+and exits 4. `run` exits with its agent's status. `-v` also logs when each command starts and
 finishes. A command run in a folder that has been deleted, such as
 a removed worktree, says so and names the folder.
 

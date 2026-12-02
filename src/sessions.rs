@@ -196,6 +196,10 @@ pub struct SessionsReport {
     /// cannot be known whole when it cannot ([`Held`]).
     #[serde(skip)]
     pub held: Held,
+    /// The finished worktrees could not all be worked out; a warning says
+    /// why.
+    #[serde(skip)]
+    pub finished_partial: bool,
 }
 
 /// The folders sessions use or name in their declared scope: a worktree
@@ -241,9 +245,17 @@ impl SessionsReport {
                 severity: Severity::Warning,
                 message,
             });
+            self.finished_partial = true;
         }
         self.finished_worktrees = finished.worktrees;
         self
+    }
+
+    /// Whether every part of the listing was read: every session marker and
+    /// worktree (`coverage`), and the finished worktrees. A listing that is
+    /// not whole is still printed, and `sessions` exits 4.
+    pub fn whole(&self) -> bool {
+        self.coverage.status == crate::coverage::CoverageStatus::Available && !self.finished_partial
     }
 }
 
@@ -281,6 +293,7 @@ pub fn report(runner: &dyn CommandRunner, root: &Path) -> Result<SessionsReport>
         elsewhere: Vec::new(),
         by_work: false,
         held,
+        finished_partial: false,
     })
 }
 
@@ -457,6 +470,7 @@ pub fn clone_report(
         elsewhere,
         by_work: true,
         held,
+        finished_partial: false,
     })
 }
 
@@ -1747,6 +1761,7 @@ mod tests {
             elsewhere: Vec::new(),
             by_work: true,
             held: Held::default(),
+            finished_partial: false,
         };
         let text = render_text(&report, "No open sessions here.");
         assert!(

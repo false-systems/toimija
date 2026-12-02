@@ -49,10 +49,20 @@ fn sessions_json(repo: &Path) -> serde_json::Value {
 }
 
 fn sessions_json_with(repo: &Path, state: &Path) -> serde_json::Value {
+    sessions_json_exiting(repo, state, 0)
+}
+
+/// `sessions --json` that could not read everything: printed all the same,
+/// and exit 4.
+fn partial_sessions_json(repo: &Path, state: &Path) -> serde_json::Value {
+    sessions_json_exiting(repo, state, 4)
+}
+
+fn sessions_json_exiting(repo: &Path, state: &Path, code: i32) -> serde_json::Value {
     let assert = toimija_at(repo, state)
         .args(["sessions", "--json"])
         .assert()
-        .success();
+        .code(code);
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
     serde_json::from_str(&stdout).expect("sessions --json must emit valid JSON")
 }
@@ -175,6 +185,52 @@ fn a_session_whose_process_is_gone_is_not_listed() {
     assert!(temp.path().join(".toimija/sessions/100-1").exists());
 }
 
+/// A listing that could not read every session marker, or every worktree's
+/// sessions, is not the whole picture: it is still printed, in text and in
+/// JSON, and the exit code is 4, in a repository and outside any. A whole
+/// one exits 0.
+#[test]
+fn a_partial_listing_exits_4() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    write_marker(temp.path(), "100-1", &live_marker("100-1", "ship it", 0));
+    let code = |dir: &Path, args: &[&str]| {
+        let output = toimija_at(dir, state.path()).args(args).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    assert_eq!(code(temp.path(), &["sessions"]).0, Some(0));
+    assert_eq!(code(temp.path(), &["sessions", "--json"]).0, Some(0));
+
+    write_marker(temp.path(), "100-2", "{corrupt");
+    let (exit, text) = code(temp.path(), &["sessions"]);
+    assert_eq!(exit, Some(4), "{text}");
+    assert!(text.contains("ship it"), "{text}");
+    let (exit, json) = code(temp.path(), &["sessions", "--json"]);
+    assert_eq!(exit, Some(4), "{json}");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["coverage"]["status"], "degraded");
+    assert_eq!(value["sessions"][0]["id"], "100-1");
+
+    // Outside any repository: the state directory's markers.
+    let outside = tempfile::tempdir().unwrap();
+    assert_eq!(code(outside.path(), &["sessions", "--json"]).0, Some(0));
+    write_marker(state.path(), "100-3", "{corrupt");
+    for args in [
+        &["sessions"][..],
+        &["sessions", "--json"],
+        &["sessions", "--outside-repos"],
+    ] {
+        assert_eq!(code(outside.path(), args).0, Some(4), "{args:?}");
+    }
+}
+
 #[test]
 fn a_malformed_sibling_marker_is_visible_not_silent() {
     if !git_available() {
@@ -187,7 +243,8 @@ fn a_malformed_sibling_marker_is_visible_not_silent() {
     // produce a warning naming the file — never shrink the listing silently.
     write_marker(temp.path(), "100-2", "{corrupt");
 
-    let value = sessions_json(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    let value = partial_sessions_json(temp.path(), state.path());
     assert_eq!(value["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(value["coverage"]["status"], "degraded");
     assert!(
@@ -205,9 +262,12 @@ fn a_malformed_sibling_marker_is_visible_not_silent() {
         "the malformed sibling must be named in the warnings"
     );
 
-    // The default text listing shows the same blind spot.
-    let state = tempfile::tempdir().unwrap();
-    let stdout = sessions_text(temp.path(), state.path());
+    // The default text listing shows the same blind spot, and exits 4 too.
+    let assert = toimija_at(temp.path(), state.path())
+        .arg("sessions")
+        .assert()
+        .code(4);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
     assert!(stdout.contains("session marker unreadable"));
     assert!(stdout.contains("100-2"));
 }
@@ -325,6 +385,15 @@ fn toimija_out(dir: &Path, args: &[&str]) -> String {
 
 /// The same, with sessions outside any repository read from `state`.
 fn toimija_out_with(dir: &Path, args: &[&str], state: &Path) -> String {
+    toimija_out_exiting(dir, args, state, 0)
+}
+
+/// The same, for a listing that could not read everything: exit 4.
+fn partial_out_with(dir: &Path, args: &[&str], state: &Path) -> String {
+    toimija_out_exiting(dir, args, state, 4)
+}
+
+fn toimija_out_exiting(dir: &Path, args: &[&str], state: &Path, code: i32) -> String {
     let home = tempfile::tempdir().unwrap();
     let assert = Command::cargo_bin("toimija")
         .unwrap()
@@ -336,7 +405,7 @@ fn toimija_out_with(dir: &Path, args: &[&str], state: &Path) -> String {
         .env_remove("TOIMIJA_SESSION")
         .args(args)
         .assert()
-        .success();
+        .code(code);
     String::from_utf8(assert.get_output().stdout.clone()).unwrap()
 }
 
@@ -669,7 +738,7 @@ fn a_worktree_a_session_names_is_never_offered_for_removal() {
 
     write_marker(&state, "100-3", "{corrupt");
     let value: serde_json::Value =
-        serde_json::from_str(&toimija_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
+        serde_json::from_str(&partial_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
     assert!(value.get("finished_worktrees").is_none(), "{value:#}");
     assert_eq!(value["coverage"]["status"], "degraded", "{value:#}");
     let warnings = value["warnings"].to_string();
@@ -736,6 +805,41 @@ fn a_session_scoped_to_a_parent_folder_holds_every_worktree_under_it() {
     assert!(value.get("finished_worktrees").is_none(), "{value:#}");
 }
 
+/// Finished worktrees that could not all be worked out are part of the
+/// listing not read: a warning says so and the exit code is 4, though every
+/// session marker was read.
+#[test]
+fn finished_worktrees_not_all_worked_out_exit_4() {
+    if !git_available() {
+        return;
+    }
+    let (_temp, root, repo) = finished_scenario();
+    let state = root.join("state");
+    // `git status` cannot read a candidate's index.
+    fs::write(repo.join(".git/worktrees/gone/index"), "not an index").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(&repo)
+        .envs(common::scenarios::HERMETIC_GIT_ENV)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("TOIMIJA_STATE_DIR", &state)
+        .env_remove("TOIMIJA_SESSION")
+        .args(["sessions", "--json"])
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["coverage"]["status"], "available", "{value:#}");
+    assert!(
+        value["warnings"]
+            .to_string()
+            .contains("finished worktrees not all worked out"),
+        "{value:#}"
+    );
+    assert_eq!(output.status.code(), Some(4), "{value:#}");
+}
+
 /// Another worktree whose sessions cannot be read is a gap in the listing,
 /// never a failure of the command: `sessions` and `enter` in the main
 /// working copy still answer, and say what they could not read.
@@ -753,7 +857,7 @@ fn an_unreadable_worktree_is_a_gap_not_a_failure() {
     fs::write(linked.join(".toimija/sessions"), "not a folder").unwrap();
     let state = root.join("state");
 
-    let value = sessions_json_with(&repo, &state);
+    let value = partial_sessions_json(&repo, &state);
     assert_eq!(value["coverage"]["status"], "degraded", "{value:#}");
     assert!(
         value["warnings"].to_string().contains(&format!(
@@ -781,7 +885,7 @@ fn an_unreadable_marker_anywhere_withholds_every_removal() {
     let state = root.join("state");
     write_marker(&repo, "100-9", "{corrupt");
     let value: serde_json::Value =
-        serde_json::from_str(&toimija_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
+        serde_json::from_str(&partial_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
     assert!(value.get("finished_worktrees").is_none(), "{value:#}");
     assert!(
         value["warnings"]
