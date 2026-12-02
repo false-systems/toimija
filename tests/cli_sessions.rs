@@ -735,3 +735,28 @@ fn an_unreadable_marker_anywhere_withholds_every_removal() {
     let packet = toimija_out_with(&repo, &["enter"], &state);
     assert!(!packet.contains("- finished worktrees:"), "{packet}");
 }
+
+/// A live session protects the worktree its marker is in, whatever the
+/// marker's own `worktree` field says, empty included.
+#[test]
+fn a_session_protects_the_worktree_its_marker_is_in() {
+    if !git_available() {
+        return;
+    }
+    let (_temp, root, repo) = finished_scenario();
+    let state = root.join("state");
+    let gone = root.join("wt/gone");
+    let mut marker: serde_json::Value =
+        serde_json::from_str(&marker_in("100-1", "codex", &gone, "here", &[])).unwrap();
+    marker["worktree"] = serde_json::json!("");
+    write_marker(&gone, "100-1", &marker.to_string());
+    let elsewhere_marker = marker_in("100-2", "codex", &root.join("unrelated"), "there", &[]);
+    write_marker(&root.join("wt/merged"), "100-2", &elsewhere_marker);
+    let value: serde_json::Value =
+        serde_json::from_str(&toimija_out_with(&repo, &["sessions", "--json"], &state)).unwrap();
+    let names: Vec<String> = listed(&value, &root)
+        .into_iter()
+        .map(|item| item.0)
+        .collect();
+    assert_eq!(names, ["gone-generated"], "{value:#}");
+}

@@ -106,6 +106,11 @@ pub struct SessionView {
     /// the one it started on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
+    /// The working copy its marker was found in: where `run` opened it,
+    /// whatever the marker's own `worktree` field says. `None` outside any
+    /// repository, and where no clone was read.
+    #[serde(skip)]
+    pub folder: Option<PathBuf>,
 }
 
 /// How a session beside this worktree's own was found.
@@ -289,6 +294,7 @@ pub fn clone_report(
         crate::work::git_dir_of(here).and_then(|git_dir| crate::work::branch_at(&git_dir));
     for view in &mut sessions {
         view.work = here_work.clone();
+        view.folder = Some(own.clone());
     }
 
     let mut elsewhere = Vec::new();
@@ -312,6 +318,7 @@ pub fn clone_report(
         unreadable.extend(scan.unreadable);
         for mut view in scan.views {
             view.work = copy.branch.clone();
+            view.folder = Some(canonical(&copy.dir));
             elsewhere.push(Elsewhere {
                 view,
                 found: Found::Worktree,
@@ -421,28 +428,51 @@ pub fn clone_report(
     })
 }
 
-/// The folders a session uses or names: its worktree, and each declared
-/// scope path, a relative one taken from its worktree and `~` from HOME.
+/// The folders a session uses or names: the working copy its marker is in,
+/// the folder its marker says it works in, and each declared scope path,
+/// resolved from where it works ([`resolve_scope`]).
 fn used_by(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
     let worktree = view.marker.worktree.trim();
-    let base = (!worktree.is_empty()).then(|| PathBuf::from(worktree));
+    let said = (!worktree.is_empty()).then(|| canonical(Path::new(worktree)));
+    let base = base_of(view);
+    let scoped = view
+        .marker
+        .scope
+        .iter()
+        .filter_map(move |scope| resolve_scope(scope, base.as_deref()));
+    view.folder.clone().into_iter().chain(said).chain(scoped)
+}
+
+/// Where a session works, for resolving its relative scope paths: the
+/// working copy its marker is in, else the folder its marker names.
+fn base_of(view: &SessionView) -> Option<PathBuf> {
+    let worktree = view.marker.worktree.trim();
+    view.folder
+        .clone()
+        .or_else(|| (!worktree.is_empty()).then(|| PathBuf::from(worktree)))
+}
+
+/// A declared scope path as a place on disk: `~` from HOME, a relative one
+/// taken from `base`, then [`canonical`]. `None` for a relative path with no
+/// base, or a blank one.
+fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
+    let scope = scope.trim();
+    if scope.is_empty() {
+        return None;
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let from = base.clone();
-    let scoped = view.marker.scope.iter().filter_map(move |scope| {
-        let scope = scope.trim();
-        let path = match (scope.strip_prefix('~'), &home) {
-            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-                home.join(rest.trim_start_matches('/'))
-            }
-            _ => PathBuf::from(scope),
-        };
-        if path.is_absolute() {
-            Some(path)
-        } else {
-            from.as_ref().map(|base| base.join(path))
+    let path = match (scope.strip_prefix('~'), &home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
         }
-    });
-    base.into_iter().chain(scoped).map(|path| canonical(&path))
+        _ => PathBuf::from(scope),
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        base?.join(path)
+    };
+    Some(canonical(&path))
 }
 
 /// The path with symlinks and `..` resolved where it exists; else with `.`
@@ -514,6 +544,7 @@ fn read_views(runner: &dyn CommandRunner, root: &Path) -> Result<Views> {
             liveness,
             pid_check,
             work: None,
+            folder: None,
         });
     }
     // Stable order: newest first by start time, then id.
@@ -1465,6 +1496,7 @@ mod tests {
             liveness,
             pid_check: PidCheck::Unknown,
             work: None,
+            folder: None,
         }
     }
 
