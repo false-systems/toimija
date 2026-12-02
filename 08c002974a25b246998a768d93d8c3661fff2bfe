@@ -1,0 +1,43 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "08c002974a25b246998a768d93d8c3661fff2bfe",
+  "head": "eebc0e9dd95bb2a6f0895c8bdae29ff2dad84f58",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/land.rs:89 — A valid pattern with several separated `**` segments can make `toimija enter` and `toimija run` spend combinatorial time matching a deep changed path that fails near the end of the pattern."
+    },
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:701 — `graph --base <feature-branch>` hides that branch’s pending approval even when sykli says it needs approval to land on the default branch."
+    },
+    {
+      "level": "blocking",
+      "text": "src/graph.rs:708 — Approval is joined by branch name alone, so a branch that moves between the Git snapshot and the sykli query can display the new commit’s approval on the old commit."
+    },
+    {
+      "level": "blocking",
+      "text": "sykli.json:367 — The approval rules omit `src/land.rs` and `src/validate.rs`, so a later change to the validation packet’s landing fields or semantics can pass the hook without the human approval required for changes to machine-readable contracts."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796219001,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.13.1/bin/node",
+      "sha256": "a56388d53be92f39c69f60e25f18ef2d6c84b9692c67ac03fe4f9f208c40c208"
+    }
+  }
+}
