@@ -138,7 +138,11 @@ push. Fix what it found and commit, or a person overrules it at a terminal
 with `sykli review --overrule "<why>"`. An agent cannot overrule. A reviewer
 that is missing or gives no verdict is no review, never a pass.
 
-Landing is a plain push to main, so it is a person's decision when to do it.
+Landing is a plain push to main. A routine change (docs, tests, or a fix in
+one repository that keeps its contracts) lands once sykli has proven it and a
+review has checked what the pull request claims against the code. A change to
+anything another tool reads, to agent instructions or knowledge, or to
+security, and anything that cannot be undone, waits for a person's word.
 The hook you installed lets it through only when the commit is proven,
 reviewed against the main it lands on, and on top of it, and it shares both
 records with the remote before the branch moves:
@@ -240,7 +244,7 @@ where the session ran.
 toimija run claude        # start an agent as a session
 sykli run                 # prove the commit
 sykli review              # a fresh agent reads the change
-git push origin HEAD:main # put it on main, when you decide to
+git push origin HEAD:main # land it: routine once proven and reviewed, the rest on a person's word
 sykli status              # every branch: proven, reviewed
 toimija sessions          # who is working where, and why
 ```
