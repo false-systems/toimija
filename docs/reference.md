@@ -1031,7 +1031,10 @@ workspace folder or any of its repositories:
   line of it in the first view and all of it in view `4`: a gate that failed, with the
   task that failed where sykli names it (`toimija: clippy failed on
   feat/x`), a review that blocks, knowledge with errors, proposals waiting, rules ohjaa flagged.
-  With nothing it says so.
+  In view `4`, what could not be read follows with a `?`: ohjaa not asked
+  yet, not installed or its summary not understood, a repository git or
+  sykli did not answer for. It says `✓ nothing right now` only when nothing
+  needs you and everything it rests on was read.
 - `HERE` shows when your shell is in a working copy with files changed and
   not committed, and names them, from `git status --porcelain`, asked
   when you change directory and every twenty seconds.

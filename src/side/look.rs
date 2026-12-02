@@ -1321,8 +1321,8 @@ fn failed_said(name: &str, tasks: &[String], branch: &str) -> String {
 }
 
 /// What needs a person now, the most pressing first, in plain sentences:
-/// a gate that failed, a review that blocks, knowledge that waits. With
-/// nothing to say it says so, so an empty card is never a question.
+/// a gate that failed, a review that blocks, knowledge that waits. Only what
+/// was read: what was not is [`unread`]'s.
 fn needs(
     view: Option<&View>,
     graph: Option<Picked<'_>>,
@@ -1419,7 +1419,33 @@ pub fn needs_line(
     ))
 }
 
-/// Everything that needs a person, each in full, for the last view.
+/// What the card rests on that was not read: a repository git or sykli did
+/// not answer for, the repositories not asked yet, ohjaa not asked, not
+/// read or not understood. With any, quiet cannot be said.
+fn unread(view: Option<&View>, facts: Option<&Facts>) -> Vec<String> {
+    let mut unread = Vec::new();
+    match view {
+        None => unread.push("the repositories are not read".to_string()),
+        Some(view) => unread.extend(
+            view.warnings
+                .iter()
+                .map(|warning| format!("not read: {warning}")),
+        ),
+    }
+    match facts.map(|facts| &facts.knowledge) {
+        None => unread.push("asking ohjaa…".to_string()),
+        Some(Err(why)) => unread.push(format!("not read: {why}")),
+        Some(Ok(told)) if counts_from(&told.summary).is_none() => {
+            unread.push("ohjaa's summary not understood".to_string());
+        }
+        Some(Ok(_)) => {}
+    }
+    unread
+}
+
+/// Everything that needs a person, each in full, for the last view; then
+/// what could not be read, so that "nothing right now" is said only when
+/// everything it rests on was read.
 pub fn needs_you(
     view: Option<&View>,
     graph: Option<Picked<'_>>,
@@ -1440,6 +1466,21 @@ pub fn needs_you(
     }
     if count > 6 {
         rows.push(Text::of(Tone::Dim, format!("  … {} more", count - 6)));
+    }
+    let unread = unread(view, facts);
+    for gap in unread.iter().take(3) {
+        for (at, line) in crate::project::wrap(gap, "", inner.saturating_sub(2))
+            .into_iter()
+            .enumerate()
+        {
+            rows.push(Text::of(Tone::Warn, if at == 0 { "? " } else { "  " }).add(Tone::Dim, line));
+        }
+    }
+    if unread.len() > 3 {
+        rows.push(Text::of(
+            Tone::Dim,
+            format!("  … {} more not read", unread.len() - 3),
+        ));
     }
     if rows.is_empty() {
         rows.push(Text::of(Tone::Good, "✓ ").add(Tone::Dim, "nothing right now"));
@@ -2064,6 +2105,8 @@ mod tests {
                 "│ • alpha: a review blocks feat/one  │",
                 "│ • alpha: clippy, test failed on    │",
                 "│   origin/main                      │",
+                // ohjaa was not asked here: said, never taken as quiet.
+                "│ ? asking ohjaa…                    │",
                 "╰────────────────────────────────────╯",
             ]
         );
@@ -2279,14 +2322,70 @@ mod tests {
             "with nothing to say there is no line"
         );
         // Quiet is said, and so is not confused with not asked yet.
-        let quiet = plain(&needs_you(
-            Some(&view(vec![row("beta", "main", Some("proven"))])),
-            None,
-            None,
-            38,
-        ));
+        let calm = view(vec![row("beta", "main", Some("proven"))]);
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        let quiet = plain(&needs_you(Some(&calm), None, Some(&read), 38));
         assert_eq!(quiet[0], "╭─ NEEDS YOU ────────────────────────╮");
         assert_eq!(quiet[1], "│ ✓ nothing right now                │");
+    }
+
+    #[test]
+    fn what_was_not_read_is_never_said_to_need_nothing() {
+        let calm = view(vec![row("beta", "main", Some("proven"))]);
+        let all_clear = "│ ✓ nothing right now                │".to_string();
+        // ohjaa not asked yet.
+        let lines = plain(&needs_you(Some(&calm), None, None, 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? asking ohjaa…                    │");
+        // ohjaa not there, or its summary not understood.
+        let absent = Facts {
+            agents: Err("vessa is not installed".to_string()),
+            knowledge: Err("ohjaa is not installed".to_string()),
+        };
+        let lines = plain(&needs_you(Some(&calm), None, Some(&absent), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? not read: ohjaa is not installed │");
+        let odd = Facts {
+            agents: Err(String::new()),
+            knowledge: Ok(tools::Knowledge {
+                summary: "all is well".to_string(),
+                flags: Vec::new(),
+            }),
+        };
+        let lines = plain(&needs_you(Some(&calm), None, Some(&odd), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? ohjaa's summary not understood   │");
+        // sykli or git not read for a repository, and the repositories not
+        // read at all.
+        let mut partial = calm.clone();
+        partial
+            .warnings
+            .push("beta: sykli is not installed".to_string());
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        let lines = plain(&needs_you(Some(&partial), None, Some(&read), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? not read: beta: sykli is not     │");
+        let lines = plain(&needs_you(None, None, Some(&read), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? the repositories are not read    │");
+        // What needs a person still comes first, and what was not read
+        // after it.
+        let mut failed = view(vec![row("alpha", "feat/x", Some("failed"))]);
+        failed
+            .warnings
+            .push("beta: sykli is not installed".to_string());
+        let lines = plain(&needs_you(Some(&failed), None, Some(&read), 38));
+        assert_eq!(lines[0], "╭─ NEEDS YOU ──────────────────── 1 ─╮");
+        assert_eq!(lines[1], "│ • alpha: the gate failed on feat/x │");
+        assert_eq!(lines[2], "│ ? not read: beta: sykli is not     │");
     }
 
     #[test]
