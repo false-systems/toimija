@@ -459,6 +459,13 @@ the gate. Only `validation.gate` changes it: `gate: false` names no gate, and
 a string names that command instead, for example `mise exec -- sykli …`. A
 blank string is refused when the configuration loads.
 
+Where the clone's hooks folder (`.git/hooks/pre-push`, in the common git
+dir) holds sykli's pre-push hook, a push to the default branch needs a review
+that is not blocking as well as the gate's receipt, so the plan names the
+step after the gate, `- then: sykli review`, and the JSON gate has `review:
+"sykli review"`. It is read from that one file; a hook elsewhere
+(`core.hooksPath`) is not seen.
+
 **The focused tier** is derived from the changed surface. In a Rust repository
 it maps changed `.rs` files to the crate that owns them and prints `cargo test
 -p <crate>`. In an Elixir umbrella it maps changed files to their app and

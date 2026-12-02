@@ -15,6 +15,15 @@ pub const SYKLI_CONTRACT: &str = "sykli.json";
 /// running checks and keeping receipts is Sykli's.
 pub const SYKLI_GATE: &str = "mkdir -p .sykli && sykli run sykli.json --json > .sykli/receipt.json && sykli verify .sykli/receipt.json --contract sykli.json";
 
+/// The step after the gate where landing needs a review: named, never run.
+pub const SYKLI_REVIEW: &str = "sykli review";
+
+/// What sykli's pre-push hook runs, by which it is known in a hooks folder.
+const SYKLI_PRE_PUSH: &str = "sykli hook pre-push";
+
+/// A hook larger than this is not read.
+const HOOK_READ_CAP: u64 = 64 * 1024;
+
 /// A contract larger than this is not read for its task names; the gate is
 /// still named.
 const SYKLI_CONTRACT_READ_CAP: u64 = 1024 * 1024;
@@ -51,6 +60,27 @@ pub struct DeclaredGate {
     /// The task names the contract declares, in file order. Empty when the
     /// contract could not be read; a note then says why.
     pub tasks: Vec<String>,
+    /// The step after the gate, `sykli review`, where the clone's hooks
+    /// folder holds sykli's pre-push hook, which refuses a push to the
+    /// default branch without a review that is not blocking. Absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+}
+
+/// Whether the clone whose common git dir is `common` keeps sykli's pre-push
+/// hook in its hooks folder (`sykli hook install --pre-push` writes it
+/// there): then landing needs a review as well as the gate. One bounded
+/// file read; no git process.
+pub fn review_needed(common: &Path) -> bool {
+    use std::io::Read as _;
+    let mut hook = String::new();
+    std::fs::File::open(common.join("hooks/pre-push"))
+        .and_then(|file| file.take(HOOK_READ_CAP).read_to_string(&mut hook))
+        .is_ok()
+        && hook
+            .lines()
+            .any(|line| !line.trim_start().starts_with('#') && line.contains(SYKLI_PRE_PUSH))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,6 +199,9 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             contract: SYKLI_CONTRACT.to_string(),
             command,
             tasks,
+            // Where landing needs a review is known from the clone's hooks
+            // folder: `context::work_out` names it.
+            review: None,
         }),
         notes,
     )

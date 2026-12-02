@@ -400,6 +400,65 @@ fn a_handover_whose_branch_was_deleted_says_so() {
     assert!(work("feat/kept").get("branch_deleted").is_none());
 }
 
+/// Where sykli's pre-push hook is installed in the clone, a push to the
+/// default branch needs a review as well as the gate: the validation plan
+/// names `sykli review` as the step after it, in every worktree. Without
+/// that hook, or with another pre-push hook, it names none.
+#[test]
+fn the_plan_names_sykli_review_where_sykli_s_pre_push_hook_asks_for_one() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    fs::write(
+        repo.join("sykli.json"),
+        r#"{"schema": "sykli-contract.v1", "tasks": [{"name": "test", "run": "true", "inputs": []}]}"#,
+    )
+    .unwrap();
+    run_git(&repo, &["add", "sykli.json"]);
+    run_git(&repo, &["commit", "-q", "-m", "gate"]);
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat/x", "../linked"],
+    );
+    let review = |dir: &Path| {
+        let (ok, text, stderr) = toimija_in(dir, &["enter"]);
+        assert!(ok, "{stderr}");
+        assert!(text.contains("### Gate (sykli.json)\n"), "{text}");
+        let (_, json, _) = toimija_in(dir, &["enter", "--json"]);
+        let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+        (text, packet["validation_plan"]["gate"]["review"].clone())
+    };
+    let named = "- then: sykli review (sykli's pre-push hook refuses a push to the default branch without a review that is not blocking)\n";
+
+    let (text, field) = review(&repo);
+    assert!(!text.contains("sykli review"), "{text}");
+    assert!(field.is_null(), "{field}");
+
+    let hook = repo.join(".git/hooks/pre-push");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    let (text, field) = review(&repo);
+    assert!(!text.contains("sykli review"), "{text}");
+    assert!(field.is_null(), "{field}");
+
+    fs::write(
+        &hook,
+        "#!/bin/sh\n# Installed by `sykli hook install`; the check lives in sykli.\nexec sykli hook pre-push \"$@\"\n",
+    )
+    .unwrap();
+    for dir in [&repo, &root.join("linked")] {
+        let (text, field) = review(dir);
+        let gate = &text[text.find("### Gate (sykli.json)\n").unwrap()..];
+        assert!(gate.contains(named), "{text}");
+        assert_eq!(field, "sykli review");
+    }
+}
+
 /// A detached HEAD is no work: a handover there is refused and nothing is
 /// written. A branch with no commit yet is a work.
 #[test]

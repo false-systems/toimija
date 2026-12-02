@@ -164,6 +164,14 @@ pub fn render_validation_plan(plan: &ValidationPlan) -> String {
         } else {
             writeln!(&mut output, "- tasks: {}", gate.tasks.join(", ")).unwrap();
         }
+        if let Some(review) = &gate.review {
+            writeln!(
+                &mut output,
+                "- then: {review} (sykli's pre-push hook refuses a push to the default branch \
+                 without a review that is not blocking)"
+            )
+            .unwrap();
+        }
     }
     if !plan.focused.is_empty() {
         write_h3(&mut output, "Focused (from changed surface)");
