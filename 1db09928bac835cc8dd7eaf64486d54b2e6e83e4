@@ -1,0 +1,39 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "1db09928bac835cc8dd7eaf64486d54b2e6e83e4",
+  "head": "ed942e7495c2d8520f6f29e8414d3a15d7ed6ca7",
+  "base": "09ffb9ec1dbad85ed78311e9c3a69c37c57640c9",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "`src/graph.rs:707` When Sykli gives no answer or has no base, `graph --base feat/x` silently omits the unknown approval for `feat/x` because it treats the display base as Sykli’s landing base."
+    },
+    {
+      "level": "blocking",
+      "text": "`sykli.json:367` The approval rules omit `.toimija/repo.yaml` and `src/cli.rs`, so changes to the agent guidance in the packet or to the CLI code that emits the packet and `sessions --json` can land without the human approval the repository requires."
+    },
+    {
+      "level": "look",
+      "text": "`src/land.rs:240` When branch coverage is unavailable, the early return also drops the warning for a locally modified `sykli.json`, even though the working-tree change is known."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796219219,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v2",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.13.1/bin/node",
+      "sha256": "a56388d53be92f39c69f60e25f18ef2d6c84b9692c67ac03fe4f9f208c40c208"
+    }
+  }
+}
