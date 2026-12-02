@@ -708,41 +708,59 @@ fn committed_from(refs: &str) -> std::collections::HashMap<String, u64> {
 }
 
 /// The files changed and not committed in the working copy at `top`, as
-/// `git status --porcelain` lists them. Without Git's optional index-refresh
-/// lock, as `enter` and `graph` read: an agent committing there may hold it.
+/// `git status --porcelain` lists them, every untracked file on its own as
+/// the packet counts them. Without Git's optional index-refresh lock, as
+/// `enter` and `graph` read: an agent committing there may hold it.
 fn changed_in(runner: &impl CommandRunner, top: &Path) -> Result<Vec<String>, String> {
     let output = runner
-        .run(
-            top,
-            "git",
-            &["--no-optional-locks", "status", "--porcelain"],
-        )
+        .run(top, "git", &CHANGED_IN)
         .map_err(|error| format!("git could not be run: {error}"))?;
     if output.status != 0 {
         return Err(format!("git status failed (exit {})", output.status));
     }
-    Ok(work_lines(&String::from_utf8_lossy(&output.stdout)))
+    Ok(work_lines(&output.stdout))
 }
 
-/// The lines of `git status --porcelain` output whose path is the
-/// repository's work: not Toimija's or sykli's own files, which the packet
-/// does not count either ([`crate::git::is_work`]). A rename is read by the
-/// path it now has.
-fn work_lines(porcelain: &str) -> Vec<String> {
-    porcelain
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter(|line| {
-            let path = line.get(3..).unwrap_or_default();
-            let path = path.rsplit_once(" -> ").map_or(path, |(_, to)| to);
-            let path = path
-                .strip_prefix('"')
-                .and_then(|quoted| quoted.strip_suffix('"'))
-                .unwrap_or(path);
-            crate::git::is_work(Path::new(path))
-        })
-        .map(str::to_string)
-        .collect()
+/// [`changed_in`]'s one process. `-z`: paths as they are, and a rename's
+/// two paths apart, so no file name can pass for a rename.
+const CHANGED_IN: [&str; 6] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain",
+    "--untracked-files=all",
+    "-z",
+    "--",
+];
+
+/// The entries of `git status --porcelain -z` output whose path is the
+/// repository's work, a line each as `--porcelain` without `-z` shows them
+/// (`XY path`, a rename `XY from -> to`): not Toimija's or sykli's own
+/// files, which the packet does not count either ([`crate::git::is_work`]).
+/// A rename is read by the path it now has.
+fn work_lines(porcelain: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut entries = porcelain
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty());
+    while let Some(entry) = entries.next() {
+        let entry = String::from_utf8_lossy(entry);
+        let status = entry.get(..2).unwrap_or_default();
+        let path = entry.get(3..).unwrap_or_default();
+        // A rename or a copy is followed by the path it came from.
+        let from = status
+            .contains(['R', 'C'])
+            .then(|| entries.next())
+            .flatten()
+            .map(|from| String::from_utf8_lossy(from).into_owned());
+        if !crate::git::is_work(Path::new(path)) {
+            continue;
+        }
+        lines.push(match from {
+            Some(from) => format!("{status} {from} -> {path}"),
+            None => format!("{status} {path}"),
+        });
+    }
+    lines
 }
 
 /// `git status --porcelain` line by line, or why it could not be read.
@@ -1856,19 +1874,64 @@ mod tests {
     /// `.toimija/repo.yaml` is.
     #[test]
     fn here_lists_the_repository_s_work_and_not_tool_state() {
-        let porcelain = "?? .toimija/\n?? .sykli/\n M .toimija/repo.yaml\n M src/side.rs\n\
-                         R  old.rs -> .sykli/new.rs\nR  .sykli/a -> src/b.rs\n\
-                         ?? \"a b/.toimija/x\"\n?? .toimija.md\n";
+        let porcelain = [
+            "?? .toimija/sessions/1-1/session.json",
+            "?? .sykli/r.json",
+            " M .toimija/repo.yaml",
+            " M src/side.rs",
+            "R  .sykli/new.rs",
+            "old.rs",
+            "R  src/b.rs",
+            ".sykli/a",
+            "?? a b/.toimija/x",
+            "?? .toimija.md",
+            "?? a -> .sykli/file",
+            "",
+        ]
+        .join("\0");
+        let porcelain = porcelain.as_bytes();
         assert_eq!(
             work_lines(porcelain),
             [
                 " M .toimija/repo.yaml",
                 " M src/side.rs",
                 "R  .sykli/a -> src/b.rs",
-                "?? \"a b/.toimija/x\"",
+                "?? a b/.toimija/x",
                 "?? .toimija.md",
+                "?? a -> .sykli/file",
             ]
         );
+    }
+
+    /// HERE asks git as the packet does: every untracked file on its own, so
+    /// an untracked `.toimija/repo.yaml` is work though the rest of
+    /// `.toimija/` is not, and a file whose name holds ` -> ` is no rename.
+    #[test]
+    fn here_reads_git_as_the_packet_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(top)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HOME", top)
+                .status();
+            assert!(status.is_ok_and(|status| status.success()), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        for (path, text) in [
+            (".toimija/repo.yaml", "repo:\n  name: x\n"),
+            (".toimija/sessions/1-1/session.json", "{}"),
+            (".sykli/receipt.json", "{}"),
+            ("a -> .sykli/file", "an ordinary file"),
+        ] {
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), text).unwrap();
+        }
+        let mut lines = changed_in(&crate::command::ProcessCommandRunner, top).unwrap();
+        lines.sort();
+        assert_eq!(lines, ["?? .toimija/repo.yaml", "?? a -> .sykli/file"]);
     }
 
     /// The pane reads a working copy beside an agent that may be committing:
@@ -1889,7 +1952,7 @@ mod tests {
                 self.0.borrow_mut().push(argv);
                 Ok(crate::command::CommandOutput {
                     status: 0,
-                    stdout: b" M src/main.rs\n".to_vec(),
+                    stdout: b" M src/main.rs\0".to_vec(),
                     stderr: Vec::new(),
                 })
             }
@@ -1901,7 +1964,15 @@ mod tests {
         );
         assert_eq!(
             runner.0.into_inner(),
-            [["git", "--no-optional-locks", "status", "--porcelain"]]
+            [[
+                "git",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "-z",
+                "--"
+            ]]
         );
     }
 
