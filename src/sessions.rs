@@ -483,42 +483,39 @@ fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
     Some(canonical(&path))
 }
 
-/// The path with symlinks and `..` resolved where it exists; else with `.`
-/// and `..` taken away by hand from its deepest part that exists, so two
-/// spellings of one folder compare equal.
+/// The path with symlinks and `..` resolved as the file system would: each
+/// part that exists is resolved before the `..` after it is taken (so
+/// `link/..` is the folder above where `link` points), and the parts past
+/// the last one that exists are taken as written. Two spellings of one place
+/// compare equal.
 fn canonical(path: &Path) -> PathBuf {
+    use std::path::Component;
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
     let mut out = PathBuf::new();
+    // How many parts at the end of `out` are not on disk: such a part is no
+    // symlink, so a `..` after it takes it away as written.
+    let mut unreal = 0usize;
     for component in path.components() {
         match component {
-            std::path::Component::ParentDir => {
+            Component::Prefix(_) | Component::RootDir => out.push(component),
+            Component::CurDir => {}
+            Component::ParentDir => {
                 out.pop();
+                unreal = unreal.saturating_sub(1);
             }
-            std::path::Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    // The longest part that exists is resolved; the rest kept as written.
-    let mut base = out.clone();
-    let mut rest = Vec::new();
-    while !base.as_os_str().is_empty() {
-        if let Ok(real) = fs::canonicalize(&base) {
-            return rest
-                .iter()
-                .rev()
-                .fold(real, |acc: PathBuf, part| acc.join(part));
-        }
-        match (
-            base.file_name().map(|name| name.to_os_string()),
-            base.parent(),
-        ) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                base = parent.to_path_buf();
+            Component::Normal(name) => {
+                out.push(name);
+                if unreal > 0 {
+                    unreal += 1;
+                } else {
+                    match fs::canonicalize(&out) {
+                        Ok(resolved) => out = resolved,
+                        Err(_) => unreal = 1,
+                    }
+                }
             }
-            _ => break,
         }
     }
     out
@@ -1651,6 +1648,28 @@ mod tests {
         ];
         let warnings = overlap_warnings(&views);
         assert!(!has_message(&warnings, "overlapping scope"));
+    }
+
+    /// A path that does not exist yet is resolved as the file system would
+    /// resolve it: through a symlink before `..`, never `..` first.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_not_there_yet_is_resolved_through_its_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("a/real")).unwrap();
+        std::os::unix::fs::symlink(root.join("a/real"), root.join("link")).unwrap();
+        // `link/..` is `a`, where the link points, not the folder above it.
+        assert_eq!(
+            canonical(&root.join("link/../new/file")),
+            root.join("a/new/file")
+        );
+        assert_eq!(canonical(&root.join("link/new")), root.join("a/real/new"));
+        assert_eq!(
+            canonical(&root.join("gone/../a/./real")),
+            root.join("a/real")
+        );
+        assert_eq!(canonical(Path::new("/w/x/../y")), PathBuf::from("/w/y"));
     }
 
     /// A worktree the common git dir names but whose entry cannot be read
