@@ -325,6 +325,19 @@ pub fn clone_report(
         .into_iter()
         .map(|gap| format!("worktree not read: {gap}"))
         .collect();
+    // A git dir kept apart under another name does not say where its main
+    // working copy is; from anywhere but that copy, its sessions are unread.
+    if let Some(common) = common
+        && crate::work::main_copy_unnamed(common)
+        && crate::work::git_dir_of(here).map(|git_dir| canonical(&git_dir))
+            != Some(canonical(common))
+    {
+        gaps.push(format!(
+            "worktree not read: the main working copy of {} (a git dir not named .git does not \
+             say where it is)",
+            common.display()
+        ));
+    }
     if let Some(gap) = gaps.first() {
         held.unknown = Some(gap.clone());
     }
@@ -1678,6 +1691,57 @@ mod tests {
             root.join("a/real")
         );
         assert_eq!(canonical(Path::new("/w/x/../y")), PathBuf::from("/w/y"));
+    }
+
+    /// A git dir kept apart under another name than `.git` does not say
+    /// where its main working copy is: from a linked worktree, that copy's
+    /// sessions cannot be read, so the listing says so and offers no
+    /// removal. A bare clone has no main working copy, and nothing is
+    /// missing.
+    #[test]
+    fn a_main_copy_the_common_git_dir_cannot_name_is_a_gap() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let common = root.join("store/repo.git");
+        let linked = root.join("linked");
+        fs::create_dir_all(common.join("worktrees/linked")).unwrap();
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(common.join("config"), "[core]\n\tbare = false\n").unwrap();
+        fs::write(
+            common.join("worktrees/linked/gitdir"),
+            format!("{}\n", linked.join(".git").display()),
+        )
+        .unwrap();
+        fs::write(common.join("worktrees/linked/commondir"), "../..\n").unwrap();
+        fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", common.join("worktrees/linked").display()),
+        )
+        .unwrap();
+        let listing = |here: &Path| {
+            clone_report(
+                &crate::command::ProcessCommandRunner,
+                here,
+                Some(&common),
+                &Outside::Skipped,
+            )
+            .unwrap()
+        };
+        let from_linked = listing(&linked);
+        assert!(from_linked.held.unknown.is_some(), "{from_linked:?}");
+        assert_eq!(
+            from_linked.coverage.status,
+            crate::coverage::CoverageStatus::Degraded
+        );
+        // A bare clone: no main working copy to miss.
+        fs::write(common.join("config"), "[core]\n\tbare = true\n").unwrap();
+        let bare = listing(&linked);
+        assert!(bare.held.unknown.is_none(), "{bare:?}");
+        assert_eq!(
+            bare.coverage.status,
+            crate::coverage::CoverageStatus::Available
+        );
     }
 
     /// A worktree the common git dir names but whose entry cannot be read

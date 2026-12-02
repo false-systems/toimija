@@ -1251,7 +1251,9 @@ Known limits of what it does:
   enter` again for the state now.
 - The clone's worktrees are read from its common git dir. A main working copy
   whose git dir is not named `.git` (`git clone --separate-git-dir`) is not
-  named there, so its sessions are seen only from inside it.
+  named there, so its sessions are seen only from inside it; from its other
+  worktrees the listing says they were not read, and offers no worktree for
+  removal.
 - A handover's file name is its branch, encoded. A branch whose encoded name
   is longer than the file system allows has no handover: `handover` fails
   and leaves none.

@@ -309,6 +309,24 @@ pub fn checkouts(common: &Path) -> (Vec<Checkout>, Vec<String>) {
     (copies, gaps)
 }
 
+/// Whether the clone whose common git dir is `common` has a main working
+/// copy that `common` cannot name: a git dir kept apart under another name
+/// than `.git` (`git clone --separate-git-dir`) that is not bare. Read from
+/// its `config` file.
+pub fn main_copy_unnamed(common: &Path) -> bool {
+    let resolved = fs::canonicalize(common).ok();
+    let common = resolved.as_deref().unwrap_or(common);
+    if common.file_name().is_some_and(|name| name == ".git") {
+        return false;
+    }
+    let config = fs::read_to_string(common.join("config")).unwrap_or_default();
+    let bare = config.lines().any(|line| {
+        let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        line.eq_ignore_ascii_case("bare=true")
+    });
+    !bare
+}
+
 /// A session on a work, as a listing of works names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkSession {
