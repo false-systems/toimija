@@ -766,12 +766,27 @@ fn work_lines(porcelain: &[u8]) -> Vec<String> {
         if !crate::git::is_work(Path::new(path)) {
             continue;
         }
+        let path = shown(path);
         lines.push(match from {
-            Some(from) => format!("{status} {from} -> {path}"),
+            Some(from) => format!("{status} {} -> {path}", shown(&from)),
             None => format!("{status} {path}"),
         });
     }
     lines
+}
+
+/// A file name as the pane shows it: each control character written as an
+/// escape (`\n`, `\u{1b}`), so a name can never act on the terminal.
+fn shown(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// `git status --porcelain` line by line, or why it could not be read.
@@ -1926,6 +1941,22 @@ mod tests {
                 "?? .toimija.md",
                 "?? a -> .sykli/file",
             ]
+        );
+    }
+
+    /// A file name is shown, never obeyed: control characters in it (a
+    /// newline, an escape sequence) are written as escapes, so no name can
+    /// move the cursor, colour the pane or break its lines.
+    #[test]
+    fn here_shows_a_file_name_s_control_characters_as_escapes() {
+        let lines = work_lines(b"?? a\x1b[2Jb\nc\tz.rs\0R  new\x07.rs\0old\r.rs\0");
+        assert_eq!(
+            lines,
+            ["?? a\\u{1b}[2Jb\\nc\\tz.rs", "R  old\\r.rs -> new\\u{7}.rs"]
+        );
+        assert!(
+            lines.iter().all(|line| !line.chars().any(char::is_control)),
+            "{lines:?}"
         );
     }
 
