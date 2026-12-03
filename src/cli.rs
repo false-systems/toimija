@@ -1458,8 +1458,8 @@ fn run_side(args: SideArgs) -> Result<i32> {
             workspace::WORKSPACE_PATH
         );
     };
-    let project = match args.project {
-        Some(name) => Some(name),
+    let project = match args.project.as_deref() {
+        Some(name) => Some(name.to_owned()),
         None => crate::side::session_project(
             &runner,
             &root,
@@ -1478,14 +1478,16 @@ fn run_side(args: SideArgs) -> Result<i32> {
             Some(terminal) => (Some(terminal.tty), None),
             None => (crate::side::own_tty(), parent_shell()),
         };
-        return match crate::side::opener(
-            &exe,
-            &cwd,
-            project.as_deref(),
-            &env,
-            tty.as_deref(),
-            follow,
-        ) {
+        // A project a session told us is named to the pane only when the pane
+        // cannot work it out itself: the Ghostty shortcut's pane runs without
+        // the session's environment. A pane opened from a shell recomputes it
+        // from that shell's environment and keeps following the shell.
+        let pane_project = if args.focused {
+            project.as_deref()
+        } else {
+            args.project.as_deref()
+        };
+        return match crate::side::opener(&exe, &cwd, pane_project, &env, tty.as_deref(), follow) {
             Ok((program, arguments)) => {
                 let status = std::process::Command::new(&program)
                     .args(&arguments)

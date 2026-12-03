@@ -1805,19 +1805,25 @@ mod tests {
     /// same way the rest of Toimija does.
     #[test]
     fn a_scope_path_resolves_home_and_relative() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap();
+        let under = folder.join("repo");
+        fs::create_dir_all(&under).unwrap();
+        assert_eq!(resolve_scope("repo", Some(&folder)), Some(under));
+
+        // `~` is the home folder. Nothing is written under it: a path that
+        // does not exist is kept as written, so a read-only home is enough.
         let Some(home) = std::env::var_os("HOME")
             .map(PathBuf::from)
             .and_then(|home| home.canonicalize().ok())
         else {
             return;
         };
-        let temp = tempfile::tempdir_in(&home).unwrap();
-        let folder = temp.path().canonicalize().unwrap();
-        let under = folder.join("repo");
-        fs::create_dir_all(&under).unwrap();
-        let tilde = format!("~/{}", under.strip_prefix(&home).unwrap().display());
-        assert_eq!(resolve_scope(&tilde, None), Some(under.clone()));
-        assert_eq!(resolve_scope("repo", Some(&folder)), Some(under));
+        let name = format!("toimija-scope-test-{}", std::process::id());
+        assert_eq!(
+            resolve_scope(&format!("~/{name}"), None),
+            Some(home.join(&name))
+        );
     }
 
     /// A git dir kept apart under another name than `.git` does not say
