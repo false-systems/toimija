@@ -1,0 +1,37 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "22126451157ca1bc422a0c07373bfc0c042f5014",
+  "head": "a2ce90fa5e0362827b5400ff7c88d0ce2c6b58c4",
+  "base": "11c0ec858be75ec76397abfa59f82a0f912a972e",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/side.rs:282 Workspace project selection treats `~/…` as a literal relative path, so a session using a documented scope path can show every project or select the wrong one."
+    },
+    {
+      "level": "look",
+      "text": "docs/reference.md:1123 The shell-following description also covers `--open --focused`, which opens a pane without following directory changes or enabling branch clicks to change the shell’s directory."
+    },
+    {
+      "level": "look",
+      "text": "docs/reference.md:1179 The shortcut instructions omit the Ghostty 1.4 minimum required for the AppleScript `pid` and `tty` properties. [Ghostty 1.4 release notes](https://ghostty.org/docs/install/release-notes/1-4-0)"
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796339964,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  }
+}
