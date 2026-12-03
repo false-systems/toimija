@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "b7744ff279ff224c1f15b5dc7908b3e06426287a",
+  "head": "4b9abfe79ede3f2206a80e669cfa793a56ce3f75",
+  "base": "11c0ec858be75ec76397abfa59f82a0f912a972e",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/side.rs:1317 A pane opened with an inferred project keeps showing that project when the shell enters a workspace repository that belongs to no declared project, hiding the other projects even though the fallback is meant for directories outside repositories."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796340287,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "b53693e43f85c6a8da1f9454d44cd2faf3af5cbd"
+}
