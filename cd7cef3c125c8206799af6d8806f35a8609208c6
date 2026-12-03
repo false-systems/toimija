@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "cd7cef3c125c8206799af6d8806f35a8609208c6",
+  "head": "ea70bdfddb0d1a2556b5e4c7ee0c9cfc049f362d",
+  "base": "11c0ec858be75ec76397abfa59f82a0f912a972e",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/side.rs:1318 A shell that enters a Git repository outside the workspace still gets the inferred project because `follow::here` only recognizes workspace repositories, so the fallback also applies inside those other repositories."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796340372,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "4b9abfe79ede3f2206a80e669cfa793a56ce3f75"
+}
