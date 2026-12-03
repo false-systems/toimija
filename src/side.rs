@@ -886,6 +886,21 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+/// The project a following pane shows after the shell moved: the smallest
+/// one that declares the repository it is in; all of them, never the inferred
+/// project, when that repository is in none; and the inferred project where
+/// the shell is in no repository at all.
+fn followed_project(
+    moved_to: Option<&str>,
+    members: &[(String, Vec<String>)],
+    inferred: Option<&str>,
+) -> Option<String> {
+    match moved_to {
+        Some(name) => project_of(members, name),
+        None => inferred.map(str::to_owned),
+    }
+}
+
 /// The project a repository is shown under when the pane follows the
 /// shell: the smallest one that declares it, which says the most about it.
 fn project_of(members: &[(String, Vec<String>)], repository: &str) -> Option<String> {
@@ -1311,15 +1326,11 @@ fn live(
                 // session's project while the shell is in no repository.
                 pane.follows = options.project.is_none() || options.inferred_project;
                 if pane.follows {
-                    let project = moved_to
-                        .as_deref()
-                        .and_then(|name| project_of(&members, name))
-                        .or_else(|| {
-                            options
-                                .inferred_project
-                                .then(|| options.project.clone())
-                                .flatten()
-                        });
+                    let inferred = options
+                        .inferred_project
+                        .then_some(options.project.as_deref())
+                        .flatten();
+                    let project = followed_project(moved_to.as_deref(), &members, inferred);
                     if project != pane.only {
                         pane.only = project;
                         stale = true;
@@ -2431,6 +2442,27 @@ mod tests {
 
     /// A project a session implied is told to the pane as inferred, so the
     /// pane keeps following a shell; a project a person named is not.
+    /// A following pane takes the project of the repository the shell is in,
+    /// all of them when that is in no project, and the inferred one only
+    /// where the shell is in no repository at all.
+    #[test]
+    fn a_following_pane_takes_the_project_of_where_the_shell_is() {
+        let members = vec![
+            ("Tools".to_string(), vec!["a".to_string(), "b".to_string()]),
+            ("Solo".to_string(), vec!["b".to_string()]),
+        ];
+        assert_eq!(
+            followed_project(Some("b"), &members, Some("Tools")).as_deref(),
+            Some("Solo")
+        );
+        assert_eq!(followed_project(Some("z"), &members, Some("Tools")), None);
+        assert_eq!(
+            followed_project(None, &members, Some("Tools")).as_deref(),
+            Some("Tools")
+        );
+        assert_eq!(followed_project(None, &members, None), None);
+    }
+
     #[test]
     fn a_pane_is_told_when_its_project_was_inferred() {
         let env = |name: &str| (name == "TMUX").then(|| "/tmp/tmux-1/default,1,0".to_string());
