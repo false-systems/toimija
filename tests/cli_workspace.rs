@@ -1389,10 +1389,18 @@ fn side_at_the_workspace_root_uses_the_wrapped_sessions_scope() {
     real_repository(&sandbox, "unrelated");
     let path = fake_sykli(&sandbox, "proven", 0);
     let binary = assert_cmd::cargo::cargo_bin("toimija");
+    // A scope written as a person types it: `~` is their home folder.
     sandbox
         .toimija(&sandbox.root)
         .env("PATH", path)
-        .args(["run", "--intent", "inspect the graph", "--scope", "teller"])
+        .env("HOME", &sandbox.root)
+        .args([
+            "run",
+            "--intent",
+            "inspect the graph",
+            "--scope",
+            "~/teller",
+        ])
         .arg(binary)
         .args(["side", "--once"])
         .assert()

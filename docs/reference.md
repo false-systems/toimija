@@ -1120,12 +1120,15 @@ workspace folder or any of its repositories:
   no bar, never as zero, and a partial read is marked partial. A session that
   wrote within the last two minutes has a mark that beats. Toimija reads
   no conversation.
-- The pane opened by `--open` follows the shell it was opened from: when
+- The pane opened by `--open` from a shell prompt follows that shell: when
   you `cd` into another repository of the workspace, or into one of its
   linked worktrees, that repository is picked and its graph shown, with
   the branch you have checked out lit. It asks the kernel for the shell's
   directory and reads the `.git` above it; no process is started. A key
   that picks another repository holds until you change directory again.
+  A pane opened by the Ghostty shortcut (`--focused`) does not follow a
+  shell: it reads the focused terminal's directory once, each time it
+  opens.
 - A band at the top of view `4` gives three numbers: agent sessions running now,
   tokens written over the last day (`written +?` when an agent's count is
   not known and so left out), and knowledge waiting for a person.
@@ -1176,9 +1179,10 @@ workspace folder or any of its repositories:
   sykli's own files are left out, as everywhere.
 - Each tip of the graph says how long since its branch got a commit, and a
   branch left for two weeks is drawn faint.
-- **Toggle during a Ghostty agent session (macOS):** in Shortcuts, make a
-  shortcut named **Work graph** with a **Run Shell Script** action that runs
-  `toimija side --open --focused`. Use the absolute path to your installed
+- **Toggle during a Ghostty agent session (macOS):** needs Ghostty 1.4 or
+  newer, for the `pid` and `tty` it asks a terminal for. In Shortcuts, make
+  a shortcut named **Work graph** with a **Run Shell Script** action that
+  runs `toimija side --open --focused`. Use the absolute path to your installed
   `toimija` and include the directories for your tools in the action's
   `PATH` if Shortcuts cannot find them. Give it a keyboard shortcut. With
   Ghostty focused, press it once to open the graph beside the current

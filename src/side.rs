@@ -279,7 +279,8 @@ pub fn session_project(
     let repositories: Vec<_> = marker
         .scope
         .iter()
-        .filter_map(|path| follow::here(&root, &folder.join(path)))
+        .filter_map(|scope| crate::sessions::resolve_scope(scope, Some(&folder)))
+        .filter_map(|path| follow::here(&root, &path))
         .map(|here| here.repository)
         .collect();
     if repositories.is_empty() {
