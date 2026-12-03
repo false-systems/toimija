@@ -1120,12 +1120,15 @@ workspace folder or any of its repositories:
   no bar, never as zero, and a partial read is marked partial. A session that
   wrote within the last two minutes has a mark that beats. Toimija reads
   no conversation.
-- The pane opened by `--open` follows the shell it was opened from: when
+- The pane opened by `--open` from a shell prompt follows that shell: when
   you `cd` into another repository of the workspace, or into one of its
   linked worktrees, that repository is picked and its graph shown, with
   the branch you have checked out lit. It asks the kernel for the shell's
   directory and reads the `.git` above it; no process is started. A key
   that picks another repository holds until you change directory again.
+  A pane opened by the Ghostty shortcut (`--focused`) does not follow a
+  shell: it reads the focused terminal's directory once, each time it
+  opens.
 - A band at the top of view `4` gives three numbers: agent sessions running now,
   tokens written over the last day (`written +?` when an agent's count is
   not known and so left out), and knowledge waiting for a person.
@@ -1147,9 +1150,13 @@ workspace folder or any of its repositories:
   everything again, `q` quits. In view `1`, `j` and `k` or the arrows pick
   a repository and `p` steps through the projects; in the other views `p`
   goes back to view `1`, as `1` does.
-- Without `--project` the pane shows the project of the repository your
-  shell is in (the smallest that declares it), and every project where
-  your shell is in none. `p` holds another until you change directory.
+- Without `--project` the pane starts with the project of the repository
+  or linked worktree it opens from (the smallest project that declares it).
+  At the workspace root it uses a Toimija session's declared repo paths
+  if they point to one smallest project. Otherwise it shows every
+  project; use `--project` to choose one. A pane that follows a shell
+  updates when the shell changes directory; `p` picks another project
+  until then.
 - What needs a person is said in sentences, the most pressing first, one
   line of it in the first view and all of it in view `4`: a gate that failed, with the
   task that failed where sykli names it (`toimija: clippy failed on
@@ -1172,10 +1179,20 @@ workspace folder or any of its repositories:
   sykli's own files are left out, as everywhere.
 - Each tip of the graph says how long since its branch got a commit, and a
   branch left for two weeks is drawn faint.
-- One key for the pane, in Ghostty: add
-  `keybind = super+shift+b=text:toimija side --open\r` to its config. The
-  key types the command into the terminal it is pressed in, so press it at
-  a prompt: once to open the pane beside that terminal, again to close it.
+- **Toggle during a Ghostty agent session (macOS):** needs Ghostty 1.4 or
+  newer, for the `pid` and `tty` it asks a terminal for. In Shortcuts, make
+  a shortcut named **Work graph** with a **Run Shell Script** action that
+  runs `toimija side --open --focused`. Use the absolute path to your installed
+  `toimija` and include the directories for your tools in the action's
+  `PATH` if Shortcuts cannot find them. Give it a keyboard shortcut. With
+  Ghostty focused, press it once to open the graph beside the current
+  terminal, and again to close it. macOS may ask to allow automation of
+  Ghostty on the first run. The shortcut doesn't type in the agent's
+  terminal. It reads the working directory each time it opens the graph.
+- **ChatGPT desktop app, Codex mode:** set a local environment action
+  named **Work graph** to run `toimija side`. It runs in the session's
+  integrated terminal, not in a Ghostty pane. Use the app's **Toggle
+  terminal** shortcut to hide and show it without stopping the view.
 - It is an ordinary foreground command that redraws in place. It writes
   nothing and ends with its pane.
 - It keeps asking while it is open, each on a clock of its own and off the

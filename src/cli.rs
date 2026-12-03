@@ -414,6 +414,13 @@ pub struct SideArgs {
     /// Open a pane on the right (Ghostty on macOS, or tmux) and run there.
     #[arg(long, conflicts_with = "once")]
     pub open: bool,
+    /// Toggle beside the focused Ghostty terminal from an external shortcut (macOS).
+    #[arg(long, requires = "open")]
+    pub focused: bool,
+    /// The project was inferred from the session that opened this pane, not
+    /// named by a person: a pane that follows a shell keeps following.
+    #[arg(long, hide = true)]
+    pub inferred_project: bool,
     /// Print the view once and exit, as when output is not a terminal.
     #[arg(long)]
     pub once: bool,
@@ -1439,7 +1446,14 @@ fn parent_shell() -> Option<u32> {
 }
 
 fn run_side(args: SideArgs) -> Result<i32> {
-    let cwd = current_dir()?;
+    let focused = args
+        .focused
+        .then(crate::side::focused_ghostty)
+        .transpose()?;
+    let cwd = match &focused {
+        Some(terminal) => terminal.cwd.clone(),
+        None => current_dir()?,
+    };
     let runner = ProcessCommandRunner;
     let Some(root) = workspace_of(&runner, &cwd) else {
         anyhow::bail!(
@@ -1448,16 +1462,38 @@ fn run_side(args: SideArgs) -> Result<i32> {
             workspace::WORKSPACE_PATH
         );
     };
+    let project = match args.project.as_deref() {
+        Some(name) => Some(name.to_owned()),
+        None => crate::side::session_project(
+            &runner,
+            &root,
+            &cwd,
+            focused.as_ref().map(|terminal| terminal.pid),
+        )?,
+    };
     if args.open {
         let exe = std::env::current_exe().context("failed to find the toimija that is running")?;
-        let env = |name: &str| std::env::var(name).ok();
-        return match crate::side::opener(
+        let env = |name: &str| match (args.focused, name) {
+            (true, "TERM_PROGRAM") => Some("ghostty".to_owned()),
+            (true, "TMUX" | "TMUX_PANE") => None,
+            _ => std::env::var(name).ok(),
+        };
+        let (tty, follow) = match focused {
+            Some(terminal) => (Some(terminal.tty), None),
+            None => (crate::side::own_tty(), parent_shell()),
+        };
+        // The pane cannot read the session itself: Ghostty starts it with its
+        // own environment. A project a session implied is told to it, marked
+        // as inferred so a pane following a shell keeps following.
+        let inferred = !args.focused && args.project.is_none() && project.is_some();
+        return match crate::side::opener_with(
             &exe,
-            &root,
-            args.project.as_deref(),
+            &cwd,
+            project.as_deref(),
+            inferred,
             &env,
-            crate::side::own_tty().as_deref(),
-            parent_shell(),
+            tty.as_deref(),
+            follow,
         ) {
             Ok((program, arguments)) => {
                 let status = std::process::Command::new(&program)
@@ -1481,8 +1517,10 @@ fn run_side(args: SideArgs) -> Result<i32> {
     crate::side::run(
         &runner,
         &root,
+        &cwd,
         crate::side::Options {
-            project: args.project,
+            project,
+            inferred_project: args.inferred_project,
             once: args.once,
             width: args.width,
             fit: args.fit,

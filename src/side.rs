@@ -225,6 +225,10 @@ impl Memory {
 
 pub struct Options {
     pub project: Option<String>,
+    /// The project came from the session that opened the pane, not from a
+    /// person: a pane that follows a shell keeps following, with this project
+    /// where the shell is in no repository.
+    pub inferred_project: bool,
     pub once: bool,
     pub width: Option<usize>,
     /// Narrow this pane to [`PANE_COLUMNS`] first, where the terminal can be
@@ -238,18 +242,91 @@ pub struct Options {
     pub beside: Option<String>,
 }
 
+/// At a workspace folder, a live wrapped session can say more than its
+/// directory. Read its declared repo paths, never its conversation.
+pub fn session_project(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    cwd: &Path,
+    focused_pid: Option<u32>,
+) -> Result<Option<String>> {
+    if follow::here(root, cwd).is_some() {
+        return Ok(None);
+    }
+    let Some(state) = crate::session::outside_root() else {
+        return Ok(None);
+    };
+    let marker = if let Some(pid) = focused_pid {
+        crate::sessions::report(runner, &state)?
+            .sessions
+            .into_iter()
+            .find(|session| session.marker.pid == pid)
+            .map(|session| session.marker)
+    } else {
+        crate::session::ambient_session(&state)
+            .map(|(_, dir)| crate::session::load_marker(&dir))
+            .transpose()?
+    };
+    let Some(marker) = marker else {
+        return Ok(None);
+    };
+    let (Ok(folder), Ok(root), Ok(cwd)) = (
+        Path::new(&marker.worktree).canonicalize(),
+        root.canonicalize(),
+        cwd.canonicalize(),
+    ) else {
+        return Ok(None);
+    };
+    if !folder.starts_with(&root) || !cwd.starts_with(&folder) {
+        return Ok(None);
+    }
+    let repositories: Vec<_> = marker
+        .scope
+        .iter()
+        .filter_map(|scope| crate::sessions::resolve_scope(scope, Some(&folder)))
+        .filter_map(|path| follow::here(&root, &path))
+        .map(|here| here.repository)
+        .collect();
+    if repositories.is_empty() {
+        return Ok(None);
+    }
+    let mut projects = workspace::load(&root)?.projects;
+    projects.retain(|project| {
+        repositories
+            .iter()
+            .all(|repo| project.repositories.contains(repo))
+    });
+    projects.sort_by_key(|project| project.repositories.len());
+    Ok(match projects.as_slice() {
+        [first, second, ..] if first.repositories.len() == second.repositories.len() => None,
+        [first, ..] => Some(first.name.clone()),
+        [] => None,
+    })
+}
+
 /// Print the view once, or keep it on screen when standard output is a
 /// terminal. Exit code 4 when part of it could not be read.
-pub fn run(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32> {
+pub fn run(runner: &dyn CommandRunner, root: &Path, cwd: &Path, options: Options) -> Result<i32> {
+    let start = follow::here(root, cwd);
+    let members: Vec<(String, Vec<String>)> = workspace::load(root)?
+        .projects
+        .into_iter()
+        .map(|project| (project.name, project.repositories))
+        .collect();
+    let only = options.project.clone().or_else(|| {
+        start
+            .as_ref()
+            .and_then(|here| project_of(&members, &here.repository))
+    });
     if options.once || !std::io::stdout().is_terminal() {
-        let view = project::build(runner, root, options.project.as_deref())?;
+        let view = project::build(runner, root, only.as_deref())?;
         let width = options.width.unwrap_or(usize::from(PANE_COLUMNS));
         print!("{}", project::render_text(&view, width));
         return Ok(if view.warnings.is_empty() { 0 } else { 4 });
     }
     #[cfg(unix)]
     {
-        live(runner, root, options)
+        live(runner, root, options, members, only, start)
     }
     #[cfg(not(unix))]
     {
@@ -809,6 +886,21 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+/// The project a following pane shows after the shell moved: the smallest
+/// one that declares the repository it is in; all of them, never the inferred
+/// project, when that repository is in none; and the inferred project where
+/// the shell is in no repository at all.
+fn followed_project(
+    moved_to: Option<&str>,
+    members: &[(String, Vec<String>)],
+    inferred: Option<&str>,
+) -> Option<String> {
+    match moved_to {
+        Some(name) => project_of(members, name),
+        None => inferred.map(str::to_owned),
+    }
+}
+
 /// The project a repository is shown under when the pane follows the
 /// shell: the smallest one that declares it, which says the most about it.
 fn project_of(members: &[(String, Vec<String>)], repository: &str) -> Option<String> {
@@ -1133,7 +1225,14 @@ impl Tools {
 }
 
 #[cfg(unix)]
-fn live(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32> {
+fn live(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    options: Options,
+    members: Vec<(String, Vec<String>)>,
+    only: Option<String>,
+    start: Option<follow::Here>,
+) -> Result<i32> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(false));
     for signal in [
@@ -1145,17 +1244,11 @@ fn live(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32
     }
     signal_hook::flag::register(signal_hook::consts::SIGWINCH, Arc::clone(&resized))?;
 
-    // Each project and the repositories declared to be in it.
-    let members: Vec<(String, Vec<String>)> = workspace::load(root)?
-        .projects
-        .into_iter()
-        .map(|project| (project.name, project.repositories))
-        .collect();
     let mut pane = Pane {
         showing: Showing::Projects,
-        only: options.project.clone(),
+        only,
         projects: members.iter().map(|(name, _)| name.clone()).collect(),
-        follows: options.project.is_none(),
+        follows: options.project.is_none() || options.inferred_project,
         repositories: Vec::new(),
         picked: 0,
         scroll: Default::default(),
@@ -1181,7 +1274,7 @@ fn live(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32
     let mut looked: Option<Instant> = None;
     // Where the shell beside the pane works, and the directory that says so.
     let mut beside: Option<PathBuf> = None;
-    let mut here: Option<follow::Here> = None;
+    let mut here = start;
     // The files not committed where the shell is: for which working copy,
     // the answer, when it was asked, and the asking still under way.
     let mut changed: Option<(PathBuf, Changed)> = None;
@@ -1228,12 +1321,16 @@ fn live(runner: &dyn CommandRunner, root: &Path, options: Options) -> Result<i32
                 redraw = true;
                 changed_at = None;
                 // Without --project the project shown is the one the shell
-                // is working in, or all of them where it is in none.
-                pane.follows = options.project.is_none();
+                // is working in, or all of them where it is in none. A pane
+                // opened from a session at the workspace root keeps that
+                // session's project while the shell is in no repository.
+                pane.follows = options.project.is_none() || options.inferred_project;
                 if pane.follows {
-                    let project = moved_to
-                        .as_deref()
-                        .and_then(|name| project_of(&members, name));
+                    let inferred = options
+                        .inferred_project
+                        .then_some(options.project.as_deref())
+                        .flatten();
+                    let project = followed_project(moved_to.as_deref(), &members, inferred);
                     if project != pane.only {
                         pane.only = project;
                         stale = true;
@@ -1728,12 +1825,82 @@ fn jump(
     format!("typed: cd …/{name}")
 }
 
+/// The terminal an external Ghostty shortcut was invoked beside.
+pub struct FocusedTerminal {
+    pub tty: String,
+    pub cwd: PathBuf,
+    pub pid: u32,
+}
+
+#[cfg(target_os = "macos")]
+const FOCUSED_GHOSTTY: &str = r#"
+if application "Ghostty" is not running then error "Open Ghostty to toggle the work graph."
+tell application "Ghostty"
+    if not frontmost then error "Focus the Ghostty terminal for the work graph."
+    set here to focused terminal of selected tab of front window
+    return (tty of here) & linefeed & (pid of here) & linefeed & (working directory of here)
+end tell
+"#;
+
+pub fn focused_ghostty() -> Result<FocusedTerminal> {
+    #[cfg(target_os = "macos")]
+    {
+        let result = std::process::Command::new("osascript")
+            .args(["-e", FOCUSED_GHOSTTY])
+            .output()
+            .context("could not ask Ghostty for its focused terminal")?;
+        anyhow::ensure!(
+            result.status.success(),
+            "could not get the focused Ghostty terminal: {}",
+            String::from_utf8_lossy(&result.stderr).trim_end()
+        );
+        let output = String::from_utf8(result.stdout).context("Ghostty returned non-UTF-8 text")?;
+        let (tty, tail) = output
+            .strip_suffix('\n')
+            .unwrap_or(&output)
+            .split_once('\n')
+            .context("Ghostty did not return a terminal and directory")?;
+        let (pid, cwd) = tail
+            .split_once('\n')
+            .context("Ghostty did not return a process and directory")?;
+        anyhow::ensure!(
+            tty.starts_with("/dev/") && Path::new(cwd).is_absolute(),
+            "Ghostty did not return a terminal and absolute working directory"
+        );
+        Ok(FocusedTerminal {
+            tty: tty.to_owned(),
+            cwd: PathBuf::from(cwd),
+            pid: pid
+                .parse()
+                .context("Ghostty did not return a valid process ID")?,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("--focused needs Ghostty on macOS")
+}
+
 /// How `side --open` would open the pane here, as a program and its
 /// arguments, or the reason it cannot.
+#[cfg(test)]
 pub fn opener(
     exe: &Path,
-    root: &Path,
+    cwd: &Path,
     project: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    tty: Option<&str>,
+    shell: Option<u32>,
+) -> std::result::Result<(String, Vec<String>), String> {
+    opener_with(exe, cwd, project, false, env, tty, shell)
+}
+
+/// As `opener` above, with `inferred` saying the project came from the
+/// session that opened the pane rather than from a person: the pane it starts
+/// is told so, and keeps following a shell, with that project as the fallback.
+pub fn opener_with(
+    exe: &Path,
+    cwd: &Path,
+    project: Option<&str>,
+    inferred: bool,
     env: &dyn Fn(&str) -> Option<String>,
     tty: Option<&str>,
     shell: Option<u32>,
@@ -1750,6 +1917,9 @@ pub fn opener(
         .map(|word| shell_quote(word))
         .collect::<Vec<_>>()
         .join(" ");
+    if inferred {
+        side.push("--inferred-project".to_string());
+    }
     if let Some(shell) = shell {
         side.push("--follow".to_string());
         side.push(shell.to_string());
@@ -1779,7 +1949,7 @@ pub fn opener(
             "pane=$(tmux list-panes -F '#{{pane_id}} #{{pane_title}}' | sed -n 's/ {PANE_TITLE}$//p' | head -1)\n\
              if [ -n \"$pane\" ]; then tmux kill-pane -t \"$pane\"\n\
              else tmux split-window -h -d -l {PANE_COLUMNS} -c {} {}\nfi",
-            shell_quote(&root.display().to_string()),
+            shell_quote(&cwd.display().to_string()),
             shell_quote(&shell_line),
         );
         return Ok(("sh".to_string(), vec!["-c".to_string(), script]));
@@ -1845,7 +2015,7 @@ pub fn opener(
                 }
                 None => format!("{shell_line} --fit"),
             }),
-            folder = applescript_string(&root.display().to_string()),
+            folder = applescript_string(&cwd.display().to_string()),
         );
         return Ok(("osascript".to_string(), vec!["-e".to_string(), script]));
     }
@@ -2268,6 +2438,57 @@ mod tests {
         .unwrap_err();
         assert!(said.contains("/bin/toimija side\n"), "{said}");
         assert!(!said.contains("4242"), "{said}");
+    }
+
+    /// A project a session implied is told to the pane as inferred, so the
+    /// pane keeps following a shell; a project a person named is not.
+    /// A following pane takes the project of the repository the shell is in,
+    /// all of them when that is in no project, and the inferred one only
+    /// where the shell is in no repository at all.
+    #[test]
+    fn a_following_pane_takes_the_project_of_where_the_shell_is() {
+        let members = vec![
+            ("Tools".to_string(), vec!["a".to_string(), "b".to_string()]),
+            ("Solo".to_string(), vec!["b".to_string()]),
+        ];
+        assert_eq!(
+            followed_project(Some("b"), &members, Some("Tools")).as_deref(),
+            Some("Solo")
+        );
+        assert_eq!(followed_project(Some("z"), &members, Some("Tools")), None);
+        assert_eq!(
+            followed_project(None, &members, Some("Tools")).as_deref(),
+            Some("Tools")
+        );
+        assert_eq!(followed_project(None, &members, None), None);
+    }
+
+    #[test]
+    fn a_pane_is_told_when_its_project_was_inferred() {
+        let env = |name: &str| (name == "TMUX").then(|| "/tmp/tmux-1/default,1,0".to_string());
+        let said = |inferred| {
+            opener_with(
+                Path::new("/bin/toimija"),
+                Path::new("/work"),
+                Some("One"),
+                inferred,
+                &env,
+                None,
+                Some(4242),
+            )
+            .unwrap()
+            .1
+        };
+        assert!(
+            said(true)[1].contains("--project One --inferred-project --follow 4242"),
+            "{}",
+            said(true)[1]
+        );
+        assert!(
+            !said(false)[1].contains("--inferred-project"),
+            "{}",
+            said(false)[1]
+        );
     }
 
     #[test]

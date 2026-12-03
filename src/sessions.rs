@@ -509,7 +509,7 @@ fn base_of(view: &SessionView) -> Option<PathBuf> {
 /// A declared scope path as a place on disk, exactly as declared: `~` from
 /// HOME, a relative one taken from `base`, then [`canonical`]. `None` for a
 /// relative path with no base, or a blank one.
-fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
     // Spaces at either end may be part of a folder's name: only a blank
     // path names nothing.
     if scope.trim().is_empty() {
@@ -1797,6 +1797,33 @@ mod tests {
         held.note(&holder);
         assert!(held.holds(&spaced), "{held:?}");
         assert!(!held.holds(&root.join("wt")), "{held:?}");
+    }
+
+    /// A scope path may be written as a person types it: `~` is their home
+    /// folder, and a relative one is taken from where the session works.
+    /// The pane that picks a project from a session's scope reads it the
+    /// same way the rest of Toimija does.
+    #[test]
+    fn a_scope_path_resolves_home_and_relative() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap();
+        let under = folder.join("repo");
+        fs::create_dir_all(&under).unwrap();
+        assert_eq!(resolve_scope("repo", Some(&folder)), Some(under));
+
+        // `~` is the home folder. Nothing is written under it: a path that
+        // does not exist is kept as written, so a read-only home is enough.
+        let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(|home| home.canonicalize().ok())
+        else {
+            return;
+        };
+        let name = format!("toimija-scope-test-{}", std::process::id());
+        assert_eq!(
+            resolve_scope(&format!("~/{name}"), None),
+            Some(home.join(&name))
+        );
     }
 
     /// A git dir kept apart under another name than `.git` does not say
