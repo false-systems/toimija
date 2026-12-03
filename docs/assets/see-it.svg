@@ -9,10 +9,10 @@
 <text x="84" y="86" fill="#57594f"># one terminal:  toimija run --intent "tidy the README" claude</text>
 <text x="84" y="158" fill="#171715" font-weight="600"><tspan fill="#c75b36">$</tspan> toimija sessions</text>
 <text x="84" y="194" fill="#57594f">LIVE</text>
-<text x="84" y="230" fill="#57594f">  claude  1794350046-58479</text>
-<text x="84" y="266" fill="#57594f">    branch: tidy-readme</text>
-<text x="84" y="302" fill="#57594f">    intent: tidy the README</text>
+<text x="84" y="230" fill="#57594f">  work tidy-readme (here)</text>
+<text x="84" y="266" fill="#57594f">    claude  1794350046-58479</text>
+<text x="84" y="302" fill="#57594f">      intent: tidy the README</text>
 <text x="84" y="374" fill="#171715" font-weight="600"><tspan fill="#c75b36">$</tspan> toimija handover --next "the intro is done; the examples still to check"</text>
-<text x="84" y="410" fill="#171715">Handover written for the next agent in /work/demo: for the next agent</text>
+<text x="84" y="410" fill="#171715">Handover written for the next agent on tidy-readme: for the next agent</text>
 </g>
 </svg>

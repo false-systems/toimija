@@ -1,13 +1,18 @@
-//! `toimija sessions` — read-only awareness of sibling sessions in this repo.
+//! `toimija sessions` — read-only awareness of the sessions working on this
+//! repository, by work.
 //!
 //! Presence answers: who is here?  Intent answers: why are they here?
 //! Scope answers: what might they touch?  Overlap answers: should another agent
 //! be careful?
 //!
-//! Listing only *reads* `.toimija/sessions/*/session.json`, checks
-//! best-effort process liveness, and renders. It assigns nothing, signals
-//! nothing, kills nothing, and touches no network. Toimija coordinates
-//! visibility, not decisions; the human remains the orchestrator.
+//! A work is its branch ([`crate::work`]). Listing only *reads* the
+//! `.toimija/sessions/*/session.json` of every worktree of the clone (the
+//! clone's common git dir names them), and the sessions `run` opened outside
+//! any repository whose declared scope names one of those worktrees; it checks
+//! best-effort process liveness and renders. It assigns nothing, signals
+//! nothing, kills nothing, starts no git process and touches no network.
+//! Toimija coordinates visibility, not decisions; the human remains the
+//! orchestrator.
 //!
 //! A marker lives as long as its `run`, which removes it when its agent
 //! exits. A `run` killed before it could do so leaves a marker whose process
@@ -95,6 +100,62 @@ pub struct SessionView {
     /// The process probe, distinct from heartbeat age. Never persisted in the
     /// marker. A listed session is never `dead`.
     pub pid_check: PidCheck,
+    /// The work: the branch its worktree has checked out now, as that
+    /// worktree's `HEAD` file names it. Absent for a detached HEAD, outside
+    /// any repository, and where no clone was read. The marker's `branch` is
+    /// the one it started on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    /// The working copy its marker was found in: where `run` opened it,
+    /// whatever the marker's own `worktree` field says. `None` outside any
+    /// repository, and where no clone was read.
+    #[serde(skip)]
+    pub folder: Option<PathBuf>,
+}
+
+/// How a session beside this worktree's own was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    /// Its marker is in another worktree of the clone.
+    Worktree,
+    /// `run` opened it outside any repository, and its declared scope names
+    /// this repository or one of its worktrees.
+    Scope,
+}
+
+/// A session of the clone that is not in the worktree the command runs in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Elsewhere {
+    #[serde(flatten)]
+    pub view: SessionView,
+    pub found: Found,
+}
+
+/// The sessions `run` opened outside any repository, read once and handed to
+/// every clone that asks which of them name it.
+pub enum Outside {
+    /// Not asked: what needs only the clone's own worktrees.
+    Skipped,
+    Read(Box<SessionsReport>),
+    /// They could not be read, and why.
+    NotRead(String),
+}
+
+/// Read the sessions `run` opened outside any repository. Reading them never
+/// creates the state directory; an absent one holds none.
+pub fn outside(runner: &dyn CommandRunner) -> Outside {
+    let Some(root) = crate::session::outside_root() else {
+        return Outside::NotRead(format!(
+            "no state directory for sessions outside repositories: set {} or HOME to an \
+             absolute path",
+            crate::session::STATE_DIR_ENV
+        ));
+    };
+    match report(runner, &root) {
+        Ok(report) => Outside::Read(Box::new(report)),
+        Err(error) => Outside::NotRead(format!("{error:#}")),
+    }
 }
 
 impl SessionView {
@@ -122,6 +183,57 @@ pub struct SessionsReport {
     /// are none; a listing that could not be worked out whole adds a warning.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finished_worktrees: Vec<crate::worktrees::FinishedWorktree>,
+    /// In a repository: the sessions of the clone's other worktrees, and the
+    /// sessions `run` opened outside any repository whose declared scope
+    /// names this repository or one of its worktrees. `sessions` stays the
+    /// worktree the command runs in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<Elsewhere>,
+    /// Whether this lists a clone by work, rather than one folder.
+    #[serde(skip)]
+    pub by_work: bool,
+    /// The folders the listed sessions use or name in scope, and why that
+    /// cannot be known whole when it cannot ([`Held`]).
+    #[serde(skip)]
+    pub held: Held,
+    /// The finished worktrees could not all be worked out; a warning says
+    /// why.
+    #[serde(skip)]
+    pub finished_partial: bool,
+}
+
+/// The folders sessions use or name in their declared scope: a worktree
+/// that holds one, or lies above one, is in use, and so is every worktree
+/// inside a folder a declared scope names. `unknown` says why some cannot
+/// be known: a marker that cannot be read, in any worktree or outside any
+/// repository, could name any of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The folders sessions work in and the paths their scopes name: each
+    /// holds the folder it is in, and every folder above it.
+    pub paths: Vec<PathBuf>,
+    /// The paths declared scopes name: each also holds every folder inside
+    /// it. A session scoped to a parent folder holds every worktree under
+    /// it, as ohjaa counts a scope.
+    pub scopes: Vec<PathBuf>,
+    pub unknown: Option<String>,
+}
+
+impl Held {
+    /// Whether a session uses or names the folder `dir`, something inside
+    /// it, or, by a declared scope, a folder around it. Whole path parts:
+    /// `/a/b` does not hold `/a/bc`.
+    pub fn holds(&self, dir: &Path) -> bool {
+        let dir = canonical(dir);
+        self.paths.iter().any(|path| path.starts_with(&dir))
+            || self.scopes.iter().any(|scope| dir.starts_with(scope))
+    }
+
+    /// Add what `view` uses and names.
+    pub fn note(&mut self, view: &SessionView) {
+        self.paths.extend(used_by(view));
+        self.scopes.extend(scoped(view));
+    }
 }
 
 impl SessionsReport {
@@ -133,19 +245,355 @@ impl SessionsReport {
                 severity: Severity::Warning,
                 message,
             });
+            self.finished_partial = true;
         }
         self.finished_worktrees = finished.worktrees;
         self
     }
+
+    /// Whether every part of the listing was read: every session marker and
+    /// worktree (`coverage`), and the finished worktrees. A listing that is
+    /// not whole is still printed, and `sessions` exits 4.
+    pub fn whole(&self) -> bool {
+        self.coverage.status == crate::coverage::CoverageStatus::Available && !self.finished_partial
+    }
 }
 
-/// Read every session marker under `.toimija/sessions/`, leave out those
-/// whose process is provably gone, resolve liveness, and compute overlap
-/// warnings. Read-only; a single malformed marker is reported, not fatal —
-/// one bad file must not blind an agent to its siblings.
+/// Read every session marker under `<root>/.toimija/sessions/`, leave out
+/// those whose process is provably gone, resolve liveness, and compute
+/// overlap warnings: one folder's sessions. Read-only; a single malformed
+/// marker is reported, not fatal — one bad file must not blind an agent to
+/// its siblings.
 pub fn report(runner: &dyn CommandRunner, root: &Path) -> Result<SessionsReport> {
+    let scan = read_views(runner, root)?;
+    let mut warnings = overlap_warnings(&scan.views);
+    warnings.extend(unreadable_warnings(&scan.unreadable));
+    let coverage = scan_coverage(scan.unreadable.len());
+    info!(
+        event = "toimija.sessions.listed",
+        total = scan.views.len(),
+        warnings = warnings.len(),
+        unreadable = scan.unreadable.len()
+    );
+    // An unreadable marker may be a session in this folder, whose scope may
+    // name any other.
+    let mut held = Held::default();
+    if !scan.unreadable.is_empty() {
+        held.paths.push(canonical(root));
+        held.unknown = Some(unreadable_reason(scan.unreadable.len()));
+    }
+    for view in &scan.views {
+        held.note(view);
+    }
+    Ok(SessionsReport {
+        sessions: scan.views,
+        warnings,
+        coverage,
+        finished_worktrees: Vec::new(),
+        elsewhere: Vec::new(),
+        by_work: false,
+        held,
+        finished_partial: false,
+    })
+}
+
+/// The sessions of the clone the worktree at `here` belongs to: its own
+/// (`sessions`); those in the clone's other worktrees, which `common`, its
+/// common git dir, names; and those of `outside` whose declared scope names
+/// one of the clone's worktrees (`elsewhere`). Overlap warnings and coverage
+/// span them all. Read from files, with one `kill -0` per marker; no git
+/// process.
+pub fn clone_report(
+    runner: &dyn CommandRunner,
+    here: &Path,
+    common: Option<&Path>,
+    outside: &Outside,
+) -> Result<SessionsReport> {
+    let (checkouts, gaps_in_layout) = common.map(crate::work::checkouts).unwrap_or_default();
+    let own = canonical(here);
+
+    // Sessions that cannot be read are a gap in the listing, here as in
+    // every other worktree, never a failure of the command.
+    let scan = views_or_gap(runner, here);
+    let mut unreadable = scan.unreadable;
+    let mut held = Held::default();
+    if !unreadable.is_empty() {
+        held.paths.push(own.clone());
+    }
+    let mut sessions = scan.views;
+    // The work checked out here, from this worktree's own HEAD file.
+    let here_work =
+        crate::work::git_dir_of(here).and_then(|git_dir| crate::work::branch_at(&git_dir));
+    for view in &mut sessions {
+        view.work = here_work.clone();
+        view.folder = Some(own.clone());
+    }
+
+    let mut elsewhere = Vec::new();
+    for copy in checkouts.iter().filter(|copy| canonical(&copy.dir) != own) {
+        let scan = views_or_gap(runner, &copy.dir);
+        if !scan.unreadable.is_empty() {
+            held.paths.push(canonical(&copy.dir));
+        }
+        unreadable.extend(scan.unreadable);
+        for mut view in scan.views {
+            view.work = copy.branch.clone();
+            view.folder = Some(canonical(&copy.dir));
+            elsewhere.push(Elsewhere {
+                view,
+                found: Found::Worktree,
+            });
+        }
+    }
+
+    let dirs: Vec<PathBuf> = std::iter::once(own.clone())
+        .chain(checkouts.iter().map(|copy| canonical(&copy.dir)))
+        .collect();
+    // A worktree the common git dir names but that cannot be read: its
+    // sessions were never scanned, and any of them may name another.
+    let mut gaps: Vec<String> = gaps_in_layout
+        .into_iter()
+        .map(|gap| format!("worktree not read: {gap}"))
+        .collect();
+    // A git dir kept apart under another name does not say where its main
+    // working copy is; from anywhere but that copy, its sessions are unread.
+    if let Some(common) = common
+        && crate::work::main_copy_unnamed(common)
+        && crate::work::git_dir_of(here).map(|git_dir| canonical(&git_dir))
+            != Some(canonical(common))
+    {
+        gaps.push(format!(
+            "worktree not read: the main working copy of {} (a git dir not named .git does not \
+             say where it is)",
+            common.display()
+        ));
+    }
+    if let Some(gap) = gaps.first() {
+        held.unknown = Some(gap.clone());
+    }
+    match outside {
+        Outside::Skipped => {}
+        Outside::NotRead(reason) => {
+            gaps.push(format!("sessions outside any repository: {reason}"));
+            held.unknown = Some(reason.clone());
+        }
+        Outside::Read(report) => {
+            for unreadable in report
+                .warnings
+                .iter()
+                .filter(|warning| warning.message.starts_with(UNREADABLE))
+            {
+                gaps.push(format!("outside any repository, {}", unreadable.message));
+            }
+            if report.coverage.status != crate::coverage::CoverageStatus::Available {
+                held.unknown = Some(
+                    report
+                        .coverage
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "a session marker outside any repository".into()),
+                );
+            }
+            for view in &report.sessions {
+                // At or inside a worktree, or a scope around one.
+                let named = used_by(view).any(|path| dirs.iter().any(|dir| path.starts_with(dir)))
+                    || scoped(view).any(|scope| dirs.iter().any(|dir| dir.starts_with(&scope)));
+                if named {
+                    elsewhere.push(Elsewhere {
+                        view: view.clone(),
+                        found: Found::Scope,
+                    });
+                }
+            }
+        }
+    }
+    elsewhere.sort_by(|a, b| {
+        (a.found == Found::Scope, &a.view.work)
+            .cmp(&(b.found == Found::Scope, &b.view.work))
+            .then_with(|| b.view.marker.started_at.cmp(&a.view.marker.started_at))
+            .then_with(|| a.view.marker.id.cmp(&b.view.marker.id))
+    });
+    unreadable.sort();
+    // An unreadable marker, in any worktree, may be a session whose scope
+    // names any of them.
+    if !unreadable.is_empty() && held.unknown.is_none() {
+        held.unknown = Some(unreadable_reason(unreadable.len()));
+    }
+
+    let all: Vec<SessionView> = sessions
+        .iter()
+        .cloned()
+        .chain(elsewhere.iter().map(|other| other.view.clone()))
+        .collect();
+    for view in &all {
+        held.note(view);
+    }
+    let mut warnings = overlap_warnings(&all);
+    warnings.extend(unreadable_warnings(&unreadable));
+    for gap in &gaps {
+        warnings.push(Warning {
+            severity: Severity::Warning,
+            message: gap.clone(),
+        });
+    }
+    let coverage = match (unreadable.len(), gaps.is_empty()) {
+        (0, true) => Coverage::available(MARKER_SCAN_SOURCE),
+        (count, _) => Coverage::degraded(
+            MARKER_SCAN_SOURCE,
+            [
+                (count > 0).then(|| {
+                    format!(
+                        "{count} session marker(s) unreadable; the listing may be missing a \
+                         live sibling"
+                    )
+                }),
+                (!gaps.is_empty()).then(|| gaps.join("; ")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; "),
+        ),
+    };
+    info!(
+        event = "toimija.sessions.listed",
+        total = all.len(),
+        worktrees = checkouts.len(),
+        warnings = warnings.len(),
+        unreadable = unreadable.len()
+    );
+    Ok(SessionsReport {
+        sessions,
+        warnings,
+        coverage,
+        finished_worktrees: Vec::new(),
+        elsewhere,
+        by_work: true,
+        held,
+        finished_partial: false,
+    })
+}
+
+/// The folders a session uses or names: the working copy its marker is in,
+/// the folder its marker says it works in, and each declared scope path,
+/// resolved from where it works ([`resolve_scope`]).
+fn used_by(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
+    let worktree = view.marker.worktree.trim();
+    let said = (!worktree.is_empty()).then(|| canonical(Path::new(worktree)));
+    view.folder
+        .clone()
+        .into_iter()
+        .chain(said)
+        .chain(scoped(view))
+}
+
+/// The places a session's declared scope names, each resolved from where it
+/// works ([`resolve_scope`]).
+fn scoped(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
+    let base = base_of(view);
+    view.marker
+        .scope
+        .iter()
+        .filter_map(move |scope| resolve_scope(scope, base.as_deref()))
+}
+
+/// Where a session works, for resolving its relative scope paths: the
+/// working copy its marker is in, else the folder its marker names.
+fn base_of(view: &SessionView) -> Option<PathBuf> {
+    let worktree = view.marker.worktree.trim();
+    view.folder
+        .clone()
+        .or_else(|| (!worktree.is_empty()).then(|| PathBuf::from(worktree)))
+}
+
+/// A declared scope path as a place on disk, exactly as declared: `~` from
+/// HOME, a relative one taken from `base`, then [`canonical`]. `None` for a
+/// relative path with no base, or a blank one.
+fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
+    // Spaces at either end may be part of a folder's name: only a blank
+    // path names nothing.
+    if scope.trim().is_empty() {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let path = match (scope.strip_prefix('~'), &home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(scope),
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        base?.join(path)
+    };
+    Some(canonical(&path))
+}
+
+/// The path with symlinks and `..` resolved as the file system would: each
+/// part that exists is resolved before the `..` after it is taken (so
+/// `link/..` is the folder above where `link` points), and the parts past
+/// the last one that exists are taken as written. Two spellings of one place
+/// compare equal.
+fn canonical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    let mut out = PathBuf::new();
+    // How many parts at the end of `out` are not on disk: such a part is no
+    // symlink, so a `..` after it takes it away as written.
+    let mut unreal = 0usize;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+                unreal = unreal.saturating_sub(1);
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if unreal > 0 {
+                    unreal += 1;
+                } else {
+                    match fs::canonicalize(&out) {
+                        Ok(resolved) => out = resolved,
+                        Err(_) => unreal = 1,
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One folder's markers, read: the sessions not provably over, newest first,
+/// and what could not be read.
+struct Views {
+    views: Vec<SessionView>,
+    unreadable: Vec<String>,
+}
+
+/// One working copy's markers, read, or the sessions folder named as a gap
+/// when it cannot be listed.
+fn views_or_gap(runner: &dyn CommandRunner, dir: &Path) -> Views {
+    match read_views(runner, dir) {
+        Ok(scan) => scan,
+        Err(error) => Views {
+            views: Vec::new(),
+            unreadable: vec![format!(
+                "{} ({:#})",
+                dir.join(SESSIONS_SUBDIR).display(),
+                error.root_cause()
+            )],
+        },
+    }
+}
+
+fn read_views(runner: &dyn CommandRunner, root: &Path) -> Result<Views> {
     let now = now_secs();
-    let mut sessions = Vec::new();
+    let mut views = Vec::new();
     let scan = read_markers(root)?;
     for (_dir, marker) in scan.markers {
         let pid_check = check_marker(runner, root, &marker);
@@ -159,52 +607,56 @@ pub fn report(runner: &dyn CommandRunner, root: &Path) -> Result<SessionsReport>
             continue;
         }
         let liveness = liveness(&marker, now);
-        sessions.push(SessionView {
+        views.push(SessionView {
             marker,
             liveness,
             pid_check,
+            work: None,
+            folder: None,
         });
     }
     // Stable order: newest first by start time, then id.
-    sessions.sort_by(|a, b| {
+    views.sort_by(|a, b| {
         b.marker
             .started_at
             .cmp(&a.marker.started_at)
             .then_with(|| a.marker.id.cmp(&b.marker.id))
     });
+    Ok(Views {
+        views,
+        unreadable: scan.unreadable,
+    })
+}
 
-    let mut warnings = overlap_warnings(&sessions);
-    // A sibling that cannot be read is a blind spot, never a quiet absence:
-    // the human sees which marker is broken instead of a shorter listing.
-    for unreadable in &scan.unreadable {
-        warnings.push(Warning {
-            severity: Severity::Warning,
-            message: format!("session marker unreadable: {unreadable}"),
-        });
-    }
-    let coverage = if scan.unreadable.is_empty() {
+/// Why the folders sessions hold cannot be known whole.
+fn unreadable_reason(count: usize) -> String {
+    format!("{count} session marker(s) unreadable, and any of them may name a worktree")
+}
+
+/// How every unreadable marker is named in the warnings.
+const UNREADABLE: &str = "session marker unreadable: ";
+
+/// A sibling that cannot be read is a blind spot, never a quiet absence: the
+/// human sees which marker is broken instead of a shorter listing.
+fn unreadable_warnings(unreadable: &[String]) -> impl Iterator<Item = Warning> + '_ {
+    unreadable.iter().map(|unreadable| Warning {
+        severity: Severity::Warning,
+        message: format!("{UNREADABLE}{unreadable}"),
+    })
+}
+
+fn scan_coverage(unreadable: usize) -> Coverage {
+    if unreadable == 0 {
         Coverage::available(MARKER_SCAN_SOURCE)
     } else {
         Coverage::degraded(
             MARKER_SCAN_SOURCE,
             format!(
-                "{} session marker(s) unreadable; the listing may be missing a live sibling",
-                scan.unreadable.len()
+                "{unreadable} session marker(s) unreadable; the listing may be missing a live \
+                 sibling"
             ),
         )
-    };
-    info!(
-        event = "toimija.sessions.listed",
-        total = sessions.len(),
-        warnings = warnings.len(),
-        unreadable = scan.unreadable.len()
-    );
-    Ok(SessionsReport {
-        sessions,
-        warnings,
-        coverage,
-        finished_worktrees: Vec::new(),
-    })
+    }
 }
 
 /// Remove the session directories under `root` whose marker's process is
@@ -479,7 +931,13 @@ fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
 
     // Multiple live sessions on the same branch — and, among them, any that
     // declared no intent (you can see who is here, but not why).
-    for (branch, group) in group_live_by(&live, |view| view.marker.branch.clone()) {
+    // The branch is the work its worktree has checked out now, for a session
+    // read from a clone (none when HEAD is detached there); the one it started
+    // on only for a session no clone was read for.
+    for (branch, group) in group_live_by(&live, |view| match view.folder {
+        Some(_) => view.work.clone(),
+        None => view.work.clone().or_else(|| view.marker.branch.clone()),
+    }) {
         if group.len() < 2 {
             continue;
         }
@@ -527,7 +985,7 @@ fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
     // `src2`.
     for (index, first) in live.iter().enumerate() {
         for second in live.iter().skip(index + 1) {
-            let shared = overlapping_scopes(&first.marker.scope, &second.marker.scope);
+            let shared = overlapping_scopes(first, second);
             if !shared.is_empty() {
                 warnings.push(Warning {
                     severity: Severity::Warning,
@@ -593,22 +1051,41 @@ fn group_live_by<'a>(
     groups
 }
 
-/// Declared-scope pairs that intersect, as readable strings: equal paths as
-/// themselves, nested paths as "broad ⊃ narrow". Uses `Path::starts_with` (both
-/// directions) so matching is component-aware — `src` overlaps `src/lib.rs` but
-/// not `src2` — and returns an order-stable, de-duplicated set.
-fn overlapping_scopes(first: &[String], second: &[String]) -> Vec<String> {
+/// Declared-scope pairs that intersect, as readable strings in the words each
+/// session declared: one place as itself (or `a = b` where the two spell it
+/// differently), nested places as "broad ⊃ narrow". Each path is first taken
+/// to where its session works ([`resolve_scope`]), so the same relative path
+/// in two worktrees is two places, and a relative and an absolute path to one
+/// file are one; a relative path with nowhere to take it from is compared as
+/// written. `Path::starts_with` makes the match component-aware — `src`
+/// overlaps `src/lib.rs` but not `src2`. Order-stable and de-duplicated.
+fn overlapping_scopes(first: &SessionView, second: &SessionView) -> Vec<String> {
+    let places = |view: &SessionView| -> Vec<(String, PathBuf)> {
+        let base = base_of(view);
+        view.marker
+            .scope
+            .iter()
+            .map(|scope| {
+                let said = normalize_scope(scope);
+                let place =
+                    resolve_scope(scope, base.as_deref()).unwrap_or_else(|| PathBuf::from(&said));
+                (said, place)
+            })
+            .collect()
+    };
     let mut shared = std::collections::BTreeSet::new();
-    for a in first {
-        for b in second {
-            let (na, nb) = (normalize_scope(a), normalize_scope(b));
-            let (pa, pb) = (Path::new(&na), Path::new(&nb));
-            if na == nb {
-                shared.insert(na);
-            } else if pa.starts_with(pb) {
-                // `a` is the deeper path; `b` (nb) is the broader one.
+    for (na, pa) in places(first) {
+        for (nb, pb) in places(second) {
+            if pa == pb {
+                shared.insert(if na == nb {
+                    na.clone()
+                } else {
+                    format!("{na} = {nb}")
+                });
+            } else if pa.starts_with(&pb) {
+                // `a` is the deeper path; `b` is the broader one.
                 shared.insert(format!("{nb} ⊃ {na}"));
-            } else if pb.starts_with(pa) {
+            } else if pb.starts_with(&pa) {
                 shared.insert(format!("{na} ⊃ {nb}"));
             }
         }
@@ -616,9 +1093,8 @@ fn overlapping_scopes(first: &[String], second: &[String]) -> Vec<String> {
     shared.into_iter().collect()
 }
 
-/// Light scope normalization for comparison: trim, drop a leading `./` and any
-/// trailing slash. Not canonicalization — declared scopes are advisory paths,
-/// not resolved filesystem locations.
+/// Light scope normalization for showing a declared path: trim, drop a
+/// leading `./` and any trailing slash.
 fn normalize_scope(path: &str) -> String {
     path.trim()
         .trim_start_matches("./")
@@ -640,53 +1116,70 @@ fn join_labels(group: &[&SessionView]) -> String {
 }
 
 /// Render the report as the default human-readable listing: live sessions
-/// first, then stale, then a `WARNINGS` block. No session → a single honest
-/// line so the agent knows it was answered, not skipped.
-pub fn render_text(report: &SessionsReport) -> String {
+/// first, then stale, then a `WARNINGS` block. A clone's sessions are grouped
+/// by work: this worktree's first, then the other worktrees' by branch, then
+/// the sessions outside any repository that name it in scope. No session → a
+/// single honest line (`empty`) so the agent knows it was answered, not
+/// skipped.
+pub fn render_text(report: &SessionsReport, empty: &str) -> String {
     let mut out = String::new();
-    if report.sessions.is_empty() {
-        out.push_str("No open sessions under .toimija/sessions/.\n");
+    if report.sessions.is_empty() && report.elsewhere.is_empty() {
+        // What could not be read may hold a session: never "none" then.
+        if report.coverage.status == crate::coverage::CoverageStatus::Available {
+            out.push_str(empty);
+        } else {
+            out.push_str(
+                "No open sessions were found, but not every session marker could be read: \
+                 the listing is partial (see WARNINGS).",
+            );
+        }
+        out.push('\n');
     }
     let now = now_secs();
-    for (heading, want) in [("LIVE", Liveness::Active), ("STALE", Liveness::Stale)] {
-        let group: Vec<&SessionView> = report
-            .sessions
+    let listed = report.sessions.iter().map(|view| (view, None)).chain(
+        report
+            .elsewhere
             .iter()
-            .filter(|view| view.liveness == want)
+            .map(|other| (&other.view, Some(other.found))),
+    );
+    for (heading, want) in [("LIVE", Liveness::Active), ("STALE", Liveness::Stale)] {
+        let group: Vec<(&SessionView, Option<Found>)> = listed
+            .clone()
+            .filter(|(view, _)| view.liveness == want)
             .collect();
         if group.is_empty() {
             continue;
         }
         out.push_str(heading);
         out.push('\n');
-        for view in group {
-            let m = &view.marker;
-            out.push_str(&format!("  {}  {}\n", view.agent_label(), m.id));
-            out.push_str(&format!(
-                "    branch: {}\n",
-                m.branch.as_deref().unwrap_or("unknown")
-            ));
-            out.push_str(&format!("    worktree: {}\n", m.worktree));
-            out.push_str(&format!(
-                "    intent: {}\n",
-                m.intent.as_deref().unwrap_or("unknown")
-            ));
-            let scope = if m.scope.is_empty() {
-                "unknown".to_string()
-            } else {
-                m.scope.join(", ")
-            };
-            out.push_str(&format!("    scope: {scope}\n"));
-            out.push_str(&format!(
-                "    started: {} ago\n",
-                humanize_age(now.saturating_sub(m.started_at))
-            ));
-            if let Some(last_seen) = m.last_seen_at {
-                out.push_str(&format!(
-                    "    seen: {} ago\n",
-                    humanize_age(now.saturating_sub(last_seen))
-                ));
+        if !report.by_work {
+            for (view, _) in group {
+                render_session(&mut out, view, "  ", "worktree", now, true);
             }
+            out.push('\n');
+            continue;
+        }
+        let mut last: Option<String> = None;
+        for (view, found) in group {
+            let title = match (found, &view.work) {
+                (Some(Found::Scope), _) => {
+                    "outside any repository, naming this repository in scope".to_string()
+                }
+                (None, Some(work)) => format!("work {work} (here)"),
+                (None, None) => "no branch (HEAD names none), here".to_string(),
+                (Some(Found::Worktree), Some(work)) => format!("work {work}"),
+                (Some(Found::Worktree), None) => "no branch (HEAD names none)".to_string(),
+            };
+            if last.as_ref() != Some(&title) {
+                out.push_str(&format!("  {title}\n"));
+                last = Some(title);
+            }
+            let place = if found == Some(Found::Scope) {
+                "folder"
+            } else {
+                "worktree"
+            };
+            render_session(&mut out, view, "    ", place, now, false);
         }
         out.push('\n');
     }
@@ -705,6 +1198,47 @@ pub fn render_text(report: &SessionsReport) -> String {
         }
     }
     out
+}
+
+/// One session's lines under `indent`: its agent and id, then where it
+/// works, why, what it declared, and when it started and was last seen.
+fn render_session(
+    out: &mut String,
+    view: &SessionView,
+    indent: &str,
+    place: &str,
+    now: u64,
+    with_branch: bool,
+) {
+    let m = &view.marker;
+    out.push_str(&format!("{indent}{}  {}\n", view.agent_label(), m.id));
+    if with_branch {
+        out.push_str(&format!(
+            "{indent}  branch: {}\n",
+            m.branch.as_deref().unwrap_or("unknown")
+        ));
+    }
+    out.push_str(&format!("{indent}  {place}: {}\n", m.worktree));
+    out.push_str(&format!(
+        "{indent}  intent: {}\n",
+        m.intent.as_deref().unwrap_or("unknown")
+    ));
+    let scope = if m.scope.is_empty() {
+        "unknown".to_string()
+    } else {
+        m.scope.join(", ")
+    };
+    out.push_str(&format!("{indent}  scope: {scope}\n"));
+    out.push_str(&format!(
+        "{indent}  started: {} ago\n",
+        humanize_age(now.saturating_sub(m.started_at))
+    ));
+    if let Some(last_seen) = m.last_seen_at {
+        out.push_str(&format!(
+            "{indent}  seen: {} ago\n",
+            humanize_age(now.saturating_sub(last_seen))
+        ));
+    }
 }
 
 /// Coarse, dependency-free humanizing of a duration in seconds. Awareness only
@@ -1061,6 +1595,8 @@ mod tests {
             },
             liveness,
             pid_check: PidCheck::Unknown,
+            work: None,
+            folder: None,
         }
     }
 
@@ -1185,6 +1721,292 @@ mod tests {
         ];
         let warnings = overlap_warnings(&views);
         assert!(!has_message(&warnings, "overlapping scope"));
+    }
+
+    /// A path that does not exist yet is resolved as the file system would
+    /// resolve it: through a symlink before `..`, never `..` first.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_not_there_yet_is_resolved_through_its_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("a/real")).unwrap();
+        std::os::unix::fs::symlink(root.join("a/real"), root.join("link")).unwrap();
+        // `link/..` is `a`, where the link points, not the folder above it.
+        assert_eq!(
+            canonical(&root.join("link/../new/file")),
+            root.join("a/new/file")
+        );
+        assert_eq!(canonical(&root.join("link/new")), root.join("a/real/new"));
+        assert_eq!(
+            canonical(&root.join("gone/../a/./real")),
+            root.join("a/real")
+        );
+        assert_eq!(canonical(Path::new("/w/x/../y")), PathBuf::from("/w/y"));
+    }
+
+    /// An empty listing that could not read everything is not an absence:
+    /// its first line says the listing is partial.
+    #[test]
+    fn an_empty_partial_listing_does_not_say_none() {
+        let mut report = SessionsReport {
+            sessions: Vec::new(),
+            warnings: vec![Warning {
+                severity: Severity::Warning,
+                message: "session marker unreadable: /w/.toimija/sessions/1-1/session.json"
+                    .to_string(),
+            }],
+            coverage: Coverage::degraded(MARKER_SCAN_SOURCE, "1 session marker(s) unreadable"),
+            finished_worktrees: Vec::new(),
+            elsewhere: Vec::new(),
+            by_work: true,
+            held: Held::default(),
+            finished_partial: false,
+        };
+        let text = render_text(&report, "No open sessions here.");
+        assert!(
+            text.starts_with(
+                "No open sessions were found, but not every session marker could be read: \
+                 the listing is partial (see WARNINGS).\n"
+            ),
+            "{text}"
+        );
+        report.coverage = Coverage::available(MARKER_SCAN_SOURCE);
+        report.warnings.clear();
+        assert_eq!(
+            render_text(&report, "No open sessions here."),
+            "No open sessions here.\n"
+        );
+    }
+
+    /// A declared path is the path as declared: spaces at either end are
+    /// part of a folder's name, and a session naming such a worktree holds
+    /// it. Only a blank path names nothing.
+    #[test]
+    fn a_scope_path_keeps_its_spaces() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let spaced = root.join(" wt ");
+        fs::create_dir_all(&spaced).unwrap();
+        let named = spaced.display().to_string();
+        assert_eq!(resolve_scope(&named, None), Some(spaced.clone()));
+        assert_eq!(resolve_scope("  ", Some(&root)), None);
+        let mut holder = view("1-1", "pi", "x", Liveness::Active, Some("a"), &[&named]);
+        holder.marker.worktree = root.join("elsewhere").display().to_string();
+        let mut held = Held::default();
+        held.note(&holder);
+        assert!(held.holds(&spaced), "{held:?}");
+        assert!(!held.holds(&root.join("wt")), "{held:?}");
+    }
+
+    /// A git dir kept apart under another name than `.git` does not say
+    /// where its main working copy is: from a linked worktree, that copy's
+    /// sessions cannot be read, so the listing says so and offers no
+    /// removal. A bare clone has no main working copy, and nothing is
+    /// missing.
+    #[test]
+    fn a_main_copy_the_common_git_dir_cannot_name_is_a_gap() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let common = root.join("store/repo.git");
+        let linked = root.join("linked");
+        fs::create_dir_all(common.join("worktrees/linked")).unwrap();
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(common.join("config"), "[core]\n\tbare = false\n").unwrap();
+        fs::write(
+            common.join("worktrees/linked/gitdir"),
+            format!("{}\n", linked.join(".git").display()),
+        )
+        .unwrap();
+        fs::write(common.join("worktrees/linked/commondir"), "../..\n").unwrap();
+        fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", common.join("worktrees/linked").display()),
+        )
+        .unwrap();
+        let listing = |here: &Path| {
+            clone_report(
+                &crate::command::ProcessCommandRunner,
+                here,
+                Some(&common),
+                &Outside::Skipped,
+            )
+            .unwrap()
+        };
+        let from_linked = listing(&linked);
+        assert!(from_linked.held.unknown.is_some(), "{from_linked:?}");
+        assert_eq!(
+            from_linked.coverage.status,
+            crate::coverage::CoverageStatus::Degraded
+        );
+        // A bare clone: no main working copy to miss.
+        fs::write(common.join("config"), "[core]\n\tbare = true\n").unwrap();
+        let bare = listing(&linked);
+        assert!(bare.held.unknown.is_none(), "{bare:?}");
+        assert_eq!(
+            bare.coverage.status,
+            crate::coverage::CoverageStatus::Available
+        );
+    }
+
+    /// A worktree the common git dir names but whose entry cannot be read
+    /// is a gap: its sessions were never scanned, so coverage says so and no
+    /// worktree can be offered for removal.
+    #[test]
+    fn a_worktree_entry_that_cannot_be_read_is_a_gap() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let common = repo.join(".git");
+        fs::create_dir_all(&common).unwrap();
+        fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        // `gitdir` should be a file naming the worktree's `.git`; a folder
+        // there cannot be read as one.
+        fs::create_dir_all(common.join("worktrees/broken/gitdir")).unwrap();
+        let report = clone_report(
+            &crate::command::ProcessCommandRunner,
+            &repo,
+            Some(&common),
+            &Outside::Skipped,
+        )
+        .unwrap();
+        assert_eq!(
+            report.coverage.status,
+            crate::coverage::CoverageStatus::Degraded,
+            "{report:?}"
+        );
+        assert!(report.held.unknown.is_some(), "{report:?}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.message.contains("worktrees/broken/gitdir")),
+            "{report:?}"
+        );
+    }
+
+    /// Sessions share a branch by the work their worktree has checked out
+    /// now, not the branch each started on.
+    #[test]
+    fn a_shared_branch_is_the_work_checked_out_now() {
+        let mut a = view("1-1", "claude", "feat/x", Liveness::Active, Some("a"), &[]);
+        let mut b = view("2-2", "codex", "feat/x", Liveness::Active, Some("b"), &[]);
+        a.work = Some("feat/a".to_string());
+        b.work = Some("feat/b".to_string());
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(
+            !has_message(&warnings, "live sessions on branch"),
+            "{warnings:?}"
+        );
+        b.marker.branch = Some("main".to_string());
+        b.work = Some("feat/a".to_string());
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(
+            has_message(&warnings, "2 live sessions on branch feat/a"),
+            "{warnings:?}"
+        );
+        // Read from a clone with HEAD detached since: no branch now, and the
+        // one each started on is not taken in its place.
+        for view in [&mut a, &mut b] {
+            view.folder = Some(PathBuf::from("/w"));
+            view.work = None;
+            view.marker.branch = Some("feat/x".to_string());
+        }
+        let warnings = overlap_warnings(&[a, b]);
+        assert!(
+            !has_message(&warnings, "live sessions on branch"),
+            "{warnings:?}"
+        );
+    }
+
+    /// A scope path is a place in the folder its session works in: the same
+    /// relative path in two worktrees is two places, and a relative and an
+    /// absolute path to one file are one.
+    #[test]
+    fn scopes_are_compared_where_each_session_works() {
+        let mut a = view(
+            "1-1",
+            "claude",
+            "feat/x",
+            Liveness::Active,
+            Some("a"),
+            &["src/lib.rs"],
+        );
+        let mut b = view(
+            "2-2",
+            "codex",
+            "feat/y",
+            Liveness::Active,
+            Some("b"),
+            &["src/lib.rs"],
+        );
+        a.marker.worktree = "/w/a".to_string();
+        b.marker.worktree = "/w/b".to_string();
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(!has_message(&warnings, "overlapping scope"), "{warnings:?}");
+
+        b.marker.scope = vec!["/w/a/src".to_string()];
+        let warnings = overlap_warnings(&[a.clone(), b.clone()]);
+        assert!(
+            has_message(
+                &warnings,
+                "declare overlapping scope: /w/a/src ⊃ src/lib.rs"
+            ),
+            "{warnings:?}"
+        );
+        b.marker.scope = vec!["/w/a/src/lib.rs".to_string()];
+        let warnings = overlap_warnings(&[a, b]);
+        assert!(
+            has_message(
+                &warnings,
+                "declare overlapping scope: src/lib.rs = /w/a/src/lib.rs"
+            ),
+            "{warnings:?}"
+        );
+    }
+
+    /// A folder a session's declared scope names, by any path at, inside or
+    /// around it, is held: a session scoped to a parent folder holds every
+    /// worktree under it. A neighbour, and a name that only starts the same,
+    /// is not. A relative scope path is taken from the session's folder.
+    #[test]
+    fn a_scope_holds_what_it_names_what_is_in_it_and_what_holds_it_never_a_neighbour() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        for dir in ["a/b/src", "a/bc", "a/c", "elsewhere"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let at = |path: &str| root.join(path);
+        let held = |folder: &str, scope: &str| {
+            let mut scoped = view("1-1", "pi", "main", Liveness::Active, None, &[scope]);
+            scoped.marker.worktree = at(folder).display().to_string();
+            let mut held = Held::default();
+            held.note(&scoped);
+            held
+        };
+        let absolute = |path: &str| at(path).display().to_string();
+        // Inside, at, and around the worktree.
+        assert!(held("elsewhere", &absolute("a/b/src")).holds(&at("a/b")));
+        assert!(held("elsewhere", &absolute("a/b")).holds(&at("a/b")));
+        assert!(held("elsewhere", &absolute("a")).holds(&at("a/b")));
+        assert!(held("elsewhere", &absolute("")).holds(&at("a/b")));
+        // A neighbour, and a name that only starts the same, either way.
+        assert!(!held("elsewhere", &absolute("a/c")).holds(&at("a/b")));
+        assert!(!held("elsewhere", &absolute("a/b")).holds(&at("a/bc")));
+        assert!(!held("elsewhere", &absolute("a/bc")).holds(&at("a/b")));
+        // Relative paths, from the session's own folder.
+        assert!(held("a/c", "..").holds(&at("a/b")));
+        assert!(held("a/c", "../b").holds(&at("a/b")));
+        assert!(!held("a/c", "../bc").holds(&at("a/b")));
+        assert!(!held("a/c", ".").holds(&at("a/b")));
+        // The folder a session works in holds only itself and what is in
+        // it: working in a parent folder names nothing under it.
+        let mut unscoped = view("2-2", "pi", "main", Liveness::Active, None, &[]);
+        unscoped.marker.worktree = at("a").display().to_string();
+        let mut held = Held::default();
+        held.note(&unscoped);
+        assert!(held.holds(&at("a")));
+        assert!(!held.holds(&at("a/b")));
     }
 
     #[test]

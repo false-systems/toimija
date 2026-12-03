@@ -1464,8 +1464,8 @@ fn a_flag_where_a_value_belongs_is_a_missing_value_and_nothing_launches() {
 }
 
 /// The session summary counts the work the session leaves behind, never
-/// Toimija's own files: where the repository does not ignore them, the
-/// handover is visible to Git, and must not count as untracked work.
+/// Toimija's own files: where the repository does not ignore them, another
+/// session's marker is visible to Git, and must not count as untracked work.
 #[test]
 fn the_exit_summary_does_not_count_toimijas_own_files() {
     if !git_available() {
@@ -1473,12 +1473,27 @@ fn the_exit_summary_does_not_count_toimijas_own_files() {
     }
     let temp = tempfile::tempdir().unwrap();
     init_git_repo(temp.path());
-    Command::cargo_bin("toimija")
+    // A live session beside this one: this test process, seen just now.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .current_dir(temp.path())
-        .args(["handover", "--next", "visible to git"])
-        .assert()
-        .success();
+        .as_secs();
+    let marker = temp.path().join(".toimija/sessions/100-1/session.json");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(
+        &marker,
+        serde_json::json!({
+            "id": "100-1",
+            "pid": std::process::id(),
+            "agent": ["codex"],
+            "worktree": temp.path().display().to_string(),
+            "branch": null,
+            "started_at": now,
+            "last_seen_at": now,
+        })
+        .to_string(),
+    )
+    .unwrap();
     for _ in 0..2 {
         Command::cargo_bin("toimija")
             .unwrap()

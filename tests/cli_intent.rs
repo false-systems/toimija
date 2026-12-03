@@ -1,4 +1,5 @@
 use assert_cmd::Command;
+use predicates::prelude::PredicateBooleanExt as _;
 use std::fs;
 use std::path::Path;
 
@@ -119,4 +120,108 @@ fn intent_rejects_a_traversal_shaped_session_id() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("invalid session id"));
+}
+
+/// `run` writes the marker in the worktree it starts in; its agent may say
+/// why it is here from another worktree of the same clone, as `sessions`
+/// lists it from any of them.
+#[test]
+fn intent_finds_its_session_in_another_worktree_of_the_clone() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main");
+    fs::create_dir_all(&main).unwrap();
+    init_git_repo(&main);
+    run_git(&main, &["commit", "--allow-empty", "-m", "first"]);
+    let linked = temp.path().join("linked");
+    run_git(
+        &main,
+        &["worktree", "add", "-b", "other", linked.to_str().unwrap()],
+    );
+    let state = tempfile::tempdir().unwrap();
+
+    for (id, marker_in, asked_from) in [("100-1", &main, &linked), ("100-2", &linked, &main)] {
+        write_marker(marker_in, id);
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(asked_from)
+            .env("TOIMIJA_SESSION", id)
+            .env("TOIMIJA_STATE_DIR", state.path())
+            .args(["intent", "from the other worktree"])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("from the other worktree"));
+        assert_eq!(
+            marker_json(marker_in, id)["intent"],
+            "from the other worktree"
+        );
+        // Nothing is written where the agent asked from.
+        assert!(!asked_from.join(".toimija/sessions").join(id).exists());
+    }
+}
+
+/// A clone whose git dir is kept apart under another name than `.git`
+/// (`git clone --separate-git-dir`) does not say where its main working
+/// copy is, to git or to toimija: from a linked worktree its session there
+/// cannot be found, and `intent` says so and where to run it, never that
+/// the session may be over.
+#[test]
+fn intent_says_why_it_cannot_reach_a_main_copy_its_git_dir_does_not_name() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("main");
+    run_git(
+        &root,
+        &[
+            "init",
+            "-q",
+            "--separate-git-dir",
+            root.join("store.git").to_str().unwrap(),
+            main.to_str().unwrap(),
+        ],
+    );
+    run_git(&main, &["config", "user.email", "toimija@example.invalid"]);
+    run_git(&main, &["config", "user.name", "Toimija Test"]);
+    run_git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let linked = root.join("linked");
+    run_git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            linked.to_str().unwrap(),
+        ],
+    );
+    write_marker(&main, "100-1");
+    let state = tempfile::tempdir().unwrap();
+
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(&linked)
+        .env("TOIMIJA_SESSION", "100-1")
+        .env("TOIMIJA_STATE_DIR", state.path())
+        .args(["intent", "from the linked worktree"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "a git dir not named .git does not say where its main working copy is",
+        ))
+        .stderr(predicates::str::contains("is the session still open?").not());
+    // From the main working copy itself it is found.
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(&main)
+        .env("TOIMIJA_SESSION", "100-1")
+        .env("TOIMIJA_STATE_DIR", state.path())
+        .args(["intent", "from the main copy"])
+        .assert()
+        .success();
 }

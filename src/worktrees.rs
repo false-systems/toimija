@@ -13,7 +13,10 @@
 //! - nothing in it is the repository's work left uncommitted, as the packet
 //!   counts it: tool state under `.toimija/` and `.sykli/` is not work;
 //! - it is not locked, and its folder is there;
-//! - no session that is not provably over has a marker in it.
+//! - no session that is not provably over uses it or names it in its
+//!   declared scope: none has a marker in it, none in another worktree or
+//!   outside any repository works in it or declares a path in it. Where any
+//!   marker cannot be read, none is listed.
 //!
 //! "Branch gone on origin" is what Git shows, never "merged": a deleted branch
 //! is no proof of a merge. Toimija lists finished worktrees with the command
@@ -23,7 +26,9 @@
 //! common git dir, so a repository with none pays no git process. With some:
 //! one `git worktree list`, one `for-each-ref` for the branches' upstreams and
 //! the remote default branch, one `rev-list` for which HEADs that branch
-//! lacks, and one `git status` per worktree that could be finished.
+//! lacks, and one `git status` per worktree that could be finished and that
+//! no session holds. The sessions are read from files, and only when there is
+//! a worktree that could be finished.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -97,8 +102,13 @@ impl Finished {
 }
 
 /// The finished worktrees of the repository `here` is a worktree of, sorted
-/// by path. Read-only, no network.
-pub fn find<R: CommandRunner>(runner: &R, here: &Worktree) -> Finished {
+/// by path. `held` names the folders sessions use or name in scope; it is
+/// asked only when some worktree could be finished. Read-only, no network.
+pub fn find<R: CommandRunner>(
+    runner: &R,
+    here: &Worktree,
+    held: impl FnOnce() -> crate::sessions::Held,
+) -> Finished {
     let Some(common_dir) = here.common_dir.as_deref() else {
         return Finished::failed("the repository's common git dir is not known");
     };
@@ -185,8 +195,25 @@ pub fn find<R: CommandRunner>(runner: &R, here: &Worktree) -> Finished {
         }
     }
 
+    if candidates.is_empty() {
+        return Finished::none();
+    }
+    let held = held();
+    if let Some(reason) = held.unknown {
+        // A session that could not be read may use any of them.
+        return Finished {
+            worktrees: Vec::new(),
+            coverage: Coverage::degraded(
+                SOURCE,
+                format!("none is listed while sessions cannot all be read: {reason}"),
+            ),
+        };
+    }
     let mut finished = Finished::none();
     for candidate in candidates {
+        if held.holds(&candidate.path) {
+            continue;
+        }
         match settled(runner, &candidate.path) {
             Ok(true) => finished.worktrees.push(candidate),
             Ok(false) => {}
@@ -207,16 +234,10 @@ pub fn find<R: CommandRunner>(runner: &R, here: &Worktree) -> Finished {
     finished
 }
 
-/// Whether nothing in the worktree at `path` is left to do: no session there
-/// that is not provably over (an unreadable marker counts as one), and none
-/// of the repository's work uncommitted. The sessions are read first, from
-/// files, so a busy worktree costs no `git status`.
+/// Whether none of the repository's work is left uncommitted in the worktree
+/// at `path`. Asked only of one no session holds, so a busy worktree costs no
+/// `git status`.
 fn settled<R: CommandRunner>(runner: &R, path: &Path) -> Result<bool, String> {
-    let sessions = crate::sessions::report(runner, path)
-        .map_err(|error| format!("its session markers are unreadable: {error:#}"))?;
-    if !sessions.sessions.is_empty() || sessions.coverage.status != CoverageStatus::Available {
-        return Ok(false);
-    }
     let status = git::read_parsed_status(runner, path)
         .map_err(|error| format!("git status failed: {error}"))?;
     Ok(!git::is_dirty(&status))
@@ -384,7 +405,7 @@ pub fn render_text(worktrees: &[FinishedWorktree]) -> String {
     if worktrees.is_empty() {
         return out;
     }
-    out.push_str("FINISHED WORKTREES (nothing uncommitted, no live session)\n");
+    out.push_str("FINISHED WORKTREES (nothing uncommitted, no session uses or names it)\n");
     for worktree in worktrees {
         let path = crate::path_codec::display(&worktree.path);
         let why = match worktree.reason {

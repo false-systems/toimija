@@ -24,17 +24,27 @@ Contents:
 
 ## Files
 
-Toimija writes only under `.toimija/` in the repository. Sessions opened
-outside any repository live in a state directory on the machine.
+Toimija writes only under `.toimija/` in the working copy and under
+`.toimija/` in the clone's common git dir (`.git/.toimija/` in the main
+working copy), where the handovers are kept. Sessions opened outside any
+repository live in a state directory on the machine.
 
 ```text
-.toimija/repo.yaml        yours     what the repository is, its boundaries, validation commands
-.toimija/workspace.yaml   yours     in a folder of repositories: what the folder is for and what to read first
-.toimija/sessions/<id>/   Toimija   one running session's marker; removed when the session ends
-.toimija/handover.json    Toimija   the note for the next agent in this working copy
-.toimija/tmp/             Toimija   staging for atomic writes; it ignores itself
-AGENTS.md, CLAUDE.md      yours     Toimija never writes them
+.toimija/repo.yaml                     yours     what the repository is, its boundaries, validation commands
+.toimija/workspace.yaml                yours     in a folder of repositories: what the folder is for and what to read first
+.toimija/sessions/<id>/                Toimija   one running session's marker; removed when the session ends
+.toimija/tmp/                          Toimija   staging for atomic writes; it ignores itself
+.git/.toimija/handovers/<branch>.json  Toimija   the note for the next agent on that branch, for every worktree of the clone
+AGENTS.md, CLAUDE.md                   yours     Toimija never writes them
 ```
+
+A work is its branch. The handover of a branch is kept once for the whole
+clone, in its common git dir, so every worktree of the clone reads the same
+one and removing a worktree keeps it. In the file name every character of the
+branch but lowercase letters, digits, `_`, `-` and a `.` that does not lead
+is written `%XX` (`feat/login` is `feat%2Flogin.json`, `Fix` is
+`%46ix.json`), so branches that differ only in case never share a file, even
+where the disk folds case.
 
 Toimija needs no setup and installs nothing on a repository: no Git hook, no
 agent document, no harness setting. Both files marked yours are optional and
@@ -66,12 +76,18 @@ agent, flags included. A `--` before the agent is accepted and not needed.
 2. Opens a session: writes its marker under `.toimija/sessions/<id>/`, and
    removes the markers beside it whose process is gone.
 3. Prints the packet, and starts the agent directly, with no shell in
-   between, with the packet in its launch prompt.
+   between, with the packet in its launch prompt. The agent starts at the
+   root of the worktree, not in the folder `run` was typed in.
 4. While the agent runs, starts no git process. Once a minute it stamps the
    session's marker, a file write.
 5. When the agent exits, removes the marker, reads `git status` once, prints a
    summary and exits with the agent's status. An agent ended by a signal is
    reported the same way: SIGTERM gives 143.
+
+`run` signals its own agent, and no other process. A SIGTERM, SIGHUP or
+SIGINT sent to `run` is passed on to the agent as SIGTERM, and an agent still
+running 20 seconds later is killed. Ctrl-C at the terminal reaches the agent
+directly, as the agent shares `run`'s process group to keep the terminal.
 
 `run` launches whatever state Git is in. A merge, rebase, cherry-pick, revert
 or bisect in progress, and conflicted files, are in the packet for the agent
@@ -168,7 +184,8 @@ beside the launch prompt. For any other command they are the only one.
 Each session writes `.toimija/sessions/<id>/session.json`: id, pid, when the
 process started (`pid_start`), the agent's command, worktree, branch and HEAD
 at entry, intent, scope, when it started and when it was last seen. `toimija
-sessions` reads it. `run` removes it when the agent exits, so a marker on disk
+sessions`, in any worktree of the repository, reads it. `run` removes it when
+the agent exits, so a marker on disk
 is a session that is running, or one whose `run` was killed before it could
 remove it.
 
@@ -216,8 +233,9 @@ session visible:
 
 `toimija sessions --outside-repos` lists these sessions. `toimija intent`
 finds its session there even after the agent moves into a repository.
-Sessions inside the repositories the agent touches do not count it as a
-sibling, so the agent should declare its scope.
+`toimija sessions` in a repository lists such a session too when its declared
+scope names that repository or one of its worktrees, so the agent should
+declare its scope.
 
 ### After installing a new version
 
@@ -245,7 +263,18 @@ and conflicted files apart, and `--budget` caps the Markdown.
   found.
 - **Session**, under `run`: id, intent, scope, and drift from the entry branch
   and HEAD.
-- **Last handover**: the note the previous agent left.
+- **Last handover**: the note the previous agent on this work, the branch
+  checked out here, left, with when it was written. A detached HEAD is no
+  work and has none.
+- **Works**, in the main working copy only: the repository's branches with a
+  handover or an open session in any of its worktrees, newest first, at most
+  three, each session and handover dated, and how many more there are. A
+  work whose branch was deleted keeps its handover and says so (`work
+  feat/x (branch deleted; its handover is kept)`, and `branch_deleted: true`
+  in the JSON), read from the clone's ref files; where they cannot say (a
+  reftable store, a ref that cannot be read, or a `packed-refs` that is not
+  as git writes it), nothing is claimed. The JSON has them under `works` and
+  `more_works`.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
   workset is allowed when a concrete dependency needs it, and is declared
@@ -389,7 +418,9 @@ Read first is a list of files, built from paths. Toimija does not scan the
 repository, read history for it, or parse source code. The order is:
 configured `read_first` paths, important docs, changed files, then tests that
 match a changed file. A path appears once. Configured and important entries
-always appear; changed files and tests fill the rest of the 25-entry cap.
+that exist always appear; changed files and tests fill the rest of the
+25-entry cap. A configured `read_first` path that does not exist is warned
+about; an important doc that does not exist is left out.
 
 Matching tests are found by path, and only when the file exists:
 
@@ -430,6 +461,71 @@ sykli.json`. Commands in `repo.yaml` add to it. `replace_inferred: true` keeps
 the gate. Only `validation.gate` changes it: `gate: false` names no gate, and
 a string names that command instead, for example `mise exec -- sykli …`. A
 blank string is refused when the configuration loads.
+
+With a declared gate, the plan names the step after it: `- then: sykli
+review (sykli's pre-push hook needs it where installed)`, and the JSON gate
+has `review: "sykli review"`. It claims no more than that: no hook file is
+read for it, and whether a hook is installed is sykli's to say.
+
+**The landing workflow.** What a push to the default branch needs beyond its
+proof is the repository's to declare, in the optional `land` object of
+`sykli.json` (`sykli plan --land` prints it). Toimija reads it in the same
+read as the task names, starts no process for it, and says the steps after
+the gate:
+
+```text
+### Gate (sykli.json)
+- mkdir -p .sykli && sykli run sykli.json --json > .sykli/receipt.json && sykli verify .sykli/receipt.json --contract sykli.json
+- tasks: fmt, clippy, test
+- then: sykli review (sykli's pre-push hook needs it where installed)
+- then: a person's `sykli approve "<why>"` where the change touches: AGENTS.md, .github/**
+- waits for a person: AGENTS.md
+```
+
+- The review line is `- then: no review (land.review is off)` where `land`
+  turns it off. Without `land`, the plan is as before: proof and a review.
+- With `land.person` patterns, the plan names them, then the paths this
+  working copy and its branch change that a pattern covers: what is
+  committed since the merge-base with the base, staged, unstaged, untracked
+  or in conflict, a rename by both its paths, nothing excluded (a path
+  under `safe_to_ignore` still waits for a person). `none of the paths
+  changed here` is said only where all of those are known; where the
+  branch's changes are not (no base to measure against), it is `unknown`,
+  and a note says why; a changed `sykli.json` among the changes that are
+  known is still named.
+- Patterns, paths and the reason a workflow cannot be read are written
+  escaped, as every path in the packet is: a newline in a filename never
+  forges a line. A pattern matches a path's bytes as git lists them.
+- Patterns are read as sykli reads them: a path from the repository's root;
+  `*` within one segment, a leading dot included; `**` as a whole segment,
+  any number of segments, none included; every other character itself,
+  case included; a pattern covers what it matches and everything under it.
+  What sykli refuses (`?`, `[`, `]`, `{`, `}`, `\`, a leading `!`, an empty
+  pattern, a leading or trailing `/`, an empty, `.` or `..` segment, `**`
+  inside a segment), an unknown key in `land`, a `review` that is neither
+  `required` nor `off`, a `land` named twice or a key named twice inside it
+  (JSON keeps the last of them silently, so which workflow is meant is not
+  clear), or a contract that cannot be read make the workflow unreadable:
+  the plan says `- then: unknown: the landing workflow in sykli.json cannot
+  be read (<why>)`, and claims no review step and no person paths.
+- This is the working copy's `sykli.json`. sykli's pre-push hook also
+  applies the base's `land`, and a change to what `land` means waits for a
+  person too; where `sykli.json` is among the changed paths (edited, renamed
+  or deleted) a note says so, whether or not a gate remains to be named.
+  `sykli status` says what the hook will ask of each branch.
+
+In the JSON packet the gate has `land`, beside `review`:
+
+| Field | Meaning |
+| --- | --- |
+| `declared` | Whether `sykli.json` has a `land` object; `false` means sykli's defaults |
+| `review` | `"required"` or `"off"`; null where the workflow cannot be read |
+| `person` | The `land.person` patterns, as written (`[]` when none) |
+| `touched` | The changed paths here that a `person` pattern covers, sorted, each written as every packet path is (a string, or `{"bytes_hex": …}` where it is not UTF-8); null where the branch's changes are not known or the workflow cannot be read |
+| `unreadable` | Why the workflow cannot be read; absent where it can |
+
+`gate.review` is unchanged: it names the review step with every declared
+gate, and `land.review` says whether the contract asks for it.
 
 **The focused tier** is derived from the changed surface. In a Rust repository
 it maps changed `.rs` files to the crate that owns them and prints `cargo test
@@ -530,8 +626,9 @@ it fails with exit 1.
 
 ## Sessions
 
-Each `toimija run` opens its own session, so agents in one repository can see
-each other. A session is a marker on disk for exactly as long as its `run`
+Each `toimija run` opens its own session, so agents working on one
+repository can see each other, whichever worktree each is in. A session is a
+marker on disk, in the worktree it works in, for exactly as long as its `run`
 runs.
 
 ### `sessions`
@@ -544,19 +641,44 @@ toimija sessions --outside-repos
 
 ```text
 LIVE
-  claude  1794321108-81405
-    branch: fix/login-redirect
-    worktree: /work/demo
-    intent: fix the login redirect
-    scope: src/auth.rs
-    started: 3s ago
-    seen: 3s ago
+  work fix/login-redirect (here)
+    claude  1794321108-81405
+      worktree: /work/demo
+      intent: fix the login redirect
+      scope: src/auth.rs
+      started: 3s ago
+      seen: 3s ago
+  work docs/setup
+    codex  1794321050-81377
+      worktree: /work/demo-docs
+      intent: write the setup guide
+      scope: docs/setup.md
+      started: 2m ago
+      seen: 40s ago
+  outside any repository, naming this repository in scope
+    claude  1794320990-81301
+      folder: /work
+      intent: a sweep across the services
+      scope: /work/demo, /work/store
+      started: 3m ago
+      seen: 1m ago
 ```
 
-The listing groups sessions as LIVE and STALE, then prints warnings where
-sessions overlap: the same branch, the same worktree, scopes that intersect,
-an unknown intent. The warnings describe. They are not locks or assignments,
-and Toimija never signals or stops an agent.
+In a repository, `sessions` lists the sessions working on it, by work: a work
+is its branch. First the worktree it runs in, then the clone's other
+worktrees by branch, then the sessions `run` opened outside any repository
+whose declared scope names this repository or one of its worktrees (a scope
+path at, inside or around one, so a session scoped to a parent folder names
+every worktree under it; `/a/b` is not around `/a/bc`; a relative path is
+taken from the session's folder).
+The other worktrees are named by the files in the clone's common git dir, and
+each one's branch is read from its `HEAD` file: no git process. The listing
+groups them as LIVE and STALE, then prints warnings where sessions overlap,
+across all of them: the same branch, the same worktree, scopes that
+intersect (each path taken from the folder its session works in, so
+`src/lib.rs` in two worktrees is two places), an unknown intent. The warnings describe. They are not locks or
+assignments, and `sessions` never signals or stops an agent; only `run`
+signals its own agent, when `run` itself is told to stop.
 
 - **A session whose process is gone has ended, and is not listed.** Its
   process is probed with `kill -0`, and its start time is compared with the one
@@ -569,13 +691,30 @@ and Toimija never signals or stops an agent.
   is stale: its `run` is stopped, or runs where this machine cannot see it.
 - **`pid_check`** in the JSON is the process probe on its own: `alive` or
   `unknown`.
+- **The JSON keeps `sessions` for the worktree it runs in.** Each session
+  there and elsewhere may carry `work`, the branch its worktree has checked
+  out now (the marker's `branch` is the one it started on). `elsewhere` lists
+  the rest: the other worktrees' sessions (`found`: `worktree`) and those
+  outside any repository that name it (`found`: `scope`), with the same
+  fields.
 - Listing is read-only and never rewrites or removes a marker. The JSON also
-  reports how much of the marker scan succeeded; an unreadable marker is named
-  in the warnings, never silently dropped.
-- Outside a repository, `sessions` lists the sessions opened outside any
-  repository, and says so.
+  reports how much of the marker scan succeeded, across every worktree and
+  the sessions outside any repository; an unreadable marker is named in the
+  warnings, never silently dropped.
+- A listing that is not the whole picture is printed all the same, in text
+  and JSON, and the exit code is 4: a marker or a worktree's sessions that
+  could not be read, sessions outside any repository that could not be read
+  (`coverage` is then `degraded`), or finished worktrees that could not all
+  be worked out (a warning says so). Outside a repository and with
+  `--outside-repos` too. A whole listing exits 0. A caller reads the JSON on
+  exit 4 as well, as a partial answer: the sessions in it were read, and
+  `coverage` and the warnings say what was not.
+- Outside a repository, or with `--outside-repos`, `sessions` lists the
+  sessions opened outside any repository, and says so. That listing is as it
+  was: no `work` and no `elsewhere`.
 
-Separate worktrees give real isolation: the same code, separate sessions.
+Separate worktrees give real isolation: the same code, separate sessions,
+one listing.
 
 #### Finished worktrees
 
@@ -584,7 +723,7 @@ and the folder stays, with its build output. In a repository, `sessions` ends
 with the worktrees whose work is done, each with the command that removes it:
 
 ```text
-FINISHED WORKTREES (nothing uncommitted, no live session)
+FINISHED WORKTREES (nothing uncommitted, no session uses or names it)
   /work/demo-login  (fix/login-redirect: branch gone on origin)
     git worktree remove /work/demo-login
   /work/demo-docs  (docs/setup: nothing origin/main lacks)
@@ -608,7 +747,11 @@ A worktree is listed when all of these hold:
 - Nothing in it is the repository's work left uncommitted, counted as the
   packet counts `dirty`: tool state under `.toimija/` and `.sykli/` is not.
 - It is not locked, and its folder is there.
-- No session that is not provably over has a marker in it.
+- No session that is not provably over uses it or names it: none has a marker
+  in it, and none in another worktree or outside any repository works in it
+  or declares a scope path in it or around it. While any marker, in a worktree or outside
+  any repository, cannot be read, it could name any of them, so none is
+  listed and a warning says why.
 
 Toimija removes nothing. `--json` lists them under `finished_worktrees`, each
 with `path`, `branch`, `reason` (`branch_gone` or
@@ -618,8 +761,9 @@ that could not be worked out whole adds a warning instead of looking complete.
 Whether there are other worktrees at all is read from the files in the common
 git dir, so a repository with none pays no git process for this. With some,
 it costs one `git worktree list`, one `for-each-ref`, one `rev-list` and one
-`git status` per worktree that could be finished. A workspace packet does not
-list them: it runs no git process per repository.
+`git status` per worktree that could be finished and that no session holds.
+The sessions are read from files. A workspace packet does not list them: it
+runs no git process per repository.
 
 ### `intent`
 
@@ -628,7 +772,12 @@ toimija intent "repairing token refresh" --scope src/auth/
 ```
 
 A session declares or sharpens why it is there. `intent` finds its session
-through `TOIMIJA_SESSION`. `--scope` adds paths to the declared scope. Both
+through `TOIMIJA_SESSION`, and its marker wherever `run` wrote it: in the
+worktree it runs in, in another worktree of the same clone, or outside any
+repository. A clone whose git dir has another name than `.git`
+(`--separate-git-dir`) does not say where its main working copy is: from its
+other worktrees a session there cannot be found, and `intent` says so.
+`--scope` adds paths to the declared scope. Both
 are advisory text on the marker. An ended session has no marker, and `intent`
 says so.
 
@@ -639,11 +788,19 @@ toimija handover --unfinished "the parser's error tests" --next "the lexer is do
 toimija handover --surprised "the build writes to a shared folder"
 ```
 
-Any agent, with or without a session, leaves a note for the next one in this
-working copy. At least one of `--unfinished`, `--next` and `--surprised` is
-required. The note is written to `.toimija/handover.json` and replaces the one
-before it. Every packet worked out in this working copy shows it under "Last
-handover", with when it was written and the branch and HEAD at the time.
+Any agent, with or without a session, leaves a note for the next one on this
+work: the branch checked out here. At least one of `--unfinished`, `--next`
+and `--surprised` is required. The note is kept in the clone's common git dir
+(`.git/.toimija/handovers/<branch>.json`) and replaces the one before it on
+that branch. The packet of any worktree with that branch checked out shows it
+under "Last handover", with when it was written and HEAD at the time;
+removing a worktree keeps it, and so does deleting the branch: "Works" then
+says the branch was deleted. The main working copy's packet lists it under
+"Works", and the workspace packet under the repository.
+
+On a detached HEAD there is no work, so `handover` refuses and writes
+nothing: switch to the branch the work is on first. On a branch with no
+commit yet, the note is kept for that branch, with no HEAD.
 
 ## The branches in progress: `graph`
 
@@ -665,19 +822,39 @@ facts and no detail:
   `git merge-base` for each tip that has a review.
 - **who is there**: the open sessions on that branch in any worktree of the
   clone, live or stale, each with its intent.
+- **person**, only where the branch's landing asks something of a person or
+  sykli cannot say: what one `sykli status --json` (for every branch at
+  once, against origin's default branch) says of a person's `sykli approve`
+  of its change. `person: needed` names what waits, the changed paths a
+  `land.person` pattern covers and `land itself` where the change alters
+  what `land` means; `stale` is an approval kept against another tip, to be
+  given again; `unreadable` a note that is not an approval of the tree;
+  `unknown` where sykli says so, cannot read the branch's contract, does
+  not list the branch or gives no answer. `unreadable` and `unknown` are
+  warnings naming the branches, followed by sykli's own warnings that say
+  why (`sykli: …`; only those about landing, not every one it gives), so
+  the exit code is 4. The default branch's tip (as sykli names it), a
+  commit with no contract (`no gate`) where the base has none either (a
+  repository that does not use sykli), and a sykli older than landing
+  workflows ask nothing of a person and show nothing. A commit that takes
+  the base's contract away is `unknown`: sykli's hook refuses it. Where
+  sykli gives no answer, every other gated tip is `unknown`, whatever base
+  the graph is drawn against. Paths and sykli's words are written escaped,
+  as the packet writes a path.
 
 ```text
 $ toimija graph
-* 553a1ff  feat/review-task  proven   review: fine      claude live: "local land step"
+* 553a1ff  feat/review-task  proven   review: fine       person: needed (AGENTS.md)  claude live: "local land step"
 | * 77296cc  perf/budgets    not run  review: none
 |/
 * abf372f  origin/main, main proven   review: none
 ```
 
 `--json` prints `toimija-graph.v1`: the base, the lines in order (a tip with
-its commit, branches, subject, proof, review and sessions, or a graph edge)
-and `warnings` naming what could not be read. With a warning the graph is
-still printed and the exit code is 4: it is not the whole picture. A branch
+its commit, branches, subject, proof, review, sessions and, where it shows
+one, `approval` (`state`, and `waits` where something waits), or a graph
+edge) and `warnings` naming what could not be read. With a warning the graph
+is still printed and the exit code is 4: it is not the whole picture. A branch
 that was squash-merged is not an ancestor of the base, so it stays in the
 graph until it is deleted. It is read-only and asks no network.
 
@@ -686,8 +863,8 @@ graph until it is deleted. It is read-only and asks no network.
 A workspace is a folder that holds repositories and is not a repository
 itself. It describes itself with one file, `.toimija/workspace.yaml`. In a
 workspace, `enter` and `run` work from the folder, and the agent gets a packet
-about the folder: its repositories, their branches, who is working where, and
-what was left for the next agent.
+about the folder: its repositories, their branches, and each one's works: the
+branches with a session at work or a note left for the next agent.
 
 ### The file
 
@@ -739,8 +916,9 @@ workspaces anywhere else.
 
 `toimija enter` in a workspace prints the packet as Markdown, and `--json`
 prints it as JSON with the schema `toimija-workspace.v1`. This is a workspace
-of three repositories with one session in a repository and one in the folder
-itself:
+of three repositories, with a session in a worktree of one, a handover left on
+a branch of another, one session in the folder itself that names the first in
+its scope:
 
 ```text
 # Toimija Workspace
@@ -757,21 +935,23 @@ itself:
 - api
   - role: service that signs users in
   - branch: main
-  - session: claude (live): fix the expired-session redirect
-  - handover: none
+  - work fix/expired-session
+    - session claude (live), seen 2026-11-10 14:52 UTC: fix the expired-session redirect
+      scope: src/session.rs
+  - named in scope from outside any repository: claude (live), seen 2026-11-10 14:50 UTC: plan the release
 - web
   - role: not set
   - branch: feat/login
-  - sessions: none
-  - handover: the login form is done; the redirect test still fails
+  - work feat/login
+    - handover, 2026-11-10 09:12 UTC: the login form is done; the redirect test still fails
 - docs
   - role: not set
   - branch: detached at 2e584f3
-  - sessions: none
-  - handover: none
+  - works: none
 
 ## Sessions in this folder
 - claude (live): plan the release
+  scope: api
 
 ## Not in this packet
 Uncommitted work and validation are per repository: run `toimija enter` inside a repository for them.
@@ -782,14 +962,25 @@ What it holds:
 - **Workspace**: the folder, its role, and its read-first list. A path that
   does not exist is marked `(missing)`.
 - **Repositories**: the entries directly inside the folder that have a `.git`
-  directory or a `.git` file. Those with an open session or a waiting
-  handover come first, then the rest by name. For each:
+  directory or a `.git` file. Those with an open session or a work come
+  first, then the rest by name. For each:
   - its role, from its own `.toimija/repo.yaml`;
   - its branch, read from its `HEAD` file. A `.git` file is followed through
     its `gitdir:` line. A detached HEAD shows as `detached at` and the short
     commit id. A `HEAD` that cannot be read shows as `unknown`;
-  - its open sessions, live or stale, each with its agent, intent and scope;
-  - the first line of a waiting handover.
+  - its works: the branches with an open session, live or stale, in any of
+    its worktrees wherever they are, or a handover, newest first and at most
+    three, then how many more there are. Each session is dated by when it was
+    last seen, with its agent, intent and scope; each handover by when it was
+    written, with its first line;
+  - each session opened outside any repository whose declared scope names it
+    or one of its worktrees, dated.
+
+  The JSON keeps `sessions` (every worktree's, and those that name it, each
+  with `work` and, when not in the main working copy, `found`), adds `works`
+  and `more_works`, and keeps `handover` for the branch the entry's own
+  folder has checked out (its main working copy, or the linked worktree the
+  entry is).
 - **Sessions in this folder**: the sessions `run` opened in the workspace
   folder or a plain folder below it, including their declared scope.
 - **Repository relationships**: declared connections and inferred dependencies,
@@ -874,7 +1065,8 @@ workspace folder or any of its repositories:
   permission). Ghostty starts a pane's command without your shell's
   profile, so the pane is handed the `PATH` of the shell it was opened
   from, which is how it finds sykli, vessa and ohjaa. The pane is made 38 columns wide. Elsewhere it prints the
-  command to run in a split you open yourself.
+  command to run in a split you open yourself, on standard output, and
+  exits 1.
 - `--open` is a toggle: when the pane is already there, in this tmux window
   or this Ghostty tab, it closes it instead.
   In Ghostty the view is asked to quit first and the pane then closed, as
@@ -893,11 +1085,13 @@ workspace folder or any of its repositories:
 - A tip of the graph is one line: its branch, `⌂` when a working copy has
   it checked out, how long since it got a commit, any review, and sykli's
   mark. Under the tip your shell has checked out are its commit and
-  subject and the handover `toimija handover` left there. View `2` adds,
-  for every tip, the commits sykli counts it ahead of the base (`+4`), its
-  commit and subject while everything fits, the agent sessions vessa read
-  in a working copy on that branch, and its handover. Where sykli gives no
-  count none is shown.
+  subject and the handover `toimija handover` left on that branch. Under
+  every tip a working copy has checked out are the sessions open there
+  (`↳ claude live: why`) and the agent sessions vessa read in that working
+  copy, in every view. View `2` adds, for every tip, the commits sykli
+  counts it ahead of the base (`+4`), its commit and subject while
+  everything fits, what sykli's records say of its gate, and its handover.
+  Where sykli gives no count none is shown.
 - A gate that is running turns its mark, on the repository's line and on
   the tip, and the tip says under it which task is on (`gate running:
   test`), in every view. View `2` adds under each tip what sykli's records
@@ -906,16 +1100,24 @@ workspace folder or any of its repositories:
   the reason behind a `?`. A part sykli does not give is left out.
 - A repository's line: `▸` when it is the one picked, sykli's mark for the
   branch checked out, the name, `●` when a session is open there, the
-  branch, `±3` for three uncommitted paths, `↑2 ↓40` for commits ahead of
+  branch, `±3` for three uncommitted paths (counted as the packet counts
+  them: each untracked file, and no Toimija or sykli state), `↑2 ↓40` for commits ahead of
   and behind its base. The marks, which the row above the keys repeats:
   `✓` proven, `✗` failed, `○` not run, `⌂` a working copy; `?` is unknown, and in the graph `–` is a
   commit with no gate, `◉` is the base, and a review that is not `none` is
-  written before the mark. What is unknown shows `?`, never nothing.
-- The agent sessions come from `vessa digest --since 24h --json` and the
-  knowledge card from the summary line of `ohjaa check`, each asked every
-  two minutes in the background. A tool that is not installed or fails is
-  said so in its card; a count vessa does not know shows as `?` with no
-  bar, never as zero, and a partial read is marked partial. A session that
+  written before the mark, and before that `person needed`, `person stale`
+  or `person?` (unreadable or unknown) where a tip's landing waits for a
+  person's approval or sykli cannot say, as `graph` shows it. What is
+  unknown shows `?`, never nothing.
+- The agent sessions come from `vessa digest --since 24h --json
+  --no-collect` and the knowledge card from the summary line of `ohjaa
+  check`, each asked every two minutes in the background. vessa answers from
+  the snapshot it already has and is never made to collect; the card says
+  when that snapshot was collected (`as vessa collected 30m ago`), marked
+  once it is an hour old, and `vessa collect` brings it up to date. A tool
+  that is not installed or fails, and a vessa that has collected nothing
+  yet, is said so in its card; a count vessa does not know shows as `?` with
+  no bar, never as zero, and a partial read is marked partial. A session that
   wrote within the last two minutes has a mark that beats. Toimija reads
   no conversation.
 - The pane opened by `--open` follows the shell it was opened from: when
@@ -941,9 +1143,10 @@ workspace folder or any of its repositories:
   a program runs in it nothing is typed, and the row above the keys says
   so. That row says what a click did for a few seconds. To select text in
   the pane, hold Shift.
-- Keys, once the pane is clicked: `1` to `4` the views, `j` and `k` or the
-  arrows pick a repository, `p` steps through the projects, `r` reads
-  everything again, `q` quits.
+- Keys, once the pane is clicked: `1` to `4` the views, `r` reads
+  everything again, `q` quits. In view `1`, `j` and `k` or the arrows pick
+  a repository and `p` steps through the projects; in the other views `p`
+  goes back to view `1`, as `1` does.
 - Without `--project` the pane starts with the project of the repository
   or linked worktree it opens from (the smallest project that declares it).
   At the workspace root it uses a Toimija session's declared repo paths
@@ -954,11 +1157,23 @@ workspace folder or any of its repositories:
 - What needs a person is said in sentences, the most pressing first, one
   line of it in the first view and all of it in view `4`: a gate that failed, with the
   task that failed where sykli names it (`toimija: clippy failed on
-  feat/x`), a review that blocks, knowledge with errors, proposals waiting, rules ohjaa flagged.
-  With nothing it says so.
+  feat/x`), a review that blocks, a branch of the picked repository whose
+  landing waits for a person's approval (`toimija: feat/x waits for a
+  person's approval: AGENTS.md (sykli approve)`), one whose approval is
+  stale and is to be given again, an approval kept that cannot be read,
+  knowledge with errors, proposals waiting, rules ohjaa flagged.
+  In view `4`, what could not be read follows with a `?`: ohjaa not asked
+  yet, not installed or its summary not understood, a repository git or
+  sykli did not answer for, a repository whose proof sykli could not say
+  (none for the branch checked out, or a detached HEAD), and the picked
+  repository's branches (whose reviews, gates and approvals it reads) not
+  read yet or read with gaps, a branch whose approval sykli cannot say
+  among them. It says `✓ nothing right now` only when nothing
+  needs you and everything it rests on was read.
 - `HERE` shows when your shell is in a working copy with files changed and
   not committed, and names them, from `git status --porcelain`, asked
-  when you change directory and every twenty seconds.
+  when you change directory and every twenty seconds. Toimija's and
+  sykli's own files are left out, as everywhere.
 - Each tip of the graph says how long since its branch got a commit, and a
   branch left for two weeks is drawn faint.
 - **Toggle during a Ghostty agent session (macOS):** in Shortcuts, make a
@@ -976,12 +1191,23 @@ workspace folder or any of its repositories:
   terminal** shortcut to hide and show it without stopping the view.
 - It is an ordinary foreground command that redraws in place. It writes
   nothing and ends with its pane.
-- While nothing moves it starts no git or sykli process. Every second and a half it reads
-  a few file times for each repository; git and sykli are asked again only
-  for a repository whose commits, index, branch, receipts or gate runs
-  moved, and on a slow timer for uncommitted edits (20 seconds where a
-  session is open or a gate runs, three minutes elsewhere). Which task of a
-  failed gate failed costs one more sykli process, asked only then.
+- It keeps asking while it is open, each on a clock of its own and off the
+  thread that draws; `r` asks everything at once:
+  - every second and a half, a few file times for each repository shown,
+    which starts no process;
+  - every 20 seconds, the workspace again: file reads, and one `kill -0`
+    for each session marker;
+  - git and sykli about a repository (`git status --porcelain=v2 -z` and
+    `sykli status --json`; which task of a failed gate failed costs one
+    more sykli process, asked only then): when its commits, index, branch,
+    receipts or gate runs move, every 20 seconds where a session is open
+    or a gate runs, and every three minutes elsewhere, as an uncommitted
+    edit moves no file git keeps;
+  - the graph of the repository picked (git and sykli, as `graph` asks):
+    when its files move, and every 20 seconds while a gate runs there;
+  - `git status --porcelain` where your shell is: when you change
+    directory, when the repositories are asked again, and every 20 seconds;
+  - vessa and ohjaa every two minutes.
 - `--once` prints the view and exits, as it does whenever the output is not a
   terminal. `--width` sets the columns.
 
@@ -1046,11 +1272,11 @@ workspace. `handover` needs a repository.
 | --- | --- |
 | `run <agent>` | Open a session, start the agent with the packet, end the session and exit with the agent's status. |
 | `enter` | Work out the packet and print it. The first step for an agent that is not under `run`, and the way to see the state again. `--identity --json` prints only what the repository says it is. |
-| `sessions` | List the sessions working here, with overlap warnings. |
+| `sessions` | List the sessions working on this repository, by work, in every worktree and from outside naming it, with overlap warnings. |
 | `intent "<text>"` | Declare or update this session's intent and scope. |
 | `graph` | Draw the branches in progress, each tip with its proof, review level and who is there. In a workspace folder: where each project's repositories stand. |
 | `side` | Keep the project view on screen in a narrow pane beside your terminal. |
-| `handover` | Leave a note for the next agent in this working copy. |
+| `handover` | Leave a note for the next agent on this work, the branch checked out here. |
 
 `toimija <command> --help` lists each command's flags with examples.
 
@@ -1058,8 +1284,11 @@ Global options: `-v` and `-vv` for more log detail, `-q` for none,
 `--log-format text|json`, and `--no-color`. Logs go to stderr and command
 output goes to stdout. Text logs are coloured only when stderr is a terminal,
 and never with `--no-color` or a non-empty `NO_COLOR`. When toimija cannot do
-what was asked, it says why once, on stderr, and exits 1; otherwise `run`
-exits with its agent's status. `-v` also logs when each command starts and
+what was asked, it says why once, on stderr, and exits 1 (`side --open`
+with neither tmux nor Ghostty prints the command to run on standard output
+instead). When `sessions`,
+`graph` or `side --once` could read only part of what it shows, it prints it
+and exits 4. `run` exits with its agent's status. `-v` also logs when each command starts and
 finishes. A command run in a folder that has been deleted, such as
 a removed worktree, says so and names the folder.
 
@@ -1073,7 +1302,14 @@ What each command costs in git processes is pinned by
 reads `git status` once, and reads only the refs and history its output shows,
 six in all on a feature branch; `enter --identity --json` costs one. `run`
 costs `enter`'s six and one `git status` when the agent exits, however long
-the agent runs. `sessions` costs one, and `handover` two. `graph` is not
+the agent runs. `sessions` costs one, and `handover` two. Reading the
+sessions of the other worktrees, the handovers and the sessions outside any
+repository adds none: they are files. In a clone with other worktrees,
+`enter`, `run` at launch and `sessions` each add what working out the
+finished worktrees costs (one `git worktree list`, one `for-each-ref`, one
+`rev-list` where a branch has an upstream of its own, and one `git status`
+for each worktree that could be finished and no session holds; see
+[Finished worktrees](#finished-worktrees)). `graph` is not
 budgeted there: it asks sykli once for each branch tip, and checks a review's
 base with one `git merge-base` for each tip that has a review.
 
@@ -1121,7 +1357,8 @@ boundaries:
   every packet.
 - **`context.default_budget`**: the Markdown cap in bytes when `--budget` is
   not given.
-- **`context.important_docs`**: documents every packet lists under Read first.
+- **`context.important_docs`**: documents every packet lists under Read
+  first, where they exist.
 - **`context.read_first`**: more files to list under Read first, when they
   exist.
 - **`context.safe_to_ignore`**: directory rules left out of the changed
@@ -1146,18 +1383,25 @@ generated-state folders at the root.
   delivered, and the agent is always the command you name.
 - `run` starts the command directly with its arguments. No shell interprets
   them.
-- Nothing runs after the command you started ends.
-- Toimija makes no network calls.
+- Toimija runs no daemon and leaves nothing of its own running: `run` ends
+  with its agent and `side` with its pane. A git, sykli, vessa or ohjaa
+  process `side` was still waiting for when its pane closed runs to its own
+  end.
+- Toimija's own code makes no network calls. `side` asks vessa with
+  `--no-collect`, so vessa starts no collect, which would reach the network,
+  and `sykli status` reads only the clone.
 - Nothing is written or deleted through a symlink. Every directory Toimija
-  writes into or deletes from under `.toimija/` must be a real directory,
-  checked from the repository root down. Files are replaced by rename, which
-  replaces a symlink instead of writing through it. A `.toimija` that is a
-  symlink makes `run` and `handover` fail and write nothing.
+  writes into or deletes from under `.toimija/`, in the working copy or in
+  the common git dir, must be a real directory, checked from there down.
+  Files are replaced by rename, which replaces a symlink instead of writing
+  through it. A `.toimija` that is a symlink makes `run` fail, and one in the
+  common git dir makes `handover` fail, and neither writes anything.
 - Besides its own, `run` removes only session directories that are real
   directories under `.toimija/sessions/`, and only when the process their
   marker names is provably gone.
-- Bytes are staged in `.toimija/tmp/`, which Git ignores, so a tool that lists
-  untracked files never meets a file that is about to be renamed away.
+- Bytes are staged in `.toimija/tmp/` beside what is written, which Git
+  ignores, so a tool that lists untracked files never meets a file that is
+  about to be renamed away.
 
 ## Limits
 
@@ -1183,6 +1427,14 @@ Known limits of what it does:
   local-only repository. The packet says so.
 - The packet in a launch prompt is the state at launch. An agent runs `toimija
   enter` again for the state now.
+- The clone's worktrees are read from its common git dir. A main working copy
+  whose git dir is not named `.git` (`git clone --separate-git-dir`) is not
+  named there, so its sessions are seen only from inside it; from its other
+  worktrees the listing says they were not read, and offers no worktree for
+  removal.
+- A handover's file name is its branch, encoded. A branch whose encoded name
+  is longer than the file system allows has no handover: `handover` fails
+  and leaves none.
 - Coverage says what Toimija read, not what is certain.
 
 ## Working on Toimija
@@ -1205,20 +1457,35 @@ cargo test
 cargo test -p xtask
 ```
 
-`cargo xtask gate` runs the first three. `cargo xtask install-pre-commit-hook`
+`cargo xtask gate` runs all four, in this order. `cargo xtask install-pre-commit-hook`
 installs a Git pre-commit hook, once per clone and again after `xtask`
 changes. The hook formats the staged crates, stages the result, then runs
 clippy and the tests, and blocks the commit when either fails.
 
 ### Landing
 
-Work lands with sykli's checks and a plain push, on the committed branch:
+Follow the [landing policy in the agent guide](../AGENTS.md#checks). Work lands
+with sykli's checks and a plain push, on the committed branch:
 
 ```bash
+sykli plan --land           # what this repository's landing workflow asks, beyond the proof
 sykli run                   # prove the commit: run the declared checks, keep the receipt
 sykli review                # a fresh agent reads the change and says fine, look or blocking
 git push origin HEAD:main   # sykli's pre-push hook lets it through when proven and reviewed
 ```
+
+`sykli.json` declares the landing workflow in `land`: a review, and a
+person's approval of a change that touches what other tools read (the
+commands and flags in `src/cli.rs`, `src/sessions.rs`, `src/repo.rs`, the
+packet's `src/context.rs`, `src/render.rs`, `src/validate.rs` and
+`src/land.rs`, the encoder of its paths `src/path_codec.rs`, the launch
+prompt's `src/adapters/agents.rs`), the agent instructions (`AGENTS.md`,
+`CLAUDE.md`, `.toimija/repo.yaml`) or CI (`.github/**`), or that changes
+`land` itself. The rule for the list: what other tools read (the JSON and
+text contracts and their encoders), agent instructions, and CI. A person gives it at a terminal, on the committed branch:
+`sykli approve "<why>"`; an agent never does. `toimija enter` names the
+changed paths that wait for it, and `sykli status` what the hook will ask of
+each branch.
 
 - `sykli review` starts a fresh agent, another one than the author where one
   is installed, with reading tools only. A reviewer that is missing, fails or
@@ -1228,10 +1495,10 @@ git push origin HEAD:main   # sykli's pre-push hook lets it through when proven 
 - sykli's pre-push hook (`sykli hook install --pre-push`; plain `install`
   would also take the pre-commit hook xtask installs) refuses a push to `main`
   unless the remote's tip is an ancestor of the commit, its tree has a passing
-  receipt, and the review of that tree against that tip is not blocking. It
-  shares the receipt and the review as git notes, then lets the push through.
-  A push to `main` lands the work, so push only when the person you work for
-  says so.
+  receipt, the review of that tree against that tip is not blocking, and,
+  where the change touches a `land.person` path or changes `land`, a person
+  has approved that tree against that tip. It shares the receipt, the review
+  and the approval as git notes, then lets the push through.
 
 A tag `v*` builds the release binaries in CI.
 
@@ -1248,6 +1515,7 @@ with `sykli run`. A task whose inputs have not changed is served from cache.
 | `xtask-test` | `cargo test -p xtask` | `fmt` | every tracked file |
 | `installer` | `sh -n install.sh && sh installer/test.sh` | | the installer and its test |
 
+`land` is part of the contract, so changing it needs `sykli lock` too.
 Inputs are exact paths, not patterns. A new tracked file goes into `test` and
 `xtask-test`, and into `fmt` and `clippy` when it is code. Then `git add -A &&
 sykli lock sykli.json` pins the contract again. An input that is not declared

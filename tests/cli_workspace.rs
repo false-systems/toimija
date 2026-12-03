@@ -92,7 +92,7 @@ impl Sandbox {
 
 /// Three repositories and what a workspace must sort out about them: a plain
 /// one on a branch, a linked worktree (`.git` is a file) with a detached HEAD
-/// and a waiting handover, and one whose HEAD cannot be read.
+/// and a work with a handover, and one whose HEAD cannot be read.
 fn three_repositories() -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.workspace_file(
@@ -114,9 +114,15 @@ fn three_repositories() -> Sandbox {
         "store/beta-git/HEAD",
         "0123456789abcdef0123456789abcdef01234567\n",
     );
+    // A handover kept for a work in the clone's common git dir, and the
+    // work's branch.
     sandbox.write(
-        "beta/.toimija/handover.json",
-        r#"{"written_at": 1794000000, "next": "the parser is done; start at src/lexer.rs\nand read the tests"}"#,
+        "store/beta-git/.toimija/handovers/fix%2Flexer.json",
+        r#"{"written_at": 1794000000, "branch": "fix/lexer", "next": "the parser is done; start at src/lexer.rs\nand read the tests"}"#,
+    );
+    sandbox.write(
+        "store/beta-git/refs/heads/fix/lexer",
+        "0123456789abcdef0123456789abcdef01234567\n",
     );
 
     sandbox.repo("gamma", "");
@@ -146,20 +152,21 @@ fn enter_in_a_workspace_prints_the_workspace_packet() {
         "{packet}"
     );
 
-    // The repository with a waiting handover comes first, then by name.
+    // The repository with a work comes first, then by name.
     let beta = packet.find("\n- beta\n").expect("beta listed");
     let alpha = packet.find("\n- alpha\n").expect("alpha listed");
     let gamma = packet.find("\n- gamma\n").expect("gamma listed");
     assert!(beta < alpha && alpha < gamma, "{packet}");
     assert!(
         packet.contains(
-            "- alpha\n  - role: service that signs users in\n  - branch: main\n  - sessions: none\n  - handover: none\n"
+            "- alpha\n  - role: service that signs users in\n  - branch: main\n  - works: none\n"
         ),
         "{packet}"
     );
+    // Each work dated, its handover's first line.
     assert!(
         packet.contains(
-            "- beta\n  - role: not set\n  - branch: detached at 0123456\n  - sessions: none\n  - handover: the parser is done; start at src/lexer.rs\n"
+            "- beta\n  - role: not set\n  - branch: detached at 0123456\n  - work fix/lexer\n    - handover, 2026-11-06 21:20 UTC: the parser is done; start at src/lexer.rs\n"
         ),
         "{packet}"
     );
@@ -215,10 +222,15 @@ fn the_json_packet_names_its_schema_and_holds_the_same_facts() {
     let beta = &packet["repositories"][0];
     assert_eq!(beta["branch"], "detached at 0123456");
     assert_eq!(beta["role"], serde_json::Value::Null);
+    // A detached HEAD is no work: the checkout has no handover of its own.
+    assert_eq!(beta["handover"], serde_json::Value::Null);
+    assert_eq!(beta["works"][0]["branch"], "fix/lexer");
+    assert_eq!(beta["works"][0]["at"], 1794000000);
     assert_eq!(
-        beta["handover"]["first_line"],
+        beta["works"][0]["handover"]["first_line"],
         "the parser is done; start at src/lexer.rs"
     );
+    assert!(beta.get("more_works").is_none(), "{beta:#}");
     let gamma = &packet["repositories"][2];
     assert_eq!(gamma["branch"], serde_json::Value::Null);
     assert_eq!(packet["sessions"], serde_json::json!([]));
@@ -581,12 +593,13 @@ fn a_repository_with_an_open_session_is_listed_first_with_that_session() {
     assert!(zeta < alpha, "{packet}");
     assert!(
         packet.contains(
-            "- zeta\n  - role: not set\n  - branch: fix/redirect\n  - session: codex (live): fix the redirect\n  - handover: none\n"
+            "- zeta\n  - role: not set\n  - branch: fix/redirect\n  - work fix/redirect\n    - session codex (live), seen 20"
         ),
         "{packet}"
     );
+    assert!(packet.contains(" UTC: fix the redirect\n"), "{packet}");
     assert!(
-        packet.contains("- alpha\n  - role: not set\n  - branch: main\n  - sessions: none\n"),
+        packet.contains("- alpha\n  - role: not set\n  - branch: main\n  - works: none\n"),
         "{packet}"
     );
     assert!(!packet.contains("done long ago"), "{packet}");
@@ -1384,6 +1397,153 @@ fn side_at_the_workspace_root_uses_the_wrapped_sessions_scope() {
         .args(["side", "--once"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("○ teller"))
+        .stdout(predicate::str::contains("● teller"))
         .stdout(predicate::str::contains("unrelated").not());
+}
+
+/// A repository's works are its branches with a handover or an open session
+/// in any of its worktrees, wherever the worktree is: newest first, dated, at
+/// most three, the rest counted. A session outside any repository that names
+/// it in scope is listed with it, dated; one that names another folder is not.
+#[test]
+fn a_repository_lists_its_works_from_every_worktree() {
+    let sandbox = Sandbox::new();
+    sandbox.workspace_file("");
+    sandbox.repo("alpha", "ref: refs/heads/main\n");
+    // A linked worktree of alpha, in a folder of worktrees beside it.
+    sandbox.write(
+        "alpha/.git/worktrees/alpha-fix/gitdir",
+        &format!(
+            "{}\n",
+            sandbox.root.join("_worktrees/alpha-fix/.git").display()
+        ),
+    );
+    sandbox.write(
+        "alpha/.git/worktrees/alpha-fix/HEAD",
+        "ref: refs/heads/fix/one\n",
+    );
+    sandbox.write(
+        "_worktrees/alpha-fix/.git",
+        &format!(
+            "gitdir: {}\n",
+            sandbox
+                .root
+                .join("alpha/.git/worktrees/alpha-fix")
+                .display()
+        ),
+    );
+    marker(
+        &sandbox,
+        "_worktrees/alpha-fix",
+        "100-1",
+        "fix the first thing",
+        false,
+    );
+    for (branch, at) in [
+        ("old", 1794000000),
+        ("older", 1793000000),
+        ("newer", 1794000300),
+        ("oldest", 1792000000),
+    ] {
+        sandbox.write(
+            &format!("alpha/.git/.toimija/handovers/{branch}.json"),
+            &format!(r#"{{"written_at": {at}, "branch": "{branch}", "next": "on {branch}"}}"#),
+        );
+        // The branch is there: a handover alone is not a branch.
+        sandbox.write(
+            &format!("alpha/.git/refs/heads/{branch}"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        );
+    }
+    // Sessions outside any repository: one names alpha, one another folder.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (id, scope) in [("100-2", "alpha/src"), ("100-3", "plain-folder")] {
+        let dir = sandbox.state.join(".toimija/sessions").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("session.json"),
+            serde_json::json!({
+                "id": id,
+                "pid": std::process::id(),
+                "agent": ["pi"],
+                "worktree": sandbox.root.display().to_string(),
+                "intent": format!("sweep {id}"),
+                "scope": [scope],
+                "started_at": now,
+                "last_seen_at": now,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let packet = sandbox.stdout(&sandbox.root, &["enter"]);
+    let alpha = &packet[packet.find("\n- alpha\n").expect(&packet)
+        ..packet.find("## Repository relationships").expect(&packet)];
+    assert!(
+        alpha.starts_with(
+            "\n- alpha\n  - role: not set\n  - branch: main\n  - work fix/one\n    - session codex (live), seen 20"
+        ),
+        "{packet}"
+    );
+    assert!(
+        alpha.contains(
+            " UTC: fix the first thing\n  - work newer\n    - handover, 2026-11-06 21:25 UTC: on newer\n  - work old\n    - handover, 2026-11-06 21:20 UTC: on old\n  - 2 older work(s) with a handover or a session, not shown\n  - named in scope from outside any repository: pi (live), seen 20"
+        ),
+        "{packet}"
+    );
+    assert!(alpha.contains(" UTC: sweep 100-2\n"), "{packet}");
+    assert!(!alpha.contains("sweep 100-3"), "{packet}");
+
+    let packet: serde_json::Value =
+        serde_json::from_str(&sandbox.stdout(&sandbox.root, &["enter", "--json"])).unwrap();
+    let alpha = &packet["repositories"][0];
+    assert_eq!(alpha["name"], "alpha");
+    assert_eq!(alpha["more_works"], 2);
+    let sessions: Vec<(&str, Option<&str>, Option<&str>)> = alpha["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| {
+            (
+                session["id"].as_str().unwrap(),
+                session["found"].as_str(),
+                session["work"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sessions,
+        [
+            ("100-1", Some("worktree"), Some("fix/one")),
+            ("100-2", Some("scope"), None),
+        ]
+    );
+}
+
+/// Sessions that cannot be read take nothing else with them: the
+/// repository's works still show their handovers, and the gap is named.
+#[test]
+fn unreadable_sessions_leave_the_handovers_shown() {
+    let sandbox = Sandbox::new();
+    sandbox.workspace_file("");
+    sandbox.repo("alpha", "ref: refs/heads/main\n");
+    // A sessions "folder" that is a file: it cannot be listed.
+    sandbox.write("alpha/.toimija/sessions", "not a folder");
+    sandbox.write(
+        "alpha/.git/.toimija/handovers/main.json",
+        r#"{"written_at": 1794000000, "branch": "main", "next": "still here"}"#,
+    );
+    let packet = sandbox.stdout(&sandbox.root, &["enter"]);
+    assert!(
+        packet.contains(
+            "- alpha\n  - role: not set\n  - branch: main\n  - work main\n    - handover, 2026-11-06 21:20 UTC: still here\n"
+        ),
+        "{packet}"
+    );
+    let not_read = &packet[packet.find("## Not read\n").expect(&packet)..];
+    assert!(not_read.contains("alpha: sessions"), "{packet}");
 }

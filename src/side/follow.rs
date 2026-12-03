@@ -152,7 +152,8 @@ pub fn here(root: &Path, cwd: &Path) -> Option<Here> {
     })
 }
 
-/// The handover left in a working copy, as `toimija handover` wrote it.
+/// The handover of the work a working copy has checked out, as `toimija
+/// handover` wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
     /// Unix seconds it was written.
@@ -167,67 +168,59 @@ pub struct WorkingCopy {
     pub dir: PathBuf,
     /// `None` when HEAD is not on a branch.
     pub branch: Option<String>,
+    /// The handover of `branch`, kept for the whole clone.
     pub handover: Option<Left>,
 }
 
-fn branch_at(git_dir: &Path) -> Option<String> {
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    head.trim()
-        .strip_prefix("ref: refs/heads/")
-        .map(str::to_string)
-}
-
-fn handover_in(dir: &Path) -> Option<Left> {
-    let text = std::fs::read_to_string(dir.join(".toimija/handover.json")).ok()?;
-    let left: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let said = |key: &str| {
-        left.get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
+fn left(handover: crate::work::Handover) -> Left {
+    let said = |text: Option<String>| {
+        text.map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty())
-            .map(str::to_string)
     };
-    Some(Left {
-        written_at: left.get("written_at")?.as_u64()?,
-        unfinished: said("unfinished"),
-        next: said("next"),
-    })
+    Left {
+        written_at: handover.written_at,
+        unfinished: said(handover.unfinished),
+        next: said(handover.next),
+    }
 }
 
 /// The working copies of the repository at `repo`: its own folder first,
-/// then each linked worktree whose folder is still there. Read from the
-/// files git keeps; no git is run.
+/// then each linked worktree whose folder is still there, each with the
+/// handover of the work it has checked out. Read from the files git keeps;
+/// no git is run.
 pub fn working_copies(repo: &Path) -> Vec<WorkingCopy> {
-    let git_dir = repo.join(".git");
-    let mut copies = vec![WorkingCopy {
-        dir: repo.to_path_buf(),
-        branch: branch_at(&git_dir),
-        handover: handover_in(repo),
-    }];
-    let Ok(linked) = std::fs::read_dir(git_dir.join("worktrees")) else {
-        return copies;
+    let Some(git_dir) = crate::work::git_dir_of(repo) else {
+        return Vec::new();
     };
-    let mut rest = Vec::new();
-    for entry in linked.flatten() {
-        // `gitdir` names the `.git` file inside the worktree's folder.
-        let Ok(named) = std::fs::read_to_string(entry.path().join("gitdir")) else {
-            continue;
-        };
-        let Some(dir) = Path::new(named.trim()).parent().map(Path::to_path_buf) else {
-            continue;
-        };
-        if !dir.is_dir() {
-            continue;
-        }
-        rest.push(WorkingCopy {
-            branch: branch_at(&entry.path()),
-            handover: handover_in(&dir),
-            dir,
-        });
-    }
-    rest.sort_by(|a, b| a.dir.cmp(&b.dir));
-    copies.extend(rest);
+    let common = crate::work::common_dir_of(&git_dir);
+    let mut copies = crate::work::checkouts(&common).0;
+    // The repository's own folder is always its first working copy, also
+    // where the common git dir cannot name it (a git dir kept elsewhere
+    // under another name than `.git`).
+    let own = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let at = copies
+        .iter()
+        .position(|copy| copy.dir.canonicalize().is_ok_and(|dir| dir == own));
+    let first = match at {
+        Some(at) => copies.remove(at),
+        None => crate::work::Checkout {
+            dir: repo.to_path_buf(),
+            branch: crate::work::branch_at(&git_dir),
+        },
+    };
+    copies.insert(0, first);
     copies
+        .into_iter()
+        .map(|copy| WorkingCopy {
+            handover: copy
+                .branch
+                .as_deref()
+                .and_then(|branch| crate::work::read_handover(&common, branch))
+                .map(left),
+            dir: copy.dir,
+            branch: copy.branch,
+        })
+        .collect()
 }
 
 /// The working copy a directory is inside, the deepest where they nest.
@@ -315,10 +308,11 @@ mod tests {
             None
         );
         // The repository's working copies: its own folder, then the worktree,
-        // each with its branch and the handover left in it.
+        // each with its branch and the handover of that branch, which the
+        // clone keeps in its common git dir.
         write(
-            &linked.join(".toimija/handover.json"),
-            r#"{"written_at": 100, "unfinished": "the last step", "next": "  "}"#,
+            &crate::work::handover_path(&root.join("alpha/.git"), "fix/one"),
+            r#"{"written_at": 100, "branch": "fix/one", "unfinished": "the last step", "next": "  "}"#,
         );
         write(
             &its_git.join("gitdir"),
@@ -347,6 +341,31 @@ mod tests {
             Some("fix/one")
         );
         assert_eq!(copy_of(&copies, temp.path()), None);
+
+        // A repository whose git dir is kept elsewhere under another name
+        // (`git clone --separate-git-dir`) is still its own first working
+        // copy, with its branch and that branch's handover.
+        let store = root.join("store/delta.git");
+        write(&store.join("HEAD"), "ref: refs/heads/main\n");
+        write(
+            &root.join("delta/.git"),
+            &format!("gitdir: {}\n", store.display()),
+        );
+        write(
+            &crate::work::handover_path(&store, "main"),
+            r#"{"written_at": 7, "branch": "main", "next": "kept apart"}"#,
+        );
+        let copies = working_copies(&root.join("delta"));
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies[0].dir, root.join("delta"));
+        assert_eq!(copies[0].branch.as_deref(), Some("main"));
+        assert_eq!(
+            copies[0]
+                .handover
+                .as_ref()
+                .and_then(|left| left.next.as_deref()),
+            Some("kept apart")
+        );
 
         // The workspace folder itself, and a repository outside it, are no
         // repository of the workspace.

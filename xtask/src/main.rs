@@ -44,10 +44,11 @@ fn aborting_commit(result: Result<()>) -> Result<()> {
     result.map_err(|error| error.context("commit aborted. Fix the problem and commit again."))
 }
 
-/// The full repo gate behind one entrypoint (guardrails R-R.1): the same three
-/// checks `sykli.json` declares, in cheapest-first order — plus xtask's own tests,
-/// which `default-members = ["."]` hides from plain `cargo test` (xtask is
-/// already compiled to run this, so its tests cost almost nothing here). A
+/// The full repo gate behind one entrypoint (guardrails R-R.1): the four cargo
+/// checks `sykli.json` declares, in cheapest-first order — `fmt`, `clippy`,
+/// `test`, then xtask's own tests, which `default-members = ["."]` hides from
+/// plain `cargo test` (xtask is already compiled to run this, so its tests
+/// cost almost nothing here). `sykli.json`'s `installer` check is not here. A
 /// human, CI, and the harness run this identically as `cargo xtask gate`.
 fn run_full_gate() -> Result<()> {
     // `cargo xtask` aliases work from any workspace subdir; unpinned, a

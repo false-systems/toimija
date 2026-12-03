@@ -327,10 +327,11 @@ fn the_json_packet_carries_the_repo_identity() {
 }
 
 /// In a repository that does not ignore them, `git status` lists Toimija's
-/// own files under `.toimija/`, such as the handover. They are Toimija's, not the repository's
-/// work: the packet still lists them as Git reported them, but they are not
-/// in the changed surface or Read first, raise no warning, and leave the
-/// state clean. `.toimija/repo.yaml` is the repository's own.
+/// own files under `.toimija/`, such as a session's marker. They are
+/// Toimija's, not the repository's work: the packet still lists them as Git
+/// reported them, but they are not in the changed surface or Read first,
+/// raise no warning, and leave the state clean. `.toimija/repo.yaml` is the
+/// repository's own.
 #[test]
 fn toimijas_own_files_are_not_the_repositorys_work() {
     if !git_available() {
@@ -338,13 +339,10 @@ fn toimijas_own_files_are_not_the_repositorys_work() {
     }
     let temp = tempfile::tempdir().unwrap();
     init_git_repo(temp.path());
-    // Nothing ignores `.toimija/`: the handover is visible to Git.
-    Command::cargo_bin("toimija")
-        .unwrap()
-        .current_dir(temp.path())
-        .args(["handover", "--next", "leave files"])
-        .assert()
-        .success();
+    // Nothing ignores `.toimija/`: another session's marker is visible to Git.
+    let marker = temp.path().join(".toimija/sessions/100-1/session.json");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "{}\n").unwrap();
     let context = || -> serde_json::Value {
         let output = Command::cargo_bin("toimija")
             .unwrap()
@@ -363,7 +361,7 @@ fn toimijas_own_files_are_not_the_repositorys_work() {
     assert!(
         untracked
             .iter()
-            .any(|path| path == ".toimija/handover.json"),
+            .any(|path| path == ".toimija/sessions/100-1/session.json"),
         "Git lists Toimija's own files here: {untracked:?}"
     );
     assert_eq!(value["git"]["dirty"], false, "{untracked:?}");
@@ -397,7 +395,7 @@ fn toimijas_own_files_are_not_the_repositorys_work() {
     assert!(markdown.contains("- dirty: false\n"), "{markdown}");
     assert!(markdown.contains("- untracked: 0 (+"), "{markdown}");
     assert!(
-        !markdown.contains("- .toimija/handover.json\n"),
+        !markdown.contains("- .toimija/sessions/100-1/session.json\n"),
         "{markdown}"
     );
 

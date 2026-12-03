@@ -39,9 +39,10 @@ Knowledge arrives later, when a person accepts a proposal.
 The repository here is a small Rust crate with one function and one test, and
 `origin` set.
 
-Toimija needs no setup. Its own files under `.toimija/` (session markers, the
-handover) are not for Git, so keep them out; `.toimija/repo.yaml`, written by
-hand if you want one, says what the repository is for and is committed:
+Toimija needs no setup. Its own files under `.toimija/` (session markers)
+are not for Git, so keep them out; `.toimija/repo.yaml`, written by hand if
+you want one, says what the repository is for and is committed. Handovers are
+kept inside `.git`, where Git never lists them:
 
 ```console
 $ printf '/.toimija/*\n!/.toimija/repo.yaml\n' >> .gitignore
@@ -80,7 +81,8 @@ toimija run: launching `claude` (session 1794349981-90012)
 
 The agent starts with the packet in its prompt: the branch, what changed, what
 to read first, and how to validate. `codex` works the same way. `--intent`
-says why this session is here, so other sessions see it. While the agent
+says why this session is here, so `toimija sessions` shows it, in any
+worktree of the repository. While the agent
 works, toimija starts no git process; the agent runs `toimija enter` when it
 wants the state as it is now.
 
@@ -89,13 +91,13 @@ From another terminal, while it works:
 ```console
 $ toimija sessions
 LIVE
-  claude  1794349981-90012
-    branch: greet-politely
-    worktree: /work/demo
-    intent: greet politely
-    scope: unknown
-    started: 2m ago
-    seen: 1m ago
+  work greet-politely (here)
+    claude  1794349981-90012
+      worktree: /work/demo
+      intent: greet politely
+      scope: unknown
+      started: 2m ago
+      seen: 1m ago
 ```
 
 The agent makes its change and commits. The hook runs the checks on that
@@ -135,10 +137,19 @@ review: fine (0 blocking, 0 to look at) by codex, author agent unknown
 
 The answer is `fine`, `look` or `blocking`. A blocking review stops the
 push. Fix what it found and commit, or a person overrules it at a terminal
-with `sykli review --overrule "<why>"`. An agent cannot overrule. A reviewer
-that is missing or gives no verdict is no review, never a pass.
+with `sykli review --overrule "<why>"`. sykli refuses the overrule where it
+is not at a terminal, or where it finds a known agent's session marker in the
+environment; it cannot prove a person typed it, so it records the reason and
+the time. A reviewer that is missing or gives no verdict is no review, never
+a pass.
 
-Landing is a plain push to main, so it is a person's decision when to do it.
+Landing is a plain push to main. A routine change (docs, tests, or a fix in
+one repository that keeps its contracts) lands once sykli has proven it and a
+review of the change that is not blocking. The review reads the commit
+messages and the diff, not the pull request, so check that the pull
+request's description claims only what the change does. A change to
+anything another tool reads, to agent instructions or knowledge, or to
+security, and anything that cannot be undone, waits for a person's word.
 The hook you installed lets it through only when the commit is proven,
 reviewed against the main it lands on, and on top of it, and it shares both
 records with the remote before the branch moves:
@@ -159,22 +170,24 @@ review went.
 
 ## See what is cooking
 
-`toimija sessions` lists who is working in this repository, on which branch,
-and why; run it in each repository you care about. With no agent at work:
+`toimija sessions` lists who is working on this repository, by work (a work
+is its branch), in any of its worktrees, and why; run it in each repository
+you care about. With no agent at work:
 
 ```console
 $ toimija sessions
-No open sessions under .toimija/sessions/.
+No open sessions in any worktree of this repository, nor outside any repository naming it in scope.
 ```
 
-Leave a note for whoever works here next, a person or an agent:
+Leave a note for whoever works on this branch next, a person or an agent:
 
 ```console
 $ toimija handover --next "greeting is polite now; the README still says hello"
-Handover written for the next agent in /work/demo: for the next agent
+Handover written for the next agent on greet-politely: for the next agent
 ```
 
-Every packet worked out in this working copy shows it under "Last handover".
+The packet of any worktree with that branch checked out shows it under "Last
+handover", and the main working copy's packet lists it under "Works", dated.
 
 ## Deploy
 
@@ -240,7 +253,7 @@ where the session ran.
 toimija run claude        # start an agent as a session
 sykli run                 # prove the commit
 sykli review              # a fresh agent reads the change
-git push origin HEAD:main # put it on main, when you decide to
+git push origin HEAD:main # land it: routine once proven and reviewed, the rest on a person's word
 sykli status              # every branch: proven, reviewed
-toimija sessions          # who is working where, and why
+toimija sessions          # who is working on this repository, by branch, and why
 ```

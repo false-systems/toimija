@@ -78,6 +78,36 @@ pub struct Tip {
     pub proof: Proof,
     pub review: Review,
     pub sessions: Vec<Present>,
+    /// What sykli says of a person's approval of the tip's change
+    /// (`sykli status --json`, the branch's `land`), only where a person is
+    /// asked or sykli cannot say. Absent where nothing waits for a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+}
+
+/// Where a person's approval of a tip's change stands, as sykli says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Approval {
+    /// `needed`, `stale` (kept against another tip of the base: approve
+    /// again), `unreadable` (a note that is not an approval of the tree) or
+    /// `unknown` (sykli cannot say, or its contract cannot be read).
+    pub state: String,
+    /// What waits for a person: the changed paths a `land.person` pattern
+    /// covers, and `land itself` where the change alters what `land` means.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<String>,
+}
+
+impl Approval {
+    /// What waits, for a person or an agent to read: each path escaped as
+    /// the packet writes one, so a filename forges no line or escape.
+    pub fn waits_shown(&self) -> String {
+        self.waits
+            .iter()
+            .map(|path| crate::path_codec::display(Path::new(path)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -214,6 +244,7 @@ pub fn build(
                     branches,
                     subject: subject.to_string(),
                     sessions,
+                    approval: None,
                 },
             }
         })
@@ -245,6 +276,7 @@ pub fn build(
                     proof: prover(repo_root, id),
                     review: review_of(runner, repo_root, reviews.get(tree), Measured::Base),
                     sessions: Vec::new(),
+                    approval: None,
                 },
             });
         }
@@ -631,7 +663,196 @@ fn proof_of(status: &serde_json::Value) -> Proof {
     }
 }
 
-fn carries_contract(repo_root: &Path, commit: &str) -> bool {
+/// `sykli status --json` of the clone at `repo_root`: every local branch,
+/// in one sykli process. Why not, where sykli is absent or gives no
+/// document.
+pub fn sykli_branch_status(repo_root: &Path) -> Result<serde_json::Value, String> {
+    branch_status_from("sykli", repo_root)
+}
+
+fn branch_status_from(sykli: &str, repo_root: &Path) -> Result<serde_json::Value, String> {
+    let mut asked = std::process::Command::new(sykli);
+    asked
+        .current_dir(repo_root)
+        .args(["status", "--json"])
+        .stdin(std::process::Stdio::null());
+    // As for toimija's own git: no inherited GIT_DIR points sykli elsewhere.
+    crate::command::scrub_git_location_env(&mut asked);
+    let output = asked
+        .output()
+        .map_err(|_| "sykli is not installed".to_string())?;
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .filter(|status| status["branches"].is_array())
+        .ok_or_else(|| "sykli status gave no answer".to_string())
+}
+
+/// Give each tip what sykli says of a person's approval of its change, from
+/// `status` (`sykli status --json`, or why it could not be asked). A tip is
+/// given one only where a person is asked, the approval kept cannot be read,
+/// or sykli cannot say; then a warning names it. The default branch's tip, as
+/// sykli names it, is given none, nor is a commit that carries no contract
+/// unless the base it lands on does (`base_has_contract`, asked of sykli's
+/// base commit). A sykli older than landing workflows
+/// gives no `land` for any branch, and its hook asks nothing of a person.
+pub fn with_approvals(
+    graph: &mut Graph,
+    status: &Result<serde_json::Value, String>,
+    base_has_contract: &dyn Fn(&str) -> bool,
+) {
+    let listed: &[serde_json::Value] = match status {
+        Ok(status) => status["branches"].as_array().map_or(&[], Vec::as_slice),
+        Err(_) => &[],
+    };
+    if status.is_ok() && !listed.iter().any(|branch| branch.get("land").is_some()) {
+        return;
+    }
+    let unknown_approval = || Approval {
+        state: "unknown".to_string(),
+        waits: Vec::new(),
+    };
+    // The tip sykli measures every branch against: the default branch's.
+    // Which tip that is is sykli's to say; where it does not, none is taken
+    // for it, whatever base the graph is drawn against.
+    let measured_against = status
+        .as_ref()
+        .ok()
+        .and_then(|status| status["base"]["commit"].as_str());
+    // A commit with no contract asks nothing of a person where the base has
+    // none either (a repository that does not use sykli); where the base
+    // has one, sykli's hook refuses taking it away. Asked once, and only
+    // where there is such a commit.
+    let contract_at_base = std::cell::OnceCell::new();
+    let (mut unknown, mut unreadable) = (Vec::new(), Vec::new());
+    // The branches whose landing sykli could not say, for its warnings.
+    let mut gaps: Vec<String> = Vec::new();
+    for line in &mut graph.lines {
+        let Line::Tip { tip, .. } = line else {
+            continue;
+        };
+        let base = measured_against.is_some_and(|commit| tip.commit == commit);
+        let ungated = tip.proof == Proof::NoGate
+            && !*contract_at_base.get_or_init(|| measured_against.is_some_and(base_has_contract));
+        if base || ungated {
+            continue;
+        }
+        // What sykli says of the branch at this commit: one that has moved
+        // since the graph was read is said of another commit.
+        let land = tip.branches.iter().find_map(|name| {
+            listed
+                .iter()
+                .find(|branch| {
+                    branch["branch"] == name.as_str() && branch["commit"] == tip.commit.as_str()
+                })
+                .map(|branch| &branch["land"])
+        });
+        let approval = match land {
+            // sykli did not answer, does not list the branch, or read it at
+            // another commit.
+            None => Some(unknown_approval()),
+            Some(land) => approval_of(land),
+        };
+        let gap = match approval.as_ref().map(|approval| approval.state.as_str()) {
+            Some("unknown") => Some(&mut unknown),
+            Some("unreadable") => Some(&mut unreadable),
+            _ => None,
+        };
+        if let Some(gap) = gap {
+            gap.push(tip.branches.join(", "));
+            gaps.extend(tip.branches.iter().cloned());
+        }
+        tip.approval = approval;
+    }
+    if !unknown.is_empty() {
+        let why = match status {
+            Err(why) => format!(" ({why})"),
+            Ok(_) => String::new(),
+        };
+        graph.warnings.push(format!(
+            "whether a person's approval is needed is unknown for: {}{why}",
+            unknown.join(", ")
+        ));
+    }
+    if !unreadable.is_empty() {
+        graph.warnings.push(format!(
+            "the approval kept for {} cannot be read",
+            unreadable.join(", ")
+        ));
+    }
+    if let Ok(status) = status
+        && !gaps.is_empty()
+    {
+        graph.warnings.extend(
+            land_warnings(status, &gaps)
+                .into_iter()
+                .map(|warning| format!("sykli: {warning}")),
+        );
+    }
+}
+
+/// sykli's own warnings that say why it could not tell what a branch's
+/// landing waits for, of `branches` and of every branch: not every warning
+/// it gives, only those that leave a landing unknown or unreadable.
+fn land_warnings(status: &serde_json::Value, branches: &[String]) -> Vec<String> {
+    const EVERY: [&str; 2] = [
+        "the approvals could not be listed",
+        "the paths each branch changes are unknown",
+    ];
+    const ONE: [&str; 2] = [
+        "what it needs to land is unknown",
+        "the approval kept for its tree",
+    ];
+    status["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|warning| {
+            EVERY.iter().any(|said| warning.starts_with(said))
+                || branches.iter().any(|branch| {
+                    warning
+                        .strip_prefix(branch.as_str())
+                        .and_then(|rest| rest.strip_prefix(": "))
+                        .is_some_and(|rest| ONE.iter().any(|said| rest.starts_with(said)))
+                })
+        })
+        // sykli's words may quote what git said of a path: escaped too.
+        .map(|warning| crate::path_codec::display(Path::new(warning)))
+        .collect()
+}
+
+/// A branch's `land`, as `sykli status --json` gives it, where it asks
+/// something of a person or cannot say. Null (a contract sykli cannot read),
+/// an approval sykli calls `unknown` or gives none, or a word this view
+/// does not know is `unknown`.
+fn approval_of(land: &serde_json::Value) -> Option<Approval> {
+    let state = land["approval"].as_str();
+    if matches!(state, Some("-" | "behind" | "not-needed" | "approved")) {
+        return None;
+    }
+    let Some(state @ ("needed" | "stale" | "unreadable")) = state else {
+        return Some(Approval {
+            state: "unknown".to_string(),
+            waits: Vec::new(),
+        });
+    };
+    let needs = &land["needs"];
+    let mut waits: Vec<String> = needs["touched"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str().map(str::to_string))
+        .collect();
+    if needs["changes_land"] == true {
+        waits.push("land itself".to_string());
+    }
+    Some(Approval {
+        state: state.to_string(),
+        waits,
+    })
+}
+
+pub fn carries_contract(repo_root: &Path, commit: &str) -> bool {
     ["sykli.json", "sykli.rs"].iter().any(|contract| {
         // Pinned to this repository: no inherited GIT_DIR answers for another.
         crate::command::git_command(repo_root)
@@ -679,6 +900,12 @@ pub fn render_text(graph: &Graph) -> String {
                     proof_word(&tip.proof),
                     review_word(&tip.review),
                 );
+                if let Some(approval) = &tip.approval {
+                    let _ = write!(out, "  person: {}", approval.state);
+                    if !approval.waits.is_empty() {
+                        let _ = write!(out, " ({})", approval.waits_shown());
+                    }
+                }
                 for (index, session) in tip.sessions.iter().enumerate() {
                     out.push_str(if index == 0 { "  " } else { "; " });
                     let _ = write!(out, "{} {}", session.agent, session.liveness);
@@ -1345,6 +1572,262 @@ mod tests {
         ));
     }
 
+    /// sykli says in `status --json` what each branch's landing waits
+    /// for. A tip shows it only where a person is asked (`needed`, `stale`),
+    /// the approval kept cannot be read, or sykli cannot say (`unknown`, a
+    /// contract it cannot read, a branch it does not list, no answer at
+    /// all): what is not known is said, never left quiet. The base, and a
+    /// commit with no contract, wait for no approval.
+    #[test]
+    fn a_tip_says_where_its_landing_waits_for_a_person_and_never_quiet_where_unknown() {
+        let tip = |name: &str, proof: Proof| Line::Tip {
+            graph: "* ".to_string(),
+            tip: Tip {
+                commit: format!("{name}0000000"),
+                branches: vec![name.to_string()],
+                subject: String::new(),
+                proof,
+                review: Review::None,
+                sessions: Vec::new(),
+                approval: None,
+            },
+        };
+        let graph = || Graph {
+            schema: "toimija-graph.v1",
+            base: Some("origin/main".to_string()),
+            lines: [
+                "needs", "stale", "odd", "unknown", "unread", "fine", "approved", "missing",
+                "moved",
+            ]
+            .into_iter()
+            .map(|name| tip(name, Proof::Passed))
+            .chain([
+                tip("nogate", Proof::NoGate),
+                tip("origin/main", Proof::Passed),
+            ])
+            .collect(),
+            warnings: Vec::new(),
+        };
+        let land = |approval: &str, touched: &[&str], changes_land: bool| {
+            serde_json::json!({
+                "review": "required",
+                "person": ["AGENTS.md"],
+                "needs": {"review": true, "person": approval == "needed", "touched": touched, "changes_land": changes_land},
+                "approval": approval,
+                "approved_by": null,
+            })
+        };
+        // sykli names each branch at the commit it read; the tips are at
+        // `<name>0000000`.
+        let at = |name: &str, land: serde_json::Value| serde_json::json!({"branch": name, "commit": format!("{name}0000000"), "land": land});
+        let status = serde_json::json!({
+            "schema": "sykli-branch-status.v1",
+            "base": {"branch": "main", "commit": "origin/main0000000"},
+            "branches": [
+                at("needs", land("needed", &["AGENTS.md"], true)),
+                at("stale", land("stale", &["AGENTS.md"], false)),
+                at("odd", land("unreadable", &[], true)),
+                at("unknown", land("unknown", &[], false)),
+                at("unread", serde_json::Value::Null),
+                at("fine", land("not-needed", &[], false)),
+                at("approved", land("approved", &["AGENTS.md"], false)),
+                at("nogate", serde_json::Value::Null),
+                // Moved on since the graph was read: what sykli says is of
+                // another commit.
+                {"branch": "moved", "commit": "elsewhere", "land": land("not-needed", &[], false)},
+                {"branch": "main", "commit": "origin/main0000000", "land": land("-", &[], false)},
+            ],
+            "warnings": [
+                "odd: the approval kept for its tree: the note is not an approval: expected value",
+                "unknown: what it needs to land is unknown: the paths it changes were not listed\n## Forged",
+                "fine: the proof is unknown: commit fine0000000 has no sykli.json",
+                "fine: the review kept for its tree: not a review",
+                "the approvals could not be listed: git notes failed",
+            ],
+        });
+        let approval = |graph: &Graph, name: &str| {
+            tips(graph)
+                .into_iter()
+                .find(|tip| tip.branches == [name])
+                .unwrap()
+                .approval
+                .clone()
+                .map(|approval| (approval.state, approval.waits))
+        };
+        let owned = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.to_string())
+                .collect::<Vec<_>>()
+        };
+
+        let mut read = graph();
+        with_approvals(&mut read, &Ok(status.clone()), &|_| false);
+        assert_eq!(
+            approval(&read, "needs"),
+            Some(("needed".to_string(), owned(&["AGENTS.md", "land itself"])))
+        );
+        assert_eq!(
+            approval(&read, "stale"),
+            Some(("stale".to_string(), owned(&["AGENTS.md"])))
+        );
+        assert_eq!(
+            approval(&read, "odd"),
+            Some(("unreadable".to_string(), owned(&["land itself"])))
+        );
+        for unknown in ["unknown", "unread", "missing", "moved"] {
+            assert_eq!(
+                approval(&read, unknown),
+                Some(("unknown".to_string(), Vec::new())),
+                "{unknown}"
+            );
+        }
+        for quiet in ["fine", "approved", "nogate", "origin/main"] {
+            assert_eq!(approval(&read, quiet), None, "{quiet}");
+        }
+        let warned = read.warnings.join("\n");
+        assert!(
+            warned.contains("unknown, unread, missing, moved"),
+            "{warned}"
+        );
+        // An approval that cannot be read is a gap too, and says which;
+        // of sykli's warnings only those about landing come along.
+        assert!(
+            warned.contains("the approval kept for odd cannot be read"),
+            "{warned}"
+        );
+        for said in [
+            "sykli: odd: the approval kept for its tree: the note is not an approval",
+            "sykli: unknown: what it needs to land is unknown",
+            "sykli: the approvals could not be listed",
+        ] {
+            assert!(warned.contains(said), "{said}: {warned}");
+        }
+        assert!(!warned.contains("the proof is unknown"), "{warned}");
+        // sykli's words come escaped, as a path does.
+        assert!(
+            read.warnings.iter().all(|warning| !warning.contains('\n')),
+            "{warned}"
+        );
+        assert!(warned.contains("not listed\\n## Forged"), "{warned}");
+        assert!(!warned.contains("not a review"), "{warned}");
+        let mut only_odd = graph();
+        only_odd.lines.retain(|line| match line {
+            Line::Tip { tip, .. } => tip.branches == ["odd"] || tip.branches == ["fine"],
+            Line::Edge { .. } => true,
+        });
+        with_approvals(&mut only_odd, &Ok(status.clone()), &|_| false);
+        assert!(
+            only_odd
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("the approval kept for odd cannot be read")),
+            "{:?}",
+            only_odd.warnings
+        );
+        let text = render_text(&read);
+        assert!(
+            text.contains("person: needed (AGENTS.md, land itself)"),
+            "{text}"
+        );
+        assert!(text.contains("person: unknown"), "{text}");
+        let fine = text.lines().find(|line| line.contains(" fine ")).unwrap();
+        assert!(!fine.contains("person"), "{text}");
+
+        // Drawn against another base (`--base feat/x`), a branch still
+        // lands on the default branch: its approval is shown; the default
+        // branch's own tip is what sykli measures against.
+        let mut against = graph();
+        against.base = Some("needs".to_string());
+        with_approvals(&mut against, &Ok(status.clone()), &|_| false);
+        assert_eq!(
+            approval(&against, "needs")
+                .map(|(state, _)| state)
+                .as_deref(),
+            Some("needed")
+        );
+        assert_eq!(approval(&against, "origin/main"), None);
+
+        // No answer from sykli: every gated tip's approval is unknown, and
+        // a warning says why.
+        // Which tip is the default branch's is sykli's to say, so none is
+        // taken for it, whatever base the graph is drawn against.
+        let mut unasked = graph();
+        unasked.base = Some("needs".to_string());
+        with_approvals(
+            &mut unasked,
+            &Err("sykli is not installed".to_string()),
+            &|_| true,
+        );
+        for unknown in ["fine", "needs", "origin/main"] {
+            assert_eq!(
+                approval(&unasked, unknown),
+                Some(("unknown".to_string(), Vec::new())),
+                "{unknown}"
+            );
+        }
+        assert_eq!(approval(&unasked, "nogate"), None);
+        assert!(
+            unasked
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("sykli is not installed")),
+            "{:?}",
+            unasked.warnings
+        );
+
+        // A sykli older than landing workflows gives no `land` at all: its
+        // hook asks nothing of a person, and nothing is claimed.
+        let mut older = graph();
+        with_approvals(
+            &mut older,
+            &Ok(serde_json::json!({"branches": [{"branch": "needs"}]})),
+            &|_| true,
+        );
+        assert!(tips(&older).iter().all(|tip| tip.approval.is_none()));
+        assert!(older.warnings.is_empty(), "{:?}", older.warnings);
+
+        // A commit with no contract lands on a base that has one: sykli's
+        // hook refuses taking the contract away, so what it needs is
+        // unknown, never quiet. Where the base has none either, the
+        // repository does not use sykli, and nothing is said.
+        let mut deleted = graph();
+        let asked = std::cell::RefCell::new(Vec::new());
+        with_approvals(&mut deleted, &Ok(status.clone()), &|commit| {
+            asked.borrow_mut().push(commit.to_string());
+            true
+        });
+        assert_eq!(
+            asked.into_inner(),
+            ["origin/main0000000"],
+            "asked of sykli's base, once"
+        );
+        assert_eq!(
+            approval(&deleted, "nogate"),
+            Some(("unknown".to_string(), Vec::new()))
+        );
+        assert!(
+            deleted
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("nogate")),
+            "{:?}",
+            deleted.warnings
+        );
+        assert_eq!(approval(&read, "nogate"), None);
+    }
+
+    /// Without sykli the branches' landing cannot be asked: said, never an
+    /// empty answer.
+    #[test]
+    fn a_sykli_that_cannot_be_asked_is_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = branch_status_from("sykli-that-is-not-installed", dir.path()).unwrap_err();
+        assert!(error.contains("not installed"), "{error}");
+        let error = branch_status_from("false", dir.path()).unwrap_err();
+        assert!(error.contains("no answer"), "{error}");
+    }
+
     #[test]
     fn tips_line_up_right_after_the_graph_and_edges_do_not_widen_it() {
         let tip = |graph: &str, name: &str| Line::Tip {
@@ -1356,6 +1839,7 @@ mod tests {
                 proof: Proof::Passed,
                 review: Review::None,
                 sessions: Vec::new(),
+                approval: None,
             },
         };
         let graph = Graph {

@@ -686,6 +686,21 @@ pub fn agents(
     if agents.partial {
         rows.push(Text::of(Tone::Warn, "partial: vessa could not read it all"));
     }
+    rows.push(match tools::collected_ago(digest, now) {
+        Some(seconds) => Text::of(
+            // An hour old is worth a look: `vessa collect` brings it up to date.
+            if seconds >= 3_600 {
+                Tone::Warn
+            } else {
+                Tone::Dim
+            },
+            match tools::ago(seconds).as_str() {
+                "now" => "as vessa collected just now".to_string(),
+                age => format!("as vessa collected {age} ago"),
+            },
+        ),
+        None => Text::of(Tone::Warn, "when vessa collected is not known"),
+    });
     card("AGENTS", note, rows, width)
 }
 
@@ -888,6 +903,17 @@ fn graph_marks(proof: &Proof, review: &Review, running: Option<char>) -> Text {
         Review::Unreadable => Text::of(Tone::Warn, "review? "),
     };
     review.then(proof)
+}
+
+/// Where a person's approval of a tip's change stands, where it asks
+/// something of a person or sykli cannot say: as sykli's status words it.
+fn approval_mark(approval: Option<&crate::graph::Approval>) -> Text {
+    match approval.map(|approval| approval.state.as_str()) {
+        None => Text::new(),
+        Some("needed") => Text::of(Tone::Warn, "person needed "),
+        Some("stale") => Text::of(Tone::Warn, "person stale "),
+        Some(_) => Text::of(Tone::Warn, "person? "),
+    }
 }
 
 /// How long ago, as part of a sentence.
@@ -1102,11 +1128,13 @@ pub fn graph(
                 let faint = idle.is_some_and(|idle| idle > 14 * 86_400);
                 let gate = around.gates.get(&tip.commit);
                 let running = gate.and_then(|gate| gate.running.as_ref());
-                let right = right.then(graph_marks(
-                    &tip.proof,
-                    &tip.review,
-                    running.map(|_| around.spin),
-                ));
+                let right = right
+                    .then(approval_mark(tip.approval.as_ref()))
+                    .then(graph_marks(
+                        &tip.proof,
+                        &tip.review,
+                        running.map(|_| around.spin),
+                    ));
                 let left = lanes(marks, base, false).add(Tone::Plain, " ").add(
                     if base || mine {
                         Tone::Bold
@@ -1306,8 +1334,8 @@ fn failed_said(name: &str, tasks: &[String], branch: &str) -> String {
 }
 
 /// What needs a person now, the most pressing first, in plain sentences:
-/// a gate that failed, a review that blocks, knowledge that waits. With
-/// nothing to say it says so, so an empty card is never a question.
+/// a gate that failed, a review that blocks, knowledge that waits. Only what
+/// was read: what was not is [`unread`]'s.
 fn needs(
     view: Option<&View>,
     graph: Option<Picked<'_>>,
@@ -1340,6 +1368,39 @@ fn needs(
             let branch = tip.branches.first().map_or("a commit", String::as_str);
             if tip.review == Review::Blocking {
                 needs.push((Tone::Bad, format!("{name}: a review blocks {branch}")));
+            }
+            // What sykli cannot say of it is among the graph's warnings.
+            match tip
+                .approval
+                .as_ref()
+                .map(|approval| approval.state.as_str())
+            {
+                Some("needed") => {
+                    let waits = tip
+                        .approval
+                        .as_ref()
+                        .map(crate::graph::Approval::waits_shown)
+                        .filter(|waits| !waits.is_empty())
+                        .map(|waits| format!(": {waits}"))
+                        .unwrap_or_default();
+                    needs.push((
+                        Tone::Warn,
+                        format!(
+                            "{name}: {branch} waits for a person's approval{waits} (sykli approve)"
+                        ),
+                    ));
+                }
+                Some("stale") => needs.push((
+                    Tone::Warn,
+                    format!(
+                        "{name}: approve {branch} again: its approval is stale (sykli approve)"
+                    ),
+                )),
+                Some("unreadable") => needs.push((
+                    Tone::Warn,
+                    format!("{name}: the approval kept for {branch} cannot be read"),
+                )),
+                _ => {}
             }
             if tip.proof == Proof::Failed {
                 let tasks = gates
@@ -1404,10 +1465,73 @@ pub fn needs_line(
     ))
 }
 
-/// Everything that needs a person, each in full, for the last view.
+/// What the card rests on that was not read: a repository git or sykli did
+/// not answer for, the repositories not asked yet, the picked repository's
+/// branches (their reviews and gates) not read or read with gaps, ohjaa not
+/// asked, not read or not understood. With any, quiet cannot be said.
+fn unread(
+    view: Option<&View>,
+    graph: Option<Picked<'_>>,
+    graph_gap: Option<&str>,
+    facts: Option<&Facts>,
+) -> Vec<String> {
+    let mut unread = Vec::new();
+    match view {
+        None => unread.push("the repositories are not read".to_string()),
+        Some(view) => {
+            unread.extend(
+                view.warnings
+                    .iter()
+                    .map(|warning| format!("not read: {warning}")),
+            );
+            // A gate sykli could not say of (no proof for the branch checked
+            // out, a detached HEAD) may have failed. Once each, and not again
+            // where a warning already names the repository.
+            let mut named: Vec<&str> = Vec::new();
+            for row in view
+                .projects
+                .iter()
+                .flat_map(|project| &project.repositories)
+            {
+                let unknown = matches!(row.proof.as_deref(), None | Some("unknown"));
+                let warned = view
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.starts_with(&format!("{}: ", row.name)));
+                if row.present && unknown && !warned && !named.contains(&row.name.as_str()) {
+                    named.push(&row.name);
+                    unread.push(format!("{}: sykli's proof not known", row.name));
+                }
+            }
+        }
+    }
+    unread.extend(graph_gap.map(str::to_string));
+    if let Some((name, graph, _)) = graph {
+        unread.extend(
+            graph
+                .warnings
+                .iter()
+                .map(|warning| format!("not read: {name}: {warning}")),
+        );
+    }
+    match facts.map(|facts| &facts.knowledge) {
+        None => unread.push("asking ohjaa…".to_string()),
+        Some(Err(why)) => unread.push(format!("not read: {why}")),
+        Some(Ok(told)) if counts_from(&told.summary).is_none() => {
+            unread.push("ohjaa's summary not understood".to_string());
+        }
+        Some(Ok(_)) => {}
+    }
+    unread
+}
+
+/// Everything that needs a person, each in full, for the last view; then
+/// what could not be read, so that "nothing right now" is said only when
+/// everything it rests on was read.
 pub fn needs_you(
     view: Option<&View>,
     graph: Option<Picked<'_>>,
+    graph_gap: Option<&str>,
     facts: Option<&Facts>,
     width: usize,
 ) -> Vec<Text> {
@@ -1425,6 +1549,21 @@ pub fn needs_you(
     }
     if count > 6 {
         rows.push(Text::of(Tone::Dim, format!("  … {} more", count - 6)));
+    }
+    let unread = unread(view, graph, graph_gap, facts);
+    for gap in unread.iter().take(3) {
+        for (at, line) in crate::project::wrap(gap, "", inner.saturating_sub(2))
+            .into_iter()
+            .enumerate()
+        {
+            rows.push(Text::of(Tone::Warn, if at == 0 { "? " } else { "  " }).add(Tone::Dim, line));
+        }
+    }
+    if unread.len() > 3 {
+        rows.push(Text::of(
+            Tone::Dim,
+            format!("  … {} more not read", unread.len() - 3),
+        ));
     }
     if rows.is_empty() {
         rows.push(Text::of(Tone::Good, "✓ ").add(Tone::Dim, "nothing right now"));
@@ -1712,6 +1851,8 @@ mod tests {
                         },
                     ],
                     warnings: Vec::new(),
+                    collected_at: Some("2026-01-02T11:30:00+00:00".to_string()),
+                    collected: None,
                 },
                 partial: true,
             }),
@@ -1738,8 +1879,27 @@ mod tests {
         assert!(lines[5].starts_with("│ opencode not recorded"), "{lines:?}");
         assert!(lines[5].ends_with("      ? │"), "{lines:?}");
         assert_eq!(lines[6], "│ partial: vessa could not read it a │");
+        // vessa is asked for its snapshot as it is: how old it is is said.
+        assert_eq!(lines[7], "│ as vessa collected 30m ago         │");
         assert!(
             lines.iter().all(|line| line.chars().count() == 38),
+            "{lines:?}"
+        );
+        let mut old = facts();
+        if let Ok(agents) = &mut old.agents {
+            agents.digest.collected_at = Some("2026-01-02T09:00:00Z".to_string());
+        }
+        let lines = plain(&agents(Some(&old), NOON, 4, false, 7, 38));
+        assert!(
+            lines.contains(&"│ as vessa collected 3h ago          │".to_string()),
+            "{lines:?}"
+        );
+        if let Ok(agents) = &mut old.agents {
+            agents.digest.collected_at = None;
+        }
+        let lines = plain(&agents(Some(&old), NOON, 4, false, 7, 38));
+        assert!(
+            lines.contains(&"│ when vessa collected is not known  │".to_string()),
             "{lines:?}"
         );
         // One more than the limit is counted, not dropped.
@@ -1799,6 +1959,7 @@ mod tests {
                 proof,
                 review,
                 sessions: Vec::new(),
+                approval: None,
             },
         }
     }
@@ -2018,6 +2179,7 @@ mod tests {
             Some(&view(vec![failed])),
             Some(("alpha", &graph_of, &gates)),
             None,
+            None,
             38,
         ));
         assert_eq!(
@@ -2028,6 +2190,8 @@ mod tests {
                 "│ • alpha: a review blocks feat/one  │",
                 "│ • alpha: clippy, test failed on    │",
                 "│   origin/main                      │",
+                // ohjaa was not asked here: said, never taken as quiet.
+                "│ ? asking ohjaa…                    │",
                 "╰────────────────────────────────────╯",
             ]
         );
@@ -2203,6 +2367,7 @@ mod tests {
         let lines = plain(&needs_you(
             Some(&broken),
             Some(("alpha", &graph_of, &HashMap::new())),
+            None,
             Some(&facts()),
             38,
         ));
@@ -2243,14 +2408,264 @@ mod tests {
             "with nothing to say there is no line"
         );
         // Quiet is said, and so is not confused with not asked yet.
-        let quiet = plain(&needs_you(
-            Some(&view(vec![row("beta", "main", Some("proven"))])),
-            None,
-            None,
-            38,
-        ));
+        let calm = view(vec![row("beta", "main", Some("proven"))]);
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        let quiet = plain(&needs_you(Some(&calm), None, None, Some(&read), 38));
         assert_eq!(quiet[0], "╭─ NEEDS YOU ────────────────────────╮");
         assert_eq!(quiet[1], "│ ✓ nothing right now                │");
+    }
+
+    /// A branch whose landing waits for a person's approval needs you, with
+    /// what waits; an approval kept against another tip is to be given
+    /// again; one that cannot be read is said. Where sykli cannot say, the
+    /// graph's warning is among what was not read, and quiet is never said.
+    /// The tip's line in the graph carries the word too.
+    #[test]
+    fn a_branch_waiting_for_a_persons_approval_needs_you() {
+        let approve = |state: &str, waits: &[&str]| {
+            Some(crate::graph::Approval {
+                state: state.to_string(),
+                waits: waits.iter().map(|item| item.to_string()).collect(),
+            })
+        };
+        let mut graph_of = Graph {
+            schema: "test",
+            base: Some("origin/main".to_string()),
+            lines: vec![
+                tip("*", "aaaaaaa1111", "feat/one", Proof::Passed, Review::Fine),
+                tip(
+                    "| *",
+                    "bbbbbbb2222",
+                    "feat/two",
+                    Proof::Passed,
+                    Review::None,
+                ),
+                tip(
+                    "| *",
+                    "ddddddd4444",
+                    "feat/odd",
+                    Proof::Passed,
+                    Review::None,
+                ),
+                tip(
+                    "*",
+                    "ccccccc3333",
+                    "origin/main",
+                    Proof::Passed,
+                    Review::None,
+                ),
+            ],
+            warnings: Vec::new(),
+        };
+        for (line, approval) in graph_of.lines.iter_mut().zip([
+            approve("needed", &["AGENTS.md"]),
+            approve("stale", &[]),
+            approve("unreadable", &[]),
+        ]) {
+            if let GraphLine::Tip { tip, .. } = line {
+                tip.approval = approval;
+            }
+        }
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        let said = |graph_of: &Graph| {
+            plain(&needs_you(
+                None,
+                Some(("alpha", graph_of, &HashMap::new())),
+                None,
+                Some(&read),
+                120,
+            ))
+            .join("\n")
+        };
+        let lines = said(&graph_of);
+        assert!(
+            lines.contains(
+                "• alpha: feat/one waits for a person's approval: AGENTS.md (sykli approve)"
+            ),
+            "{lines}"
+        );
+        assert!(
+            lines
+                .contains("• alpha: approve feat/two again: its approval is stale (sykli approve)"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("• alpha: the approval kept for feat/odd cannot be read"),
+            "{lines}"
+        );
+        assert!(!lines.contains("nothing right now"), "{lines}");
+
+        // sykli cannot say: no need is claimed, and quiet is not said.
+        let mut unknown = three_tips();
+        if let GraphLine::Tip { tip, .. } = &mut unknown.lines[1] {
+            tip.approval = approve("unknown", &[]);
+        }
+        unknown
+            .warnings
+            .push("whether a person's approval is needed is unknown for: feat/two".to_string());
+        let lines = said(&unknown);
+        assert!(!lines.contains("approve"), "{lines}");
+        assert!(
+            lines.contains("? not read: alpha: whether a person's approval is needed is unknown"),
+            "{lines}"
+        );
+        assert!(!lines.contains("nothing right now"), "{lines}");
+
+        let (none, copies, agents) = (HashMap::new(), [], []);
+        let drawn = plain(&graph(
+            "alpha",
+            Branches::Read(&graph_of),
+            &around(&none, &none, &copies, &agents, None),
+            12,
+            60,
+        ))
+        .join("\n");
+        assert!(drawn.contains("person needed"), "{drawn}");
+        assert!(drawn.contains("person stale"), "{drawn}");
+        assert!(drawn.contains("person?"), "{drawn}");
+        let drawn = plain(&graph(
+            "alpha",
+            Branches::Read(&unknown),
+            &around(&none, &none, &copies, &agents, None),
+            12,
+            60,
+        ))
+        .join("\n");
+        assert!(drawn.contains("person?"), "{drawn}");
+    }
+
+    /// A repository whose gate sykli could not say (no proof for the branch
+    /// checked out, a detached HEAD, sykli not read) may have failed: it is
+    /// named among what was not read, once, and quiet is never said.
+    #[test]
+    fn a_repository_whose_proof_is_unknown_is_never_called_quiet() {
+        let all_clear = "│ ✓ nothing right now                │".to_string();
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        for proof in [None, Some("unknown")] {
+            let unknown = view(vec![
+                row("alpha", "main", Some("proven")),
+                row("beta", "main", proof),
+            ]);
+            let lines = plain(&needs_you(Some(&unknown), None, None, Some(&read), 38));
+            assert!(!lines.contains(&all_clear), "{proof:?}: {lines:?}");
+            assert_eq!(
+                lines[1], "│ ? beta: sykli's proof not known    │",
+                "{proof:?}: {lines:?}"
+            );
+        }
+        // Said once, where sykli's own failure already names it.
+        let mut unread = view(vec![row("beta", "main", None)]);
+        unread
+            .warnings
+            .push("beta: sykli is not installed".to_string());
+        let lines = plain(&needs_you(Some(&unread), None, None, Some(&read), 38));
+        let about_beta = lines
+            .iter()
+            .filter(|line| line.contains("? ") && line.contains("beta"))
+            .count();
+        assert_eq!(about_beta, 1, "{lines:?}");
+        // A repository that is not in the folder is not an unknown gate.
+        let mut gone = row("gamma", "main", None);
+        gone.present = false;
+        let lines = plain(&needs_you(
+            Some(&view(vec![row("alpha", "main", Some("proven")), gone])),
+            None,
+            None,
+            Some(&read),
+            38,
+        ));
+        assert_eq!(lines[1], all_clear, "{lines:?}");
+    }
+
+    #[test]
+    fn what_was_not_read_is_never_said_to_need_nothing() {
+        let calm = view(vec![row("beta", "main", Some("proven"))]);
+        let all_clear = "│ ✓ nothing right now                │".to_string();
+        // ohjaa not asked yet.
+        let lines = plain(&needs_you(Some(&calm), None, None, None, 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? asking ohjaa…                    │");
+        // ohjaa not there, or its summary not understood.
+        let absent = Facts {
+            agents: Err("vessa is not installed".to_string()),
+            knowledge: Err("ohjaa is not installed".to_string()),
+        };
+        let lines = plain(&needs_you(Some(&calm), None, None, Some(&absent), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? not read: ohjaa is not installed │");
+        let odd = Facts {
+            agents: Err(String::new()),
+            knowledge: Ok(tools::Knowledge {
+                summary: "all is well".to_string(),
+                flags: Vec::new(),
+            }),
+        };
+        let lines = plain(&needs_you(Some(&calm), None, None, Some(&odd), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? ohjaa's summary not understood   │");
+        // sykli or git not read for a repository, and the repositories not
+        // read at all.
+        let mut partial = calm.clone();
+        partial
+            .warnings
+            .push("beta: sykli is not installed".to_string());
+        let mut read = facts();
+        read.knowledge = Ok(tools::Knowledge {
+            summary: "18 current, 0 waiting for a decision, 0 error(s), 0 flag(s)".to_string(),
+            flags: Vec::new(),
+        });
+        let lines = plain(&needs_you(Some(&partial), None, None, Some(&read), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? not read: beta: sykli is not     │");
+        let lines = plain(&needs_you(None, None, None, Some(&read), 38));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? the repositories are not read    │");
+        // What needs a person still comes first, and what was not read
+        // after it.
+        let mut failed = view(vec![row("alpha", "feat/x", Some("failed"))]);
+        failed
+            .warnings
+            .push("beta: sykli is not installed".to_string());
+        let lines = plain(&needs_you(Some(&failed), None, None, Some(&read), 38));
+        assert_eq!(lines[0], "╭─ NEEDS YOU ──────────────────── 1 ─╮");
+        assert_eq!(lines[1], "│ • alpha: the gate failed on feat/x │");
+        assert_eq!(lines[2], "│ ? not read: beta: sykli is not     │");
+        // The picked repository's branches, whose reviews and gates the
+        // card reads, not read yet or read with gaps.
+        let lines = plain(&needs_you(
+            Some(&calm),
+            None,
+            Some("asking for beta's branches…"),
+            Some(&read),
+            38,
+        ));
+        assert!(!lines.contains(&all_clear), "{lines:?}");
+        assert_eq!(lines[1], "│ ? asking for beta's branches…      │");
+        let mut gaps = three_tips();
+        gaps.warnings.push("sykli gave no answer".to_string());
+        let lines = plain(&needs_you(
+            Some(&calm),
+            Some(("beta", &gaps, &HashMap::new())),
+            None,
+            Some(&read),
+            38,
+        ));
+        assert!(
+            lines.contains(&"│ ? not read: beta: sykli gave no    │".to_string()),
+            "{lines:?}"
+        );
     }
 
     #[test]

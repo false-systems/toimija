@@ -15,6 +15,9 @@ pub const SYKLI_CONTRACT: &str = "sykli.json";
 /// running checks and keeping receipts is Sykli's.
 pub const SYKLI_GATE: &str = "mkdir -p .sykli && sykli run sykli.json --json > .sykli/receipt.json && sykli verify .sykli/receipt.json --contract sykli.json";
 
+/// The step after a sykli gate: named, never run.
+pub const SYKLI_REVIEW: &str = "sykli review";
+
 /// A contract larger than this is not read for its task names; the gate is
 /// still named.
 const SYKLI_CONTRACT_READ_CAP: u64 = 1024 * 1024;
@@ -51,6 +54,18 @@ pub struct DeclaredGate {
     /// The task names the contract declares, in file order. Empty when the
     /// contract could not be read; a note then says why.
     pub tasks: Vec<String>,
+    /// The step after the gate, `sykli review`: sykli's pre-push hook,
+    /// where it is installed, refuses a push to the default branch without
+    /// a review that is not blocking. Named with every declared gate; no
+    /// hook is read for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    /// The landing workflow the contract declares (`land`): whether the
+    /// review is asked, the paths whose change waits for a person's
+    /// `sykli approve`, and which changed paths here they cover. Read from
+    /// the file with the task names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<crate::land::Landing>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,7 +165,16 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             "{declared} It writes .sykli/receipt.json and checks it against the contract."
         )],
     };
-    let tasks = match sykli_task_names(&contract) {
+    let (tasks, land) = match read_contract(&contract) {
+        Ok(read) => read,
+        Err(reason) => (
+            Err(reason.clone()),
+            crate::land::Landing::unreadable(format!(
+                "{SYKLI_CONTRACT} could not be read ({reason})"
+            )),
+        ),
+    };
+    let tasks = match tasks {
         Ok(tasks) => {
             if tasks.is_empty() {
                 notes.push(format!("{SYKLI_CONTRACT} declares no tasks."));
@@ -169,16 +193,22 @@ fn declared_gate(repo_root: &Path, setting: &GateSetting) -> (Option<DeclaredGat
             contract: SYKLI_CONTRACT.to_string(),
             command,
             tasks,
+            review: Some(SYKLI_REVIEW.to_string()),
+            land: Some(land),
         }),
         notes,
     )
 }
 
-/// The task names a Sykli contract declares, in file order. Reads only the
-/// `tasks[].name` fields; everything else in the contract is Sykli's.
-fn sykli_task_names(contract: &Path) -> Result<Vec<String>, String> {
+/// What toimija reads of a Sykli contract, in one read of the file: the task
+/// names, in file order, or why they cannot be read, and the landing
+/// workflow (`land`). Everything else in the contract is Sykli's. Err where
+/// the file itself cannot be read as JSON.
+type Contract = (Result<Vec<String>, String>, crate::land::Landing);
+
+fn read_contract(contract: &Path) -> Result<Contract, String> {
     #[derive(Deserialize)]
-    struct Contract {
+    struct Tasks {
         #[serde(default)]
         tasks: Vec<Task>,
     }
@@ -194,9 +224,26 @@ fn sykli_task_names(contract: &Path) -> Result<Vec<String>, String> {
     if raw.len() as u64 > SYKLI_CONTRACT_READ_CAP {
         return Err(format!("larger than {SYKLI_CONTRACT_READ_CAP} bytes"));
     }
-    let parsed: Contract = serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
-    Ok(parsed.tasks.into_iter().map(|task| task.name).collect())
+    let value: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
+    // From the bytes, not the value read above: there a key named twice
+    // has already become its last one, and a task naming `name` twice
+    // names no task.
+    let tasks = serde_json::from_slice::<Tasks>(&raw)
+        .map(|parsed| parsed.tasks.into_iter().map(|task| task.name).collect())
+        .map_err(|error| error.to_string());
+    let land = if !value.is_object() {
+        crate::land::Landing::unreadable(format!("{SYKLI_CONTRACT} is not a JSON object"))
+    } else if let Some(twice) = crate::land::named_twice(&raw) {
+        crate::land::Landing::unreadable(format!(
+            "{SYKLI_CONTRACT} {twice}, so which landing workflow is meant is not clear"
+        ))
+    } else {
+        crate::land::Landing::read(value.get("land"))
+    };
+    Ok((tasks, land))
 }
+
 fn inferred_plan(repo_root: &Path, kind: RepoKind) -> ValidationPlan {
     if kind == RepoKind::Generic {
         return ValidationPlan {
@@ -336,6 +383,20 @@ mod tests {
     }
 
     /// A directory without `sykli.json` (the crate root has one).
+    /// The step after a declared gate is `sykli review`; without a gate
+    /// there is none.
+    #[test]
+    fn a_declared_gate_is_followed_by_sykli_review() {
+        let declared = with_contract(r#"{"tasks": [{"name": "test"}]}"#);
+        let plan = validation_plan(declared.path(), &RepoConfig::default(), RepoKind::Rust);
+        assert_eq!(
+            plan.gate.and_then(|gate| gate.review).as_deref(),
+            Some(SYKLI_REVIEW)
+        );
+        let plan = validation_plan(no_contract().path(), &RepoConfig::default(), RepoKind::Rust);
+        assert!(plan.gate.is_none());
+    }
+
     fn no_contract() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
     }
@@ -394,6 +455,119 @@ mod tests {
         let opted_out = validation_plan(temp.path(), &config, RepoKind::Rust);
         assert_eq!(opted_out.source, ValidationSource::RepoConfig);
         assert!(opted_out.gate.is_none());
+    }
+
+    /// The landing workflow is read from the contract with its task names:
+    /// declared, defaulted where there is no `land`, and unreadable, with
+    /// why, wherever the contract or its `land` cannot be read.
+    #[test]
+    fn the_gate_carries_the_landing_workflow_the_contract_declares() {
+        let land = |contract: &str| {
+            let temp = with_contract(contract);
+            validation_plan(temp.path(), &RepoConfig::default(), RepoKind::Rust)
+                .gate
+                .and_then(|gate| gate.land)
+                .expect("a declared gate carries its landing workflow")
+        };
+        let declared =
+            land(r#"{"tasks":[{"name":"test"}],"land":{"review":"off","person":["AGENTS.md"]}}"#);
+        assert!(declared.declared);
+        assert_eq!(declared.review, Some(crate::land::Review::Off));
+        assert_eq!(declared.person, ["AGENTS.md"]);
+
+        let defaulted = land(r#"{"tasks":[{"name":"test"}]}"#);
+        assert!(!defaulted.declared);
+        assert_eq!(defaulted.review, Some(crate::land::Review::Required));
+
+        for contract in [
+            "{ not json",
+            "[]",
+            r#"{"tasks":[{"name":"test"}],"land":{"person":["/AGENTS.md"]}}"#,
+        ] {
+            let unreadable = land(contract);
+            assert!(
+                unreadable.unreadable.is_some(),
+                "{contract}: {unreadable:?}"
+            );
+            assert_eq!(unreadable.review, None, "{contract}");
+        }
+        let json = serde_json::to_value(land(r#"{"land":{"person":["AGENTS.md"]}}"#)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"declared": true, "review": "required", "person": ["AGENTS.md"], "touched": null})
+        );
+    }
+
+    /// JSON keeps the last of a key named twice, silently. A `land` named
+    /// twice, or a key named twice inside it, leaves which workflow is meant
+    /// unclear: unreadable, never one of them taken as valid. A key named
+    /// twice elsewhere is not the landing workflow's.
+    #[test]
+    fn a_land_named_twice_is_unreadable_never_valid() {
+        let land = |contract: &str| {
+            let temp = with_contract(contract);
+            validation_plan(temp.path(), &RepoConfig::default(), RepoKind::Rust)
+                .gate
+                .and_then(|gate| gate.land)
+                .expect("a declared gate carries its landing workflow")
+        };
+        for (contract, said) in [
+            (
+                r#"{"tasks":[],"land":{"person":["AGENTS.md"]},"land":{"review":"off"}}"#,
+                "`land` twice",
+            ),
+            (
+                r#"{"tasks":[],"land":{"review":"required","review":"off"}}"#,
+                "`review` twice in land",
+            ),
+            (
+                r#"{"tasks":[],"land":{"person":["AGENTS.md"],"person":[]}}"#,
+                "`person` twice in land",
+            ),
+        ] {
+            let read = land(contract);
+            let why = read
+                .unreadable
+                .as_deref()
+                .unwrap_or_else(|| panic!("{contract} was read: {read:?}"));
+            assert!(why.contains(said), "{contract}: {why}");
+            assert_eq!(read.review, None, "{contract}");
+            assert!(read.person.is_empty(), "{contract}");
+        }
+        for contract in [
+            r#"{"tasks":[{"name":"t","name":"u"}],"land":{"person":["AGENTS.md"]}}"#,
+            r#"{"schema":"a","schema":"b","land":{"person":["AGENTS.md","AGENTS.md"]}}"#,
+        ] {
+            let read = land(contract);
+            assert_eq!(read.unreadable, None, "{contract}");
+            assert_eq!(
+                read.review,
+                Some(crate::land::Review::Required),
+                "{contract}"
+            );
+        }
+    }
+
+    /// Task names are read from the file's bytes, where a task that names
+    /// `name` twice is no task name at all: unavailable, with why, never the
+    /// last one taken. The landing workflow is read on its own.
+    #[test]
+    fn a_task_naming_name_twice_leaves_the_task_names_unavailable() {
+        let temp =
+            with_contract(r#"{"tasks":[{"name":"t","name":"u"}],"land":{"person":["AGENTS.md"]}}"#);
+        let plan = validation_plan(temp.path(), &RepoConfig::default(), RepoKind::Rust);
+        let gate = plan.gate.expect("the file declares the gate");
+        assert!(gate.tasks.is_empty(), "{:?}", gate.tasks);
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("Task names unavailable") && note.contains("duplicate")),
+            "{:?}",
+            plan.notes
+        );
+        let land = gate.land.expect("a landing workflow");
+        assert_eq!(land.unreadable, None, "{land:?}");
+        assert_eq!(land.person, ["AGENTS.md"]);
     }
 
     #[test]

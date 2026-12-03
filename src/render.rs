@@ -4,6 +4,7 @@ use crate::context::{ChangedSurfaceSource, ContextPacket, GitOperation};
 use crate::git::{ChangeStatus, ChangedFile};
 use crate::repo::RepoKind;
 use crate::validate::{ValidationPlan, ValidationSource};
+use crate::work::utc_minute;
 
 /// Hint for identity fields (`role`, `not`) that come from `.toimija/repo.yaml`,
 /// never from Git. When empty they are *unset* (user-fillable), not
@@ -21,7 +22,7 @@ fn write_h2(output: &mut String, title: &str) {
 /// The "Last handover" section: when it was written and on what branch and
 /// HEAD, so the reader can see how far the work has moved since, then each
 /// field the agent left.
-fn write_handover(output: &mut String, handover: &crate::session::Handover) {
+fn write_handover(output: &mut String, handover: &crate::work::Handover) {
     write_h2(output, "Last handover");
     let at = match (&handover.branch, &handover.head) {
         (Some(branch), Some(head)) => format!(" on {branch} at {}", short_oid(head)),
@@ -49,27 +50,6 @@ fn write_handover(output: &mut String, handover: &crate::session::Handover) {
             writeln!(output, "- {label}: {text}").unwrap();
         }
     }
-}
-
-/// Unix seconds as `YYYY-MM-DD HH:MM UTC` (civil-from-days, proleptic
-/// Gregorian), without a date crate.
-fn utc_minute(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let minute_of_day = secs % 86_400 / 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        minute_of_day / 60,
-        minute_of_day % 60
-    )
 }
 
 /// A sub-section heading. No leading blank line: the `###` marker itself
@@ -184,6 +164,14 @@ pub fn render_validation_plan(plan: &ValidationPlan) -> String {
         } else {
             writeln!(&mut output, "- tasks: {}", gate.tasks.join(", ")).unwrap();
         }
+        match &gate.land {
+            Some(land) => write_landing(&mut output, &gate.contract, gate.review.as_deref(), land),
+            None => {
+                if let Some(review) = &gate.review {
+                    write_review_step(&mut output, review);
+                }
+            }
+        }
     }
     if !plan.focused.is_empty() {
         write_h3(&mut output, "Focused (from changed surface)");
@@ -211,6 +199,89 @@ pub fn render_validation_plan(plan: &ValidationPlan) -> String {
     write_h3(&mut output, "Notes");
     write_str_list(&mut output, &plan.notes, "none");
     output
+}
+
+fn write_review_step(output: &mut String, review: &str) {
+    writeln!(
+        output,
+        "- then: {review} (sykli's pre-push hook needs it where installed)"
+    )
+    .unwrap();
+}
+
+/// What a push needs after the gate's proof, as the contract's `land`
+/// declares it: the review unless it is off, and a person's approval where
+/// the change touches a `person` path, with the paths changed here that
+/// wait for one. A workflow that cannot be read is said to be unknown.
+fn write_landing(
+    output: &mut String,
+    contract: &str,
+    review: Option<&str>,
+    land: &crate::land::Landing,
+) {
+    if let Some(why) = &land.unreadable {
+        // Why may quote a key or pattern of the file: escaped, as a path is.
+        let why = crate::path_codec::display(std::path::Path::new(why));
+        writeln!(
+            output,
+            "- then: unknown: the landing workflow in {contract} cannot be read ({why})"
+        )
+        .unwrap();
+        return;
+    }
+    match (land.review, review) {
+        (Some(crate::land::Review::Off), _) => {
+            writeln!(output, "- then: no review (land.review is off)").unwrap();
+        }
+        (_, Some(review)) => write_review_step(output, review),
+        (_, None) => {}
+    }
+    if land.person.is_empty() {
+        return;
+    }
+    // Patterns and paths are written as every packet path is: a newline in
+    // one never forges a line.
+    let patterns: Vec<String> = land
+        .person
+        .iter()
+        .map(|pattern| crate::path_codec::display(std::path::Path::new(pattern)))
+        .collect();
+    writeln!(
+        output,
+        "- then: a person's `sykli approve \"<why>\"` where the change touches: {}",
+        joined(&patterns)
+    )
+    .unwrap();
+    match land.touched.as_deref() {
+        None => writeln!(output, "- waits for a person: unknown (see Notes)").unwrap(),
+        Some([]) => writeln!(
+            output,
+            "- waits for a person: none of the paths changed here"
+        )
+        .unwrap(),
+        Some(touched) => {
+            let touched: Vec<String> = touched
+                .iter()
+                .map(|path| crate::path_codec::display(path))
+                .collect();
+            writeln!(output, "- waits for a person: {}", joined(&touched)).unwrap()
+        }
+    }
+}
+
+/// Items on one line, at most [`MAX_LIST_SHOWN`] of them, saying how many
+/// more there are.
+fn joined(items: &[String]) -> String {
+    let mut line = items
+        .iter()
+        .take(MAX_LIST_SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > MAX_LIST_SHOWN {
+        write!(line, ", and {} more", items.len() - MAX_LIST_SHOWN).unwrap();
+    }
+    line
 }
 
 fn primary_language_evidence(kind: RepoKind) -> &'static str {
@@ -311,10 +382,23 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         .unwrap();
     }
 
-    // What the last agent here left for the next, early: it is
+    // What the last agent on this work left for the next, early: it is
     // the first thing to know on entering.
     if let Some(handover) = &packet.handover {
         write_handover(&mut output, handover);
+    }
+
+    // In the main working copy: the repository's works that have a handover
+    // or a session, wherever they are checked out.
+    if !packet.works.is_empty() {
+        write_h2(&mut output, "Works");
+        writeln!(
+            &mut output,
+            "Newest first: the branches of this repository with a handover or an open \
+             session, in any of its worktrees."
+        )
+        .unwrap();
+        crate::work::render_works(&mut output, &packet.works, packet.more_works, "");
     }
 
     // What this repository is part of, and what connects to it: durable
@@ -811,6 +895,8 @@ mod tests {
             default_budget: Some(4000),
             session: None,
             handover: None,
+            works: Vec::new(),
+            more_works: 0,
             finished_worktrees: Vec::new(),
             workspace: None,
         }
@@ -1008,7 +1094,7 @@ mod tests {
         let mut packet = packet();
         packet.git.untracked_files = vec![
             PathBuf::from(".sykli/receipt.json"),
-            PathBuf::from(".toimija/handover.json"),
+            PathBuf::from(".toimija/tmp/.gitignore"),
             PathBuf::from(".toimija/sessions/1-1/session.json"),
         ];
         packet.git.unstaged_files = vec![ChangedFile {

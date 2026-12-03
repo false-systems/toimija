@@ -20,7 +20,9 @@ fn top_level_help_describes_every_subcommand_and_no_other() {
         .success()
         .stdout(predicate::str::contains("Start an agent as a session"))
         .stdout(predicate::str::contains("Work out the packet and print it"))
-        .stdout(predicate::str::contains("List the sessions working here"))
+        .stdout(predicate::str::contains(
+            "List the sessions working on this repository, by work",
+        ))
         .stdout(predicate::str::contains(
             "Show what is cooking in this clone",
         ))

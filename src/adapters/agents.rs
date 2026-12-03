@@ -394,8 +394,8 @@ pub fn compose_outside_prompt(
         let mut prompt = format!(
             "You are in a toimija session in a workspace, a folder that holds repositories \
              ({}). It is not a Git repository, so the packet below is the workspace's: its \
-             repositories, their branches, open sessions and waiting handovers, read from \
-             files. Use these facts instead of repeating discovery. When work is assigned, \
+             repositories, their branches, and their works (branches) with an open session \
+             or a handover, read from files. Use these facts instead of repeating discovery. When work is assigned, \
              declare why you are here and what you will touch (`toimija intent \"<why>\" \
              --scope <path>`); `toimija sessions --outside-repos` lists you. With no concrete \
              task, acknowledge and wait. Once a repository is selected, run `toimija enter` \
@@ -752,7 +752,8 @@ mod tests {
     }
 
     /// vessa recognises a launch prompt by its fixed opening, inside a
-    /// repository and outside one: both stay word for word.
+    /// repository, outside one and in a workspace: all three stay word for
+    /// word, as vessa's own test pins them.
     #[test]
     fn the_launch_prompts_open_as_vessa_recognises_them() {
         let inside = compose_launch_prompt("claude", "packet", None, &no_config()).unwrap();
@@ -763,6 +764,20 @@ mod tests {
         let outside =
             compose_outside_prompt("claude", Path::new("/p"), None, None, &no_config()).unwrap();
         assert!(outside.starts_with("You are in a toimija session outside any Git repository ("));
+        let workspace = compose_outside_prompt(
+            "claude",
+            Path::new("/p"),
+            Some("# Toimija Workspace"),
+            None,
+            &no_config(),
+        )
+        .unwrap();
+        assert!(
+            workspace.starts_with(
+                "You are in a toimija session in a workspace, a folder that holds repositories ("
+            ),
+            "{workspace}"
+        );
     }
 
     #[test]

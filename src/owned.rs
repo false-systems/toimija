@@ -17,7 +17,9 @@
 //!   stats them (`git add --all`, so Sykli) never meets a temp file that the
 //!   rename is about to take away.
 //!
-//! Toimija writes no file outside `.toimija/`: the human-owned files at the
+//! The root these checks start from is the working copy, or for the
+//! handovers the clone's common git dir, which has a `.toimija/` of its own.
+//! Toimija writes no file outside a `.toimija/`: the human-owned files at the
 //! repository root (AGENTS.md, CLAUDE.md, hooks, settings) are never touched.
 
 use std::ffi::OsStr;

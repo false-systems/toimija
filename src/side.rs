@@ -7,12 +7,15 @@
 //! terminal beside it, so it takes clicks and the wheel; text in it is
 //! selected with Shift held.
 //!
-//! An idle tick starts no process. Each tick it reads a few file times for
-//! each repository shown; git and sykli are asked again only for a
-//! repository whose files moved, on `r`, and on a slow timer for uncommitted
-//! edits, which touch no file git keeps. The other tools are asked on a
-//! timer of their own, off the thread that draws: vessa for the agent
-//! sessions of the last day and ohjaa for its summary.
+//! A tick (every [`TICK`]) reads a few file times for each repository shown
+//! and starts no process. Every [`BUSY_RECHECK`] the view is built again:
+//! git and sykli are asked about a repository whose files moved, and on a
+//! timer for uncommitted edits, which touch no file git keeps:
+//! [`BUSY_RECHECK`] where a session is open or a gate runs,
+//! [`QUIET_RECHECK`] elsewhere. `git status` where the shell is runs every
+//! [`BUSY_RECHECK`] too. The other tools are asked every [`TOOLS_RECHECK`],
+//! off the thread that draws: vessa for the agent sessions of the last day,
+//! from the snapshot it has, and ohjaa for its summary.
 
 use std::collections::BTreeMap;
 use std::io::{IsTerminal as _, Write as _};
@@ -110,8 +113,8 @@ pub struct Memory {
 }
 
 /// The file times a view of these repositories rests on: the workspace
-/// file, and for each repository its git files, its sessions and its
-/// handover.
+/// file, and for each repository its git files, the sessions of each of its
+/// worktrees and the folder its clone keeps its handovers in.
 fn stamps(root: &Path, names: &[String]) -> Vec<Fingerprint> {
     let stamp = |path: PathBuf| {
         std::fs::metadata(path)
@@ -124,10 +127,18 @@ fn stamps(root: &Path, names: &[String]) -> Vec<Fingerprint> {
     for name in names {
         let dir = root.join(name);
         all.push(fingerprint(&dir));
-        all.push(Fingerprint(vec![
+        let common = common_dir(&git_dir(&dir));
+        let mut held = vec![
+            stamp(common.join(crate::work::HANDOVERS_DIR)),
             stamp(dir.join(".toimija/sessions")),
-            stamp(dir.join(".toimija/handover.json")),
-        ]));
+        ];
+        held.extend(
+            crate::work::checkouts(&common)
+                .0
+                .iter()
+                .map(|copy| stamp(copy.dir.join(".toimija/sessions"))),
+        );
+        all.push(Fingerprint(held));
     }
     all
 }
@@ -585,6 +596,17 @@ impl Pane {
         self.repositories.get(self.picked).map(String::as_str)
     }
 
+    /// The repository whose branches this view reads: the one it draws,
+    /// and in view 4, which draws none, the one picked, whose reviews and
+    /// gates say what needs a person.
+    fn graph_wanted(&self) -> Option<String> {
+        match &self.showing {
+            Showing::Projects | Showing::Agents => self.picked().map(str::to_string),
+            Showing::Graph(name) => Some(name.clone()),
+            Showing::Relations => None,
+        }
+    }
+
     #[cfg(unix)]
     fn press(&mut self, key: screen::Key) -> Asks {
         use screen::Key;
@@ -659,6 +681,23 @@ impl Pane {
     }
 }
 
+/// The keys a view names in its last row, each with what it does there.
+fn key_row(showing: &Showing) -> &'static [(&'static str, &'static str)] {
+    match showing {
+        Showing::Projects => &[
+            ("click", "pick"),
+            ("p", "project"),
+            ("r", "read"),
+            ("q", "quit"),
+        ],
+        // `p` steps through the projects in the first view only; elsewhere
+        // it goes back to it, as `1` does.
+        Showing::Relations | Showing::Agents | Showing::Graph(_) => {
+            &[("1", "back"), ("r", "read"), ("q", "quit")]
+        }
+    }
+}
+
 /// What was learned of one repository's branches: the graph or why it
 /// could not be read, the commits sykli counts each branch ahead of the
 /// base, and the working copies with the handover left in each.
@@ -683,18 +722,26 @@ impl Seen {
             gates.borrow_mut().insert(commit.to_string(), gate);
             proof
         };
-        let graph = crate::graph::build(
+        let mut graph = crate::graph::build(
             &crate::command::ProcessCommandRunner,
             dir,
             "origin/main",
             &prover,
         )
         .map_err(|error| format!("{error:#}"));
+        // One sykli process says how far ahead each branch is and what its
+        // landing waits for from a person.
+        let status = crate::graph::sykli_branch_status(dir);
+        if let Ok(graph) = &mut graph {
+            crate::graph::with_approvals(graph, &status, &|commit| {
+                crate::graph::carries_contract(dir, commit)
+            });
+        }
         Self {
             graph,
             gates: gates.into_inner(),
             at: Instant::now(),
-            ahead: ahead_by_branch(dir),
+            ahead: status.as_ref().map(ahead_from).unwrap_or_default(),
             committed: committed_by_branch(dir),
             copies: follow::working_copies(dir),
         }
@@ -706,22 +753,6 @@ impl Seen {
     fn gating(&self) -> bool {
         self.gates.values().any(|gate| gate.running.is_some())
     }
-}
-
-/// The commits each local branch is ahead of the base, from
-/// `sykli status --json`. A sykli that is absent or fails leaves it empty:
-/// no count is then shown, rather than a nought.
-fn ahead_by_branch(dir: &Path) -> std::collections::HashMap<String, u64> {
-    let Ok(output) = std::process::Command::new("sykli")
-        .args(["status", "--json"])
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return Default::default();
-    };
-    ahead_from(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// When each branch, local or fetched, last got a commit: one git process.
@@ -752,20 +783,74 @@ fn committed_from(refs: &str) -> std::collections::HashMap<String, u64> {
 }
 
 /// The files changed and not committed in the working copy at `top`, as
-/// `git status --porcelain` lists them.
-fn changed_in(top: &Path) -> Result<Vec<String>, String> {
-    use crate::command::CommandRunner as _;
-    let output = crate::command::ProcessCommandRunner
-        .run(top, "git", &["status", "--porcelain"])
+/// `git status --porcelain` lists them, every untracked file on its own as
+/// the packet counts them. Without Git's optional index-refresh lock, as
+/// `enter` and `graph` read: an agent committing there may hold it.
+fn changed_in(runner: &impl CommandRunner, top: &Path) -> Result<Vec<String>, String> {
+    let output = runner
+        .run(top, "git", &CHANGED_IN)
         .map_err(|error| format!("git could not be run: {error}"))?;
     if output.status != 0 {
         return Err(format!("git status failed (exit {})", output.status));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect())
+    Ok(work_lines(&output.stdout))
+}
+
+/// [`changed_in`]'s one process. `-z`: paths as they are, and a rename's
+/// two paths apart, so no file name can pass for a rename.
+const CHANGED_IN: [&str; 6] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain",
+    "--untracked-files=all",
+    "-z",
+    "--",
+];
+
+/// The entries of `git status --porcelain -z` output whose path is the
+/// repository's work, a line each as `--porcelain` without `-z` shows them
+/// (`XY path`, a rename `XY from -> to`): not Toimija's or sykli's own
+/// files, which the packet does not count either ([`crate::git::is_work`]).
+/// A rename is read by the path it now has.
+fn work_lines(porcelain: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut entries = porcelain
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty());
+    while let Some(entry) = entries.next() {
+        let entry = String::from_utf8_lossy(entry);
+        let status = entry.get(..2).unwrap_or_default();
+        let path = entry.get(3..).unwrap_or_default();
+        // A rename or a copy is followed by the path it came from.
+        let from = status
+            .contains(['R', 'C'])
+            .then(|| entries.next())
+            .flatten()
+            .map(|from| String::from_utf8_lossy(from).into_owned());
+        if !crate::git::is_work(Path::new(path)) {
+            continue;
+        }
+        let path = shown(path);
+        lines.push(match from {
+            Some(from) => format!("{status} {} -> {path}", shown(&from)),
+            None => format!("{status} {path}"),
+        });
+    }
+    lines
+}
+
+/// A file name as the pane shows it: each control character written as an
+/// escape (`\n`, `\u{1b}`), so a name can never act on the terminal.
+fn shown(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// `git status --porcelain` line by line, or why it could not be read.
@@ -806,10 +891,10 @@ fn project_of(members: &[(String, Vec<String>)], repository: &str) -> Option<Str
         .map(|(name, _)| name.clone())
 }
 
-fn ahead_from(status: &str) -> std::collections::HashMap<String, u64> {
-    let Ok(status) = serde_json::from_str::<serde_json::Value>(status) else {
-        return Default::default();
-    };
+/// The commits each local branch is ahead of the base, from
+/// `sykli status --json`. A sykli that is absent or fails gives none: no
+/// count is then shown, rather than a nought.
+fn ahead_from(status: &serde_json::Value) -> std::collections::HashMap<String, u64> {
     status
         .get("branches")
         .and_then(serde_json::Value::as_array)
@@ -919,6 +1004,21 @@ impl Scene<'_> {
         Some((name, seen.graph.as_ref().ok()?, &seen.gates))
     }
 
+    /// Why the graph of the repository picked, whose reviews and gates say
+    /// what needs a person, is not on hand: not asked yet, or not read.
+    /// `None` when it is, and when no repository is picked.
+    fn graph_gap(&self) -> Option<String> {
+        let name = self.pane.picked()?;
+        match self.graphs.get(name) {
+            None => Some(format!("asking for {name}'s branches…")),
+            Some((_, seen)) => seen
+                .graph
+                .as_ref()
+                .err()
+                .map(|why| format!("not read: {name}'s branches: {why}")),
+        }
+    }
+
     /// The agent sessions of the last day that work in one of these
     /// working copies, by the branch checked out there.
     fn agents_on(&self, copies: &[follow::WorkingCopy]) -> Vec<look::OnBranch> {
@@ -974,30 +1074,21 @@ impl Scene<'_> {
                         width,
                     ));
                 }
-                look::keys(&[
-                    ("click", "pick"),
-                    ("p", "project"),
-                    ("r", "read"),
-                    ("q", "quit"),
-                ])
+                look::keys(key_row(&self.pane.showing))
             }
             Showing::Relations => {
                 match self.view {
                     Some(Ok(view)) => body.extend(look::links(view, width)),
                     _ => body.extend(self.repositories()),
                 }
-                look::keys(&[
-                    ("1", "back"),
-                    ("p", "project"),
-                    ("r", "read"),
-                    ("q", "quit"),
-                ])
+                look::keys(key_row(&self.pane.showing))
             }
             Showing::Agents => {
                 body.extend(look::tiles(facts, self.pulse, width));
                 body.extend(look::needs_you(
                     self.seen_view(),
                     self.seen_graph(),
+                    self.graph_gap().as_deref(),
                     facts,
                     width,
                 ));
@@ -1011,9 +1102,9 @@ impl Scene<'_> {
                     width,
                 ));
                 body.extend(look::knowledge(facts, true, width));
-                look::keys(&[("1", "back"), ("r", "read"), ("q", "quit")])
+                look::keys(key_row(&self.pane.showing))
             }
-            Showing::Graph(_) => look::keys(&[("1", "back"), ("r", "read"), ("q", "quit")]),
+            Showing::Graph(_) => look::keys(key_row(&self.pane.showing)),
         };
         // The graph is on screen without a key. In the first view it is the
         // picked repository's and has the room between the repositories and
@@ -1250,7 +1341,10 @@ fn live(
                 if changing.is_none() && (due || stale) {
                     let top = here.top.clone();
                     changed_at = Some(Instant::now());
-                    changing = Some((top.clone(), Job::start(move || changed_in(&top))));
+                    changing = Some((
+                        top.clone(),
+                        Job::start(move || changed_in(&crate::command::ProcessCommandRunner, &top)),
+                    ));
                 }
             }
             None => changed = None,
@@ -1431,8 +1525,7 @@ fn live(
 
         // A graph whose repository's files moved is asked for again, one at
         // a time, on a thread of its own; the one on screen stays meanwhile.
-        let scene = scene!();
-        if let Some(name) = scene.graph_of() {
+        if let Some(name) = pane.graph_wanted() {
             let dir = root.join(&name);
             let files = fingerprint(&dir);
             // A graph with a gate running is read again soon, to follow the
@@ -1936,6 +2029,214 @@ fn applescript_string(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A path or pattern from a landing workflow or an approval reaches a
+    /// person or an agent only escaped: a filename with a newline and a
+    /// terminal escape is walked through the packet, the launch prompt,
+    /// the graph's text and side's NEEDS YOU, and forges no line and no
+    /// escape in any of them.
+    #[test]
+    fn a_control_character_path_forges_nothing_in_any_view() {
+        let forged = "docs/a\n## Forged\u{1b}[2J";
+        // `[` is refused in a pattern; another escape, then.
+        let pattern = "x\n## Forged pattern\u{1b}c";
+        let shown = |view: &str, text: &str| {
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("## Forged")),
+                "{view}: {text}"
+            );
+            assert!(!text.contains('\u{1b}'), "{view}: {text:?}");
+            assert!(text.contains("docs/a\\n## Forged"), "{view}: {text}");
+        };
+
+        // The packet, and the launch prompt that carries it.
+        let mut land = crate::land::Landing::read(Some(&serde_json::json!({
+            "person": ["docs/**", pattern],
+        })));
+        land.judge(vec![std::path::PathBuf::from(forged)], None);
+        let plan = crate::validate::ValidationPlan {
+            source: crate::validate::ValidationSource::Sykli,
+            gate: Some(crate::validate::DeclaredGate {
+                contract: "sykli.json".to_string(),
+                command: "sykli run".to_string(),
+                tasks: Vec::new(),
+                review: Some("sykli review".to_string()),
+                land: Some(land),
+            }),
+            focused: Vec::new(),
+            fast: Vec::new(),
+            strict: Vec::new(),
+            full: Vec::new(),
+            privileged: Vec::new(),
+            notes: Vec::new(),
+        };
+        let packet = crate::render::render_validation_plan(&plan);
+        shown("packet", &packet);
+        assert!(packet.contains("x\\n## Forged pattern"), "{packet}");
+        let prompt = crate::adapters::agents::compose_launch_prompt(
+            "claude",
+            &packet,
+            None,
+            &Default::default(),
+        )
+        .expect("claude takes a launch prompt");
+        shown("launch prompt", &prompt);
+
+        // The graph's text and side's NEEDS YOU, from what sykli says.
+        let graph = crate::graph::Graph {
+            schema: "toimija-graph.v1",
+            base: Some("origin/main".to_string()),
+            lines: vec![crate::graph::Line::Tip {
+                graph: "* ".to_string(),
+                tip: crate::graph::Tip {
+                    commit: "abcdef0123".to_string(),
+                    branches: vec!["feat/x".to_string()],
+                    subject: String::new(),
+                    proof: crate::graph::Proof::Passed,
+                    review: crate::graph::Review::None,
+                    sessions: Vec::new(),
+                    approval: Some(crate::graph::Approval {
+                        state: "needed".to_string(),
+                        waits: vec![forged.to_string()],
+                    }),
+                },
+            }],
+            warnings: Vec::new(),
+        };
+        shown("graph", &crate::graph::render_text(&graph));
+        let gates = std::collections::HashMap::new();
+        let card = look::needs_you(None, Some(("toimija", &graph, &gates)), None, None, 200)
+            .iter()
+            .map(look::Text::plain)
+            .collect::<Vec<_>>()
+            .join("\n");
+        shown("NEEDS YOU", &card);
+    }
+
+    /// Where the shell is, Toimija's and sykli's own files are not listed as
+    /// work not committed, as the packet does not count them: only
+    /// `.toimija/repo.yaml` is.
+    #[test]
+    fn here_lists_the_repository_s_work_and_not_tool_state() {
+        let porcelain = [
+            "?? .toimija/sessions/1-1/session.json",
+            "?? .sykli/r.json",
+            " M .toimija/repo.yaml",
+            " M src/side.rs",
+            "R  .sykli/new.rs",
+            "old.rs",
+            "R  src/b.rs",
+            ".sykli/a",
+            "?? a b/.toimija/x",
+            "?? .toimija.md",
+            "?? a -> .sykli/file",
+            "",
+        ]
+        .join("\0");
+        let porcelain = porcelain.as_bytes();
+        assert_eq!(
+            work_lines(porcelain),
+            [
+                " M .toimija/repo.yaml",
+                " M src/side.rs",
+                "R  .sykli/a -> src/b.rs",
+                "?? a b/.toimija/x",
+                "?? .toimija.md",
+                "?? a -> .sykli/file",
+            ]
+        );
+    }
+
+    /// A file name is shown, never obeyed: control characters in it (a
+    /// newline, an escape sequence) are written as escapes, so no name can
+    /// move the cursor, colour the pane or break its lines.
+    #[test]
+    fn here_shows_a_file_name_s_control_characters_as_escapes() {
+        let lines = work_lines(b"?? a\x1b[2Jb\nc\tz.rs\0R  new\x07.rs\0old\r.rs\0");
+        assert_eq!(
+            lines,
+            ["?? a\\u{1b}[2Jb\\nc\\tz.rs", "R  old\\r.rs -> new\\u{7}.rs"]
+        );
+        assert!(
+            lines.iter().all(|line| !line.chars().any(char::is_control)),
+            "{lines:?}"
+        );
+    }
+
+    /// HERE asks git as the packet does: every untracked file on its own, so
+    /// an untracked `.toimija/repo.yaml` is work though the rest of
+    /// `.toimija/` is not, and a file whose name holds ` -> ` is no rename.
+    #[test]
+    fn here_reads_git_as_the_packet_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(top)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HOME", top)
+                .status();
+            assert!(status.is_ok_and(|status| status.success()), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        for (path, text) in [
+            (".toimija/repo.yaml", "repo:\n  name: x\n"),
+            (".toimija/sessions/1-1/session.json", "{}"),
+            (".sykli/receipt.json", "{}"),
+            ("a -> .sykli/file", "an ordinary file"),
+        ] {
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), text).unwrap();
+        }
+        let mut lines = changed_in(&crate::command::ProcessCommandRunner, top).unwrap();
+        lines.sort();
+        assert_eq!(lines, ["?? .toimija/repo.yaml", "?? a -> .sykli/file"]);
+    }
+
+    /// The pane reads a working copy beside an agent that may be committing:
+    /// its `git status` must not take the index lock to refresh the index,
+    /// as `enter` and `graph` do not.
+    #[test]
+    fn the_changed_files_are_read_without_taking_an_optional_lock() {
+        struct Recording(std::cell::RefCell<Vec<Vec<String>>>);
+        impl CommandRunner for Recording {
+            fn run(
+                &self,
+                _cwd: &Path,
+                program: &str,
+                args: &[&str],
+            ) -> std::io::Result<crate::command::CommandOutput> {
+                let mut argv = vec![program.to_string()];
+                argv.extend(args.iter().map(|arg| arg.to_string()));
+                self.0.borrow_mut().push(argv);
+                Ok(crate::command::CommandOutput {
+                    status: 0,
+                    stdout: b" M src/main.rs\0".to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+        let runner = Recording(std::cell::RefCell::new(Vec::new()));
+        assert_eq!(
+            changed_in(&runner, Path::new("/w")),
+            Ok(vec![" M src/main.rs".to_string()])
+        );
+        assert_eq!(
+            runner.0.into_inner(),
+            [[
+                "git",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "-z",
+                "--"
+            ]]
+        );
+    }
+
     /// The claim the whole design rests on: while nothing moves, a tick asks
     /// git and sykli nothing.
     #[test]
@@ -1977,6 +2278,38 @@ mod tests {
         assert!(memory.moved(&root));
         look(&mut memory, &mut asked, start + TICK * 2);
         assert_eq!(asked.last().unwrap(), &["two"]);
+
+        // A handover left on a work, kept in the clone's common git dir, and
+        // a session opened in another worktree of the clone are both seen.
+        crate::work::write_handover(
+            &root.join("one/.git"),
+            &crate::work::Handover {
+                written_at: 1,
+                session: None,
+                branch: Some("main".to_string()),
+                head: None,
+                unfinished: None,
+                next: Some("seen".to_string()),
+                surprised: None,
+            },
+        )
+        .unwrap();
+        assert!(memory.moved(&root));
+        look(&mut memory, &mut asked, start + TICK * 2);
+        assert!(!memory.moved(&root));
+        let linked = root.join("one-linked");
+        std::fs::create_dir_all(root.join("one/.git/worktrees/linked")).unwrap();
+        std::fs::write(
+            root.join("one/.git/worktrees/linked/gitdir"),
+            format!("{}\n", linked.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(linked.join(".toimija")).unwrap();
+        look(&mut memory, &mut asked, start + TICK * 2);
+        assert!(!memory.moved(&root));
+        std::fs::create_dir_all(linked.join(".toimija/sessions/1-1")).unwrap();
+        assert!(memory.moved(&root));
+        look(&mut memory, &mut asked, start + TICK * 2);
 
         // Uncommitted edits touch no file git keeps, so a quiet repository
         // is still asked again after the slow timer.
@@ -2218,12 +2551,12 @@ mod tests {
             {"branch":"feat/one","ahead":3,"behind":0},
             {"branch":"main","ahead":0,"behind":2},
             {"branch":"odd"}]}"#;
-        let ahead = ahead_from(status);
+        let ahead = ahead_from(&serde_json::from_str(status).unwrap());
         assert_eq!(ahead.get("feat/one"), Some(&3));
         assert_eq!(ahead.get("main"), Some(&0));
         assert_eq!(ahead.get("odd"), None, "no count given is no count");
-        assert!(ahead_from("not json").is_empty());
-        assert!(ahead_from("").is_empty());
+        assert!(ahead_from(&serde_json::json!({})).is_empty());
+        assert!(ahead_from(&serde_json::json!({"branches": "odd"})).is_empty());
     }
 
     #[test]
@@ -2256,6 +2589,75 @@ mod tests {
             );
         }
         assert_eq!(erased, 6, "four rows from the top and the two at the foot");
+    }
+
+    /// Each key a view names in its last row does there what the row says.
+    #[test]
+    fn every_key_a_view_names_does_what_it_says_there() {
+        use screen::Key;
+        for showing in [
+            Showing::Projects,
+            Showing::Graph("one".to_string()),
+            Showing::Relations,
+            Showing::Agents,
+        ] {
+            for (key, what) in key_row(&showing) {
+                let mut pane = Pane {
+                    showing: showing.clone(),
+                    only: None,
+                    projects: vec!["a".to_string(), "b".to_string()],
+                    follows: true,
+                    repositories: vec!["one".to_string()],
+                    picked: 0,
+                    scroll: Default::default(),
+                };
+                let byte = key.as_bytes()[0];
+                match *what {
+                    // A click is placed by what was drawn.
+                    "pick" => continue,
+                    "back" => {
+                        assert_eq!(pane.press(Key::Char(byte)), Asks::Draw);
+                        assert_eq!(pane.showing, Showing::Projects, "{showing:?}");
+                    }
+                    "project" => {
+                        assert_eq!(pane.press(Key::Char(byte)), Asks::Draw);
+                        assert_eq!(pane.showing, showing, "{key} in {showing:?}");
+                        assert_eq!(pane.only.as_deref(), Some("a"), "{key} in {showing:?}");
+                    }
+                    "read" => assert_eq!(pane.press(Key::Char(byte)), Asks::Again),
+                    "quit" => assert_eq!(pane.press(Key::Char(byte)), Asks::Quit),
+                    other => panic!("{other} is not a known key's meaning"),
+                }
+            }
+        }
+    }
+
+    /// View 4 says what needs you in full, and the reviews and gates of the
+    /// picked repository's branches are part of it: it reads them, though
+    /// it does not draw them.
+    #[test]
+    fn the_view_of_what_needs_you_reads_the_picked_repository_s_branches() {
+        let pane = |showing: Showing| Pane {
+            showing,
+            only: None,
+            projects: Vec::new(),
+            follows: false,
+            repositories: vec!["one".to_string(), "two".to_string()],
+            picked: 1,
+            scroll: Default::default(),
+        };
+        assert_eq!(
+            pane(Showing::Projects).graph_wanted().as_deref(),
+            Some("two")
+        );
+        assert_eq!(pane(Showing::Agents).graph_wanted().as_deref(), Some("two"));
+        assert_eq!(
+            pane(Showing::Graph("one".to_string()))
+                .graph_wanted()
+                .as_deref(),
+            Some("one")
+        );
+        assert_eq!(pane(Showing::Relations).graph_wanted(), None);
     }
 
     #[test]
