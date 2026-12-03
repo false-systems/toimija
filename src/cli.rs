@@ -417,6 +417,10 @@ pub struct SideArgs {
     /// Toggle beside the focused Ghostty terminal from an external shortcut (macOS).
     #[arg(long, requires = "open")]
     pub focused: bool,
+    /// The project was inferred from the session that opened this pane, not
+    /// named by a person: a pane that follows a shell keeps following.
+    #[arg(long, hide = true)]
+    pub inferred_project: bool,
     /// Print the view once and exit, as when output is not a terminal.
     #[arg(long)]
     pub once: bool,
@@ -1478,16 +1482,19 @@ fn run_side(args: SideArgs) -> Result<i32> {
             Some(terminal) => (Some(terminal.tty), None),
             None => (crate::side::own_tty(), parent_shell()),
         };
-        // A project a session told us is named to the pane only when the pane
-        // cannot work it out itself: the Ghostty shortcut's pane runs without
-        // the session's environment. A pane opened from a shell recomputes it
-        // from that shell's environment and keeps following the shell.
-        let pane_project = if args.focused {
-            project.as_deref()
-        } else {
-            args.project.as_deref()
-        };
-        return match crate::side::opener(&exe, &cwd, pane_project, &env, tty.as_deref(), follow) {
+        // The pane cannot read the session itself: Ghostty starts it with its
+        // own environment. A project a session implied is told to it, marked
+        // as inferred so a pane following a shell keeps following.
+        let inferred = !args.focused && args.project.is_none() && project.is_some();
+        return match crate::side::opener_with(
+            &exe,
+            &cwd,
+            project.as_deref(),
+            inferred,
+            &env,
+            tty.as_deref(),
+            follow,
+        ) {
             Ok((program, arguments)) => {
                 let status = std::process::Command::new(&program)
                     .args(&arguments)
@@ -1513,6 +1520,7 @@ fn run_side(args: SideArgs) -> Result<i32> {
         &cwd,
         crate::side::Options {
             project,
+            inferred_project: args.inferred_project,
             once: args.once,
             width: args.width,
             fit: args.fit,

@@ -225,6 +225,10 @@ impl Memory {
 
 pub struct Options {
     pub project: Option<String>,
+    /// The project came from the session that opened the pane, not from a
+    /// person: a pane that follows a shell keeps following, with this project
+    /// where the shell is in no repository.
+    pub inferred_project: bool,
     pub once: bool,
     pub width: Option<usize>,
     /// Narrow this pane to [`PANE_COLUMNS`] first, where the terminal can be
@@ -1229,7 +1233,7 @@ fn live(
         showing: Showing::Projects,
         only,
         projects: members.iter().map(|(name, _)| name.clone()).collect(),
-        follows: options.project.is_none(),
+        follows: options.project.is_none() || options.inferred_project,
         repositories: Vec::new(),
         picked: 0,
         scroll: Default::default(),
@@ -1302,12 +1306,20 @@ fn live(
                 redraw = true;
                 changed_at = None;
                 // Without --project the project shown is the one the shell
-                // is working in, or all of them where it is in none.
-                pane.follows = options.project.is_none();
+                // is working in, or all of them where it is in none. A pane
+                // opened from a session at the workspace root keeps that
+                // session's project while the shell is in no repository.
+                pane.follows = options.project.is_none() || options.inferred_project;
                 if pane.follows {
                     let project = moved_to
                         .as_deref()
-                        .and_then(|name| project_of(&members, name));
+                        .and_then(|name| project_of(&members, name))
+                        .or_else(|| {
+                            options
+                                .inferred_project
+                                .then(|| options.project.clone())
+                                .flatten()
+                        });
                     if project != pane.only {
                         pane.only = project;
                         stale = true;
@@ -1858,10 +1870,26 @@ pub fn focused_ghostty() -> Result<FocusedTerminal> {
 
 /// How `side --open` would open the pane here, as a program and its
 /// arguments, or the reason it cannot.
+#[cfg(test)]
 pub fn opener(
     exe: &Path,
     cwd: &Path,
     project: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    tty: Option<&str>,
+    shell: Option<u32>,
+) -> std::result::Result<(String, Vec<String>), String> {
+    opener_with(exe, cwd, project, false, env, tty, shell)
+}
+
+/// As `opener` above, with `inferred` saying the project came from the
+/// session that opened the pane rather than from a person: the pane it starts
+/// is told so, and keeps following a shell, with that project as the fallback.
+pub fn opener_with(
+    exe: &Path,
+    cwd: &Path,
+    project: Option<&str>,
+    inferred: bool,
     env: &dyn Fn(&str) -> Option<String>,
     tty: Option<&str>,
     shell: Option<u32>,
@@ -1878,6 +1906,9 @@ pub fn opener(
         .map(|word| shell_quote(word))
         .collect::<Vec<_>>()
         .join(" ");
+    if inferred {
+        side.push("--inferred-project".to_string());
+    }
     if let Some(shell) = shell {
         side.push("--follow".to_string());
         side.push(shell.to_string());
@@ -2396,6 +2427,36 @@ mod tests {
         .unwrap_err();
         assert!(said.contains("/bin/toimija side\n"), "{said}");
         assert!(!said.contains("4242"), "{said}");
+    }
+
+    /// A project a session implied is told to the pane as inferred, so the
+    /// pane keeps following a shell; a project a person named is not.
+    #[test]
+    fn a_pane_is_told_when_its_project_was_inferred() {
+        let env = |name: &str| (name == "TMUX").then(|| "/tmp/tmux-1/default,1,0".to_string());
+        let said = |inferred| {
+            opener_with(
+                Path::new("/bin/toimija"),
+                Path::new("/work"),
+                Some("One"),
+                inferred,
+                &env,
+                None,
+                Some(4242),
+            )
+            .unwrap()
+            .1
+        };
+        assert!(
+            said(true)[1].contains("--project One --inferred-project --follow 4242"),
+            "{}",
+            said(true)[1]
+        );
+        assert!(
+            !said(false)[1].contains("--inferred-project"),
+            "{}",
+            said(false)[1]
+        );
     }
 
     #[test]
