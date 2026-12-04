@@ -408,11 +408,8 @@ fn repository(
             for reason in in_base.gaps() {
                 note("in-base work", reason.clone());
             }
-            let (works, more_works, more_in_base, unreadable) =
-                work::of_clone(report, common, &in_base);
-            for reason in unreadable {
-                note("handover", reason);
-            }
+            let (works, more_works, more_in_base) =
+                work::of_clone(report, common, &handovers, &in_base);
             let handover = work::git_dir_of(dir)
                 .and_then(|git_dir| work::branch_at(&git_dir))
                 .and_then(|branch| work::read_handover(common, &branch))

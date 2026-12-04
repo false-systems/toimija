@@ -435,7 +435,9 @@ pub fn base_report(
         base: Some(base.to_string()),
         ..BaseReport::default()
     };
-    let merged = format!("--merged={base}");
+    // A full ref, never a short name a tag called `main` could shadow.
+    let base_ref = full_base(common, base);
+    let merged = format!("--merged={base_ref}");
     match runner.run(
         dir,
         "git",
@@ -530,7 +532,7 @@ pub fn base_report(
                 let mut args = vec!["rev-list"];
                 args.extend(present.iter().map(String::as_str));
                 args.push("--not");
-                args.push(base);
+                args.push(&base_ref);
                 match runner.run(dir, "git", &args) {
                     Ok(output) if output.status == 0 => {
                         answered = true;
@@ -569,16 +571,16 @@ pub fn base_report(
 
 /// The works of a clone with a handover or an open session: open work first,
 /// newest first, then notes on branches already in base; at most [`SHOWN`]
-/// shown, how many of each are left, and the handovers that could not be
-/// read. The sessions are those of `report`, a clone's
-/// ([`crate::sessions::clone_report`]), in any of its worktrees; one opened
-/// outside any repository is on no work.
+/// shown and how many of each are left. The handovers are read once by the
+/// caller, so a note that cannot be read is named once. The sessions are
+/// those of `report`, a clone's ([`crate::sessions::clone_report`]), in any
+/// of its worktrees; one opened outside any repository is on no work.
 pub fn of_clone(
     report: &crate::sessions::SessionsReport,
     common: &Path,
+    handovers: &[(String, Handover)],
     base: &BaseReport,
-) -> (Vec<Work>, usize, usize, Vec<String>) {
-    let (handovers, unreadable) = handovers(common);
+) -> (Vec<Work>, usize, usize) {
     let sessions: Vec<(Option<String>, WorkSession)> = report
         .sessions
         .iter()
@@ -591,7 +593,7 @@ pub fn of_clone(
         )
         .map(|view| (view.work.clone(), session_of(view)))
         .collect();
-    let (mut shown, more_works, more_in_base) = works(&handovers, &sessions, base);
+    let (mut shown, more_works, more_in_base) = works(handovers, &sessions, base);
     // A work no session is on and no working copy has checked out (an
     // unborn branch has no ref yet) may be one whose branch was deleted.
     let checked_out: Vec<String> = checkouts(common)
@@ -621,7 +623,7 @@ pub fn of_clone(
             shown[at].branch_deleted = present == Some(false);
         }
     }
-    (shown, more_works, more_in_base, unreadable)
+    (shown, more_works, more_in_base)
 }
 
 /// A `packed-refs` larger than this is not read: a branch it might hold is
@@ -843,6 +845,27 @@ pub fn default_branch(common: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The full ref `base` names, so git never resolves a short name to a tag
+/// first: `origin/main` -> `refs/remotes/origin/main`, `main` ->
+/// `refs/heads/main`. A name the files do not settle is passed as it is and
+/// a command that cannot resolve it is a gap, never a claim.
+fn full_base(common: &Path, base: &str) -> String {
+    if base.starts_with("refs/") {
+        return base.to_string();
+    }
+    if let Some((remote, branch)) = base.split_once('/') {
+        let remote_ref = format!("refs/remotes/{remote}/{branch}");
+        if ref_present(common, &remote_ref) == Some(true) {
+            return remote_ref;
+        }
+    }
+    let local = format!("refs/heads/{base}");
+    if ref_present(common, &local) == Some(true) {
+        return local;
+    }
+    base.to_string()
 }
 
 /// A full ref without `refs/heads/` or `refs/remotes/` (`origin/main`).
@@ -1665,6 +1688,34 @@ mod tests {
             1,
             "one rev-list for all three gone branches: {calls:?}"
         );
+    }
+
+    /// A short base name can be shadowed by a tag of the same name; the
+    /// commands must carry the resolved ref.
+    #[test]
+    fn the_base_is_passed_as_a_full_ref() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        fs::write(common.join("refs/heads/main"), OID).unwrap();
+        let head = "9".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+        };
+        let _ = base_report(&runner, temp.path(), &common, "main", &handovers);
+        let calls = runner.calls.borrow();
+        assert_eq!(calls[0][0], "for-each-ref", "{calls:?}");
+        assert_eq!(calls[0][1], "--merged=refs/heads/main", "{calls:?}");
+        let rev_list = calls
+            .iter()
+            .find(|call| call[0] == "rev-list")
+            .expect("a rev-list");
+        assert_eq!(rev_list.last().map(String::as_str), Some("refs/heads/main"));
     }
 
     #[test]

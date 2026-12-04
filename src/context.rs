@@ -224,7 +224,12 @@ pub fn work_out(
     let mut packet =
         compile_packet(&collected, for_diff).context("failed to work out the packet")?;
     let common = worktree.common_dir.as_deref();
-    let handovers = common.map(crate::work::handovers).unwrap_or_default().0;
+    let (handovers, unreadable) = common.map(crate::work::handovers).unwrap_or_default();
+    for reason in unreadable {
+        packet
+            .warnings
+            .push(format!("works: handover unreadable: {reason}"));
+    }
     if let (Some(common), Some(branch)) = (common, packet.git.branch.as_deref()) {
         packet.handover = crate::work::read_handover(common, branch);
     }
@@ -281,18 +286,13 @@ pub fn work_out(
         );
     }
     if let (Some(common), Some(sessions)) = (main_copy, sessions.as_ref()) {
-        let (works, more_works, more_in_base, unreadable) =
-            crate::work::of_clone(sessions, common, &in_base);
+        let (works, more_works, more_in_base) =
+            crate::work::of_clone(sessions, common, &handovers, &in_base);
         packet.works = works;
         packet.more_works = more_works;
         packet.more_in_base = more_in_base;
         if let Some(reason) = sessions.coverage.reason.as_deref() {
             packet.warnings.push(format!("works: {reason}"));
-        }
-        for unreadable in unreadable {
-            packet
-                .warnings
-                .push(format!("works: handover unreadable: {unreadable}"));
         }
     }
     let finished = crate::worktrees::find(runner, worktree, || {
