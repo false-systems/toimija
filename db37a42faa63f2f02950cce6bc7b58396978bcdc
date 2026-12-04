@@ -1,0 +1,34 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "db37a42faa63f2f02950cce6bc7b58396978bcdc",
+  "head": "ae97ebc811aeaa62c263eaa6cd65817c503ef719",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`src/work.rs:868` — The short-name fallback leaves the earlier tag-shadowing finding unresolved for reftable repositories, where ref-file checks cannot identify the branch and Git can resolve `main` to a same-named tag and mark open work as already in base."
+    },
+    {
+      "level": "look",
+      "text": "`src/work.rs:424` — The function documentation still says deleted heads are checked one at a time with `merge-base`, although the implementation batches them through `cat-file` and `rev-list`."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796351145,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "462885a67cc57e7e1bc32b9e4aad9e62da5c2f3d"
+}
