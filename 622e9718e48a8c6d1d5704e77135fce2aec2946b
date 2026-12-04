@@ -1,0 +1,34 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "622e9718e48a8c6d1d5704e77135fce2aec2946b",
+  "head": "ad0f7a8905f0bbb29e94d39b621997ba7e310149",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`src/work.rs:480` In reftable clones, a deleted branch’s handover still counts as open even when its recorded tip is in base, though the packet now reports the uncertainty."
+    },
+    {
+      "level": "look",
+      "text": "`src/context.rs:268` A repository packet repeats default-branch discovery when the ref files cannot name the base, adding up to four Git processes after the Git section already found it."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796379765,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "d5a3e1cfe6712d6d76bff86a55a9f79aa5a733a4"
+}
