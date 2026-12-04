@@ -405,14 +405,15 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
                     .iter()
                     .any(|work| work.branch.as_deref() == Some(branch) && !work.sessions.is_empty())
             });
-        if session_on_branch {
-            said.push_str(" A session is on it.");
-        } else if packet.git.dirty {
-            said.push_str(" This worktree has uncommitted changes.");
-        } else {
+        match (session_on_branch, packet.git.dirty) {
+            (true, true) => {
+                said.push_str(" A session is on it; this worktree has uncommitted changes.")
+            }
+            (true, false) => said.push_str(" A session is on it."),
+            (false, true) => said.push_str(" This worktree has uncommitted changes."),
             // Another session may be on it in a terminal this packet cannot
             // see, so this names committed work, never "no work at all".
-            said.push_str(" No committed work is here to continue.");
+            (false, false) => said.push_str(" No committed work is here to continue."),
         }
         writeln!(&mut output, "{said}").unwrap();
     }
@@ -976,8 +977,14 @@ mod tests {
         }];
         let rendered = render_context_markdown(&with_session, 4000);
         assert!(rendered.contains("A session is on it."), "{rendered}");
+        assert!(!rendered.contains("uncommitted changes"), "{rendered}");
+
+        // A session and uncommitted work are both named: one does not hide
+        // the other.
+        with_session.git.dirty = true;
+        let rendered = render_context_markdown(&with_session, 4000);
         assert!(
-            !rendered.contains("uncommitted changes are the only work here"),
+            rendered.contains("A session is on it; this worktree has uncommitted changes."),
             "{rendered}"
         );
     }
