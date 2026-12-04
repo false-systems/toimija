@@ -288,8 +288,9 @@ and conflicted files apart, and `--budget` caps the Markdown.
   `in_base` (`base`, `tip`) where the branch is in base, and counts the rest
   under `more_works` (open) and `more_in_base`.
 - **How "in base" is known**: one `git for-each-ref --merged=<default
-  branch>` per clone with a work, and one `git rev-list` where a handover's
-  branch was deleted (all such heads in one process, never one per branch).
+  branch>` per clone with a work, and one `git cat-file` plus one `git rev-list`
+  where a handover's branch was deleted (all such heads in one process, never
+  one per branch).
   The default branch is
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
   `master`, read from the ref files. No network call, and no fetch: a merge
@@ -1022,7 +1023,8 @@ What it holds:
 
 The packet is built by reading files. A repository with no work costs no git
 process; one with a work starts a single `git for-each-ref --merged=<default
-branch>`, and one `git rev-list` when a handover's branch was deleted, so a
+branch>`, and one `git cat-file` and one `git rev-list` when a handover's
+branch was deleted, so a
 note on a branch the default branch already contains is told apart from open
 work. The one other git process `enter` starts here is the question every
 command asks first: is this folder inside a repository? A repository whose

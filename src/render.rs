@@ -398,7 +398,14 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         let at = short_oid(&in_base.tip);
         let mut said =
             format!("- already in {base} at {at}: the branch adds no commits of its own.");
-        if packet.session.is_some() {
+        let session_on_branch = packet.session.is_some()
+            || packet.git.branch.as_deref().is_some_and(|branch| {
+                packet
+                    .works
+                    .iter()
+                    .any(|work| work.branch.as_deref() == Some(branch) && !work.sessions.is_empty())
+            });
+        if session_on_branch {
             said.push_str(" A session is on it.");
         } else if packet.git.dirty {
             said.push_str(" Its uncommitted changes are the only work here.");
@@ -942,6 +949,37 @@ mod tests {
         assert!(rendered.contains("## Validation plan"));
         // Repo-level packets carry no session identity.
         assert!(!rendered.contains("## Session"));
+    }
+
+    #[test]
+    fn branch_state_names_a_session_the_works_already_list() {
+        let mut with_session = packet();
+        with_session.git.branch = Some("fix/x".to_string());
+        with_session.in_base = Some(crate::work::InBase {
+            base: "origin/main".to_string(),
+            tip: "a".repeat(40),
+        });
+        with_session.works = vec![crate::work::Work {
+            branch: Some("fix/x".to_string()),
+            at: 0,
+            sessions: vec![crate::work::WorkSession {
+                id: "1-1".to_string(),
+                agent: "codex".to_string(),
+                liveness: "live".to_string(),
+                intent: None,
+                scope: Vec::new(),
+                seen_at: 0,
+            }],
+            handover: None,
+            branch_deleted: false,
+            in_base: None,
+        }];
+        let rendered = render_context_markdown(&with_session, 4000);
+        assert!(rendered.contains("A session is on it."), "{rendered}");
+        assert!(
+            !rendered.contains("uncommitted changes are the only work here"),
+            "{rendered}"
+        );
     }
 
     #[test]

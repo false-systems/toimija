@@ -42,6 +42,22 @@ pub trait CommandRunner {
             ))
         }
     }
+
+    /// Run with `input` on standard input. A runner that cannot feed a
+    /// process says so; no caller assumes it can.
+    fn run_with_stdin(
+        &self,
+        cwd: &Path,
+        program: &str,
+        args: &[&str],
+        input: &[u8],
+    ) -> std::io::Result<CommandOutput> {
+        let _ = (cwd, program, args, input);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "command runner does not support standard input",
+        ))
+    }
 }
 
 /// Git resolves the repository from these environment variables *before* it
@@ -107,6 +123,53 @@ impl CommandRunner for ProcessCommandRunner {
         scrub_git_location_env(&mut command);
         command.envs(env.iter().copied());
         let output = command.output()?;
+        let status = output.status.code().unwrap_or(-1);
+        debug!(
+            event = "toimija.git.command.finish",
+            command = program,
+            args = ?args,
+            cwd = %cwd.display(),
+            exit_status = status,
+            duration_ms = started.elapsed().as_millis() as u64,
+            stdout_bytes = output.stdout.len(),
+            stderr_bytes = output.stderr.len()
+        );
+        Ok(CommandOutput {
+            status,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+
+    fn run_with_stdin(
+        &self,
+        cwd: &Path,
+        program: &str,
+        args: &[&str],
+        input: &[u8],
+    ) -> std::io::Result<CommandOutput> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+
+        let started = Instant::now();
+        debug!(
+            event = "toimija.git.command.start",
+            command = program,
+            args = ?args,
+            cwd = %cwd.display()
+        );
+        let mut command = Command::new(program);
+        command.args(args).current_dir(cwd);
+        scrub_git_location_env(&mut command);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input)?;
+        }
+        let output = child.wait_with_output()?;
         let status = output.status.code().unwrap_or(-1);
         debug!(
             event = "toimija.git.command.finish",

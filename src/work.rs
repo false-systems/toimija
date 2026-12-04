@@ -11,7 +11,8 @@
 //! has checked out is read from its `HEAD` file. Files answer everything
 //! except one question: whether a branch's commits are already in the default
 //! branch. That is one `git for-each-ref` per clone with a work, and one
-//! `git rev-list` where a handover's branch was deleted, so a note on a merged
+//! `git cat-file` plus one `git rev-list` where a handover's branch was deleted,
+//! so a note on a merged
 //! branch is never shown as open work and never hides work that is.
 
 use std::collections::BTreeMap;
@@ -488,41 +489,77 @@ pub fn base_report(
         })
         .collect();
     if !gone.is_empty() {
-        let mut args = vec!["rev-list"];
-        args.extend(gone.iter().map(|(_, head)| *head));
-        args.push("--not");
-        args.push(base);
-        let batch = runner.run(dir, "git", &args);
-        if let Ok(output) = &batch
-            && output.status == 0
-        {
-            let lacking: std::collections::BTreeSet<String> = output
-                .stdout_lossy()
-                .lines()
-                .map(|line| line.trim().to_string())
-                .collect();
-            for (branch, head) in gone {
-                if !lacking.contains(head) {
-                    report.in_base.insert(branch.to_string(), head.to_string());
+        // A recorded head may be gone from the object store (a pruned
+        // commit). One `cat-file` names the heads that are still there, so
+        // the one `rev-list` can never be failed by a single loss: every
+        // lost head is a gap, never a quiet "open".
+        let input: String = gone.iter().map(|(_, head)| format!("{head}\n")).collect();
+        let looked_up = match runner.run_with_stdin(
+            dir,
+            "git",
+            &["cat-file", "--batch-check=%(objectname)"],
+            input.as_bytes(),
+        ) {
+            Ok(output) if output.status == 0 => {
+                let mut present = std::collections::BTreeSet::new();
+                let mut missing = std::collections::BTreeSet::new();
+                for line in output.stdout_lossy().lines().map(str::trim) {
+                    if let Some(head) = line.strip_suffix(" missing") {
+                        missing.insert(head.to_string());
+                    } else if !line.is_empty() {
+                        present.insert(line.to_string());
+                    }
+                }
+                Some((present, missing))
+            }
+            Ok(output) => {
+                report
+                    .gaps
+                    .push(format!("git cat-file: {}", output.stderr_lossy().trim()));
+                None
+            }
+            Err(error) => {
+                report.gaps.push(format!("git cat-file: {error}"));
+                None
+            }
+        };
+        if let Some((present, missing)) = looked_up {
+            let mut lacking = std::collections::BTreeSet::new();
+            let mut answered = present.is_empty();
+            if !present.is_empty() {
+                let mut args = vec!["rev-list"];
+                args.extend(present.iter().map(String::as_str));
+                args.push("--not");
+                args.push(base);
+                match runner.run(dir, "git", &args) {
+                    Ok(output) if output.status == 0 => {
+                        answered = true;
+                        lacking.extend(
+                            output
+                                .stdout_lossy()
+                                .lines()
+                                .map(str::trim)
+                                .filter(|line| !line.is_empty())
+                                .map(str::to_string),
+                        );
+                    }
+                    Ok(output) => report
+                        .gaps
+                        .push(format!("git rev-list: {}", output.stderr_lossy().trim())),
+                    Err(error) => report.gaps.push(format!("git rev-list: {error}")),
                 }
             }
-        } else {
-            // One recorded head may be gone from the object store (a pruned
-            // commit). Ask each alone so one loss cannot hide the others; a
-            // head that still cannot be answered is a gap.
             for (branch, head) in gone {
-                match runner.run(dir, "git", &["merge-base", "--is-ancestor", head, base]) {
-                    Ok(output) if output.status == 0 => {
-                        report.in_base.insert(branch.to_string(), head.to_string());
-                    }
-                    Ok(output) if output.status == 1 => {}
-                    Ok(output) => report.gaps.push(format!(
-                        "git merge-base --is-ancestor {head}: {}",
-                        output.stderr_lossy().trim()
-                    )),
-                    Err(error) => report
-                        .gaps
-                        .push(format!("git merge-base --is-ancestor {head}: {error}")),
+                if missing.contains(head) {
+                    report.gaps.push(format!(
+                        "the recorded head of {branch} ({head}) is gone from the object store"
+                    ));
+                } else if !present.contains(head) {
+                    report.gaps.push(format!(
+                        "the recorded head of {branch} ({head}) could not be read"
+                    ));
+                } else if answered && !lacking.contains(head) {
+                    report.in_base.insert(branch.to_string(), head.to_string());
                 }
             }
         }
@@ -1510,8 +1547,8 @@ mod tests {
         merged: String,
         lacking: String,
         rev_status: i32,
-        /// What a per-head `merge-base --is-ancestor` answers, by head.
-        ancestors: Vec<(String, i32)>,
+        /// Heads `cat-file` reports as gone from the object store.
+        missing_heads: Vec<String>,
     }
 
     impl CommandRunner for MergedThenRevList {
@@ -1527,23 +1564,6 @@ mod tests {
                 .push(args.iter().map(|arg| arg.to_string()).collect());
             let (status, stdout, stderr) = if args.first() == Some(&"for-each-ref") {
                 (0, self.merged.clone().into_bytes(), Vec::new())
-            } else if args.first() == Some(&"merge-base") {
-                let head = args.get(2).copied().unwrap_or("");
-                let status = self
-                    .ancestors
-                    .iter()
-                    .find(|(asked, _)| asked == head)
-                    .map(|(_, status)| *status)
-                    .unwrap_or(128);
-                (
-                    status,
-                    Vec::new(),
-                    if status == 0 {
-                        Vec::new()
-                    } else {
-                        b"fatal: bad object".to_vec()
-                    },
-                )
             } else {
                 (
                     self.rev_status,
@@ -1559,6 +1579,33 @@ mod tests {
                 status,
                 stdout,
                 stderr,
+            })
+        }
+
+        fn run_with_stdin(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+            input: &[u8],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            assert_eq!(args.first(), Some(&"cat-file"));
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| arg.to_string()).collect());
+            let mut stdout = String::new();
+            for head in String::from_utf8_lossy(input).lines() {
+                if self.missing_heads.iter().any(|gone| gone == head) {
+                    writeln!(stdout, "{head} missing").unwrap();
+                } else {
+                    writeln!(stdout, "{head}").unwrap();
+                }
+            }
+            Ok(crate::command::CommandOutput {
+                status: 0,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
             })
         }
     }
@@ -1587,7 +1634,7 @@ mod tests {
             merged: format!("refs/heads/main\0{OID}\n"),
             lacking: format!("{open}\n{also_open}\n"),
             rev_status: 0,
-            ancestors: Vec::new(),
+            missing_heads: Vec::new(),
         };
         let report = base_report(&runner, temp.path(), &common, "main", &handovers);
         assert_eq!(
@@ -1628,7 +1675,7 @@ mod tests {
             merged: format!("refs/heads/main\0{OID}\n"),
             lacking: String::new(),
             rev_status: 128,
-            ancestors: Vec::new(),
+            missing_heads: Vec::new(),
         };
         let report = base_report(&runner, temp.path(), &common, "main", &handovers);
         assert_eq!(report.get("gone/x"), None);
@@ -1636,7 +1683,7 @@ mod tests {
             report
                 .gaps()
                 .iter()
-                .any(|gap| gap.starts_with("git merge-base --is-ancestor")),
+                .any(|gap| gap.starts_with("git rev-list")),
             "{:?}",
             report.gaps()
         );
@@ -1659,8 +1706,8 @@ mod tests {
             calls: std::cell::RefCell::new(Vec::new()),
             merged: format!("refs/heads/main\0{OID}\n"),
             lacking: String::new(),
-            rev_status: 128,
-            ancestors: vec![(in_base.clone(), 0), (pruned.clone(), 128)],
+            rev_status: 0,
+            missing_heads: vec![pruned.clone()],
         };
         let report = base_report(&runner, temp.path(), &common, "main", &handovers);
         assert_eq!(
@@ -1673,5 +1720,20 @@ mod tests {
         assert_eq!(report.get("gone/pruned"), None);
         assert_eq!(report.gaps().len(), 1, "{:?}", report.gaps());
         assert!(report.gaps()[0].contains(&pruned), "{:?}", report.gaps());
+        let calls = runner.calls.borrow();
+        assert_eq!(
+            calls.iter().filter(|call| call[0] == "cat-file").count(),
+            1,
+            "one cat-file names the heads that are still there: {calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|call| call[0] == "rev-list").count(),
+            1,
+            "one rev-list, even with a pruned head: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call[0] == "merge-base"),
+            "{calls:?}"
+        );
     }
 }
