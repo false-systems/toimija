@@ -13,7 +13,9 @@ mod common;
 use common::{git_available, run_git};
 
 fn init_git_repo(path: &Path) {
-    run_git(path, &["init"]);
+    // Named, not the machine's default: the runner's `init.defaultBranch`
+    // may be `master` where this suite writes `main`.
+    run_git(path, &["init", "-b", "main"]);
     run_git(path, &["config", "user.email", "toimija@example.invalid"]);
     run_git(path, &["config", "user.name", "Toimija Test"]);
     fs::write(path.join("README.md"), "# Demo\n").unwrap();
