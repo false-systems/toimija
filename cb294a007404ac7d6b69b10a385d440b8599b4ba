@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "cb294a007404ac7d6b69b10a385d440b8599b4ba",
+  "head": "2ac8242be55653102f94e789f61dc6320bbcb920",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`tests/cli_enter.rs:344` — The reftable test creates a `main` branch, so it misses the regression case where a `main` tag must be skipped and `master` selected."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796352416,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "81c87f6d8261c67e610dc947e3edc8cd1cf56d3e"
+}
