@@ -1,0 +1,49 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "b6ce079dd2f1a51440261996f31d964aeb1b6d53",
+  "head": "db5d220fd7de892229362155f195919fcd4f18b2",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "`src/render.rs:398` tells the agent to start new work elsewhere whenever HEAD is in base, even when the current branch has staged or unstaged changes to continue."
+    },
+    {
+      "level": "blocking",
+      "text": "`src/work.rs:873` says there is no work to continue on a branch with an open session, contradicting the work list’s rule that a session keeps the branch open."
+    },
+    {
+      "level": "blocking",
+      "text": "`src/work.rs:481` starts a Git process for every deleted branch with a recorded head, breaking the workspace’s one-process-per-repository boundary in ordinary clones that retain handovers after branch deletion."
+    },
+    {
+      "level": "blocking",
+      "text": "`AGENTS.md:15` changes the workspace’s Git process boundary without updating `.toimija/repo.yaml:35`, which still promises no Git process per repository."
+    },
+    {
+      "level": "look",
+      "text": "`src/work.rs:481` silently treats an ancestry check failure as open work when a deleted branch’s recorded commit is unavailable, leaving out the read gap promised by the packet."
+    },
+    {
+      "level": "look",
+      "text": "`src/workspace.rs:392` uses different default-branch discovery from `enter` inside a repository, so a clone with a single remote named `upstream` can be compared against local `main` in the workspace and `upstream/main` inside the repository."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796349308,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  }
+}
