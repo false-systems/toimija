@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "6d7af0333a244cd8f2266095aab3ef95df1511c7",
+  "head": "679d4a21de0852ea92f4c538f12dede14d317963",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`src/render.rs:411` — Branch state can still say uncommitted changes are the only work when a session is active, because it checks only the caller’s session and the three displayed Works entries, which are absent in linked worktrees."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796350538,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "1c3bac4069a155e45176f5f3919ad27db4dcc7e8"
+}
