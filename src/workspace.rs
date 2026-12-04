@@ -402,7 +402,7 @@ fn repository(
                 base
             };
             let in_base = base
-                .as_deref()
+                .as_ref()
                 .map(|base| work::base_report(runner, dir, common, base, &handovers))
                 .unwrap_or_default();
             for reason in in_base.gaps() {

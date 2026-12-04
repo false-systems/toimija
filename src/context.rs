@@ -259,16 +259,18 @@ pub fn work_out(
                 .any(|other| other.found == crate::sessions::Found::Worktree)
     });
     let has_works = main_copy.is_some() && (!handovers.is_empty() || has_sessions);
-    let base = packet.git.base.clone();
+    // The same file-based default branch the workspace uses, with its full
+    // ref; `packet.git.base` is only what the Git section shows.
+    let base = common.and_then(crate::work::default_branch);
     let branch = packet.git.branch.clone();
-    let on_trunk = match (base.as_deref(), branch.as_deref()) {
-        (Some(base), Some(branch)) => base.trim_start_matches("origin/") == branch,
+    let on_trunk = match (&base, branch.as_deref()) {
+        (Some(base), Some(branch)) => base.local_name() == branch,
         _ => false,
     };
     let mut in_base = crate::work::BaseReport::default();
     if let (Some(common), Some(base)) = (
         common,
-        base.as_deref()
+        base.as_ref()
             .filter(|_| has_works || (branch.is_some() && !on_trunk)),
     ) {
         in_base = crate::work::base_report(runner, &worktree.root, common, base, &handovers);

@@ -295,10 +295,11 @@ and conflicted files apart, and `--budget` caps the Markdown.
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
   `master`, read from the ref files. No network call, and no fetch: a merge
   that has not been fetched yet is not claimed. Git runs with
-  `GIT_NO_LAZY_FETCH=1`, so a partial clone cannot fetch a missing object
-  either. A squash merge leaves the branch's own commits outside the default
-  branch, so it is shown as open until something proves otherwise; toimija
-  claims only what it can prove.
+  `GIT_NO_LAZY_FETCH=1`; in a partial clone a deleted branch's recorded head
+  is not looked up at all, and the gap is named, so no lazy fetch can reach
+  the network. A squash merge leaves the branch's own commits outside the
+  default branch, so it is shown as open until something proves otherwise;
+  toimija claims only what it can prove.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
   workset is allowed when a concrete dependency needs it, and is declared

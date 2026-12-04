@@ -429,16 +429,15 @@ pub fn base_report(
     runner: &dyn CommandRunner,
     dir: &Path,
     common: &Path,
-    base: &str,
+    base: &DefaultBranch,
     handovers: &[(String, Handover)],
 ) -> BaseReport {
     let mut report = BaseReport {
-        base: Some(base.to_string()),
+        base: Some(base.name.clone()),
         ..BaseReport::default()
     };
-    // A full ref, never a short name a tag called `main` could shadow.
-    let base_ref = full_base(base);
-    let merged = format!("--merged={base_ref}");
+    // The full ref, never a short name a tag called `main` could shadow.
+    let merged = format!("--merged={}", base.full);
     match runner.run(
         dir,
         "git",
@@ -492,77 +491,88 @@ pub fn base_report(
         })
         .collect();
     if !gone.is_empty() {
-        // A recorded head may be gone from the object store (a pruned
-        // commit). One `cat-file` names the heads that are still there, so
-        // the one `rev-list` can never be failed by a single loss: every
-        // lost head is a gap, never a quiet "open".
-        let input: String = gone.iter().map(|(_, head)| format!("{head}\n")).collect();
-        let looked_up = match runner.run_with_stdin(
-            dir,
-            "git",
-            &["cat-file", "--batch-check=%(objectname)"],
-            input.as_bytes(),
-        ) {
-            Ok(output) if output.status == 0 => {
-                let mut present = std::collections::BTreeSet::new();
-                let mut missing = std::collections::BTreeSet::new();
-                for line in output.stdout_lossy().lines().map(str::trim) {
-                    if let Some(head) = line.strip_suffix(" missing") {
-                        missing.insert(head.to_string());
-                    } else if !line.is_empty() {
-                        present.insert(line.to_string());
-                    }
-                }
-                Some((present, missing))
-            }
-            Ok(output) => {
-                report
-                    .gaps
-                    .push(format!("git cat-file: {}", output.stderr_lossy().trim()));
-                None
-            }
-            Err(error) => {
-                report.gaps.push(format!("git cat-file: {error}"));
-                None
-            }
-        };
-        if let Some((present, missing)) = looked_up {
-            let mut lacking = std::collections::BTreeSet::new();
-            let mut answered = present.is_empty();
-            if !present.is_empty() {
-                let mut args = vec!["rev-list"];
-                args.extend(present.iter().map(String::as_str));
-                args.push("--not");
-                args.push(&base_ref);
-                match runner.run(dir, "git", &args) {
-                    Ok(output) if output.status == 0 => {
-                        answered = true;
-                        lacking.extend(
-                            output
-                                .stdout_lossy()
-                                .lines()
-                                .map(str::trim)
-                                .filter(|line| !line.is_empty())
-                                .map(str::to_string),
-                        );
-                    }
-                    Ok(output) => report
-                        .gaps
-                        .push(format!("git rev-list: {}", output.stderr_lossy().trim())),
-                    Err(error) => report.gaps.push(format!("git rev-list: {error}")),
-                }
-            }
+        if partial_clone(common) {
+            // A partial clone may fetch a missing object, which is a network
+            // call Toimija refuses to make. Nothing is claimed either way.
             for (branch, head) in gone {
-                if missing.contains(head) {
-                    report.gaps.push(format!(
-                        "the recorded head of {branch} ({head}) is gone from the object store"
-                    ));
-                } else if !present.contains(head) {
-                    report.gaps.push(format!(
-                        "the recorded head of {branch} ({head}) could not be read"
-                    ));
-                } else if answered && !lacking.contains(head) {
-                    report.in_base.insert(branch.to_string(), head.to_string());
+                report.gaps.push(format!(
+                    "the recorded head of {branch} ({head}) is not looked up: a partial clone \
+                     could fetch it"
+                ));
+            }
+        } else {
+            // A recorded head may be gone from the object store (a pruned
+            // commit). One `cat-file` names the heads that are still there, so
+            // the one `rev-list` can never be failed by a single loss: every
+            // lost head is a gap, never a quiet "open".
+            let input: String = gone.iter().map(|(_, head)| format!("{head}\n")).collect();
+            let looked_up = match runner.run_with_stdin(
+                dir,
+                "git",
+                &["cat-file", "--batch-check=%(objectname)"],
+                input.as_bytes(),
+            ) {
+                Ok(output) if output.status == 0 => {
+                    let mut present = std::collections::BTreeSet::new();
+                    let mut missing = std::collections::BTreeSet::new();
+                    for line in output.stdout_lossy().lines().map(str::trim) {
+                        if let Some(head) = line.strip_suffix(" missing") {
+                            missing.insert(head.to_string());
+                        } else if !line.is_empty() {
+                            present.insert(line.to_string());
+                        }
+                    }
+                    Some((present, missing))
+                }
+                Ok(output) => {
+                    report
+                        .gaps
+                        .push(format!("git cat-file: {}", output.stderr_lossy().trim()));
+                    None
+                }
+                Err(error) => {
+                    report.gaps.push(format!("git cat-file: {error}"));
+                    None
+                }
+            };
+            if let Some((present, missing)) = looked_up {
+                let mut lacking = std::collections::BTreeSet::new();
+                let mut answered = present.is_empty();
+                if !present.is_empty() {
+                    let mut args = vec!["rev-list"];
+                    args.extend(present.iter().map(String::as_str));
+                    args.push("--not");
+                    args.push(&base.full);
+                    match runner.run(dir, "git", &args) {
+                        Ok(output) if output.status == 0 => {
+                            answered = true;
+                            lacking.extend(
+                                output
+                                    .stdout_lossy()
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|line| !line.is_empty())
+                                    .map(str::to_string),
+                            );
+                        }
+                        Ok(output) => report
+                            .gaps
+                            .push(format!("git rev-list: {}", output.stderr_lossy().trim())),
+                        Err(error) => report.gaps.push(format!("git rev-list: {error}")),
+                    }
+                }
+                for (branch, head) in gone {
+                    if missing.contains(head) {
+                        report.gaps.push(format!(
+                            "the recorded head of {branch} ({head}) is gone from the object store"
+                        ));
+                    } else if !present.contains(head) {
+                        report.gaps.push(format!(
+                            "the recorded head of {branch} ({head}) could not be read"
+                        ));
+                    } else if answered && !lacking.contains(head) {
+                        report.in_base.insert(branch.to_string(), head.to_string());
+                    }
                 }
             }
         }
@@ -786,16 +796,51 @@ pub fn ref_present(common: &Path, full: &str) -> Option<bool> {
     packed_refs(common).map(|refs| refs.contains(full))
 }
 
-/// The clone's default branch, short (`origin/main` or `main`), read from
-/// its files: `origin/HEAD`'s target, else `origin/main`, `origin/master`,
-/// `main`, `master`. `None` where they name none; no git process.
-pub fn default_branch(common: &Path) -> Option<String> {
+/// The clone's default branch: the name the packet shows and the full ref
+/// the ancestry questions use, so a short name is never left to a tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultBranch {
+    /// `origin/main` or `main`, for people.
+    pub name: String,
+    /// `refs/remotes/origin/main` or `refs/heads/main`, for git.
+    pub full: String,
+}
+
+impl DefaultBranch {
+    /// The branch part without its remote (`origin/feature/x` ->
+    /// `feature/x`; `main` -> `main`).
+    pub fn local_name(&self) -> &str {
+        self.name
+            .split_once('/')
+            .map_or(self.name.as_str(), |(_, rest)| rest)
+    }
+}
+
+/// Whether the clone fetches missing objects on demand (a promisor remote),
+/// read from its `config`; no process. Toimija must not ask such a clone for
+/// an object it may not have.
+fn partial_clone(common: &Path) -> bool {
+    fs::read_to_string(common.join("config")).is_ok_and(|config| {
+        config.lines().any(|line| {
+            let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            line.eq_ignore_ascii_case("promisor=true")
+        })
+    })
+}
+
+/// The clone's default branch, read from its files: `origin/HEAD`'s target,
+/// else the remote default branch, else `main` or `master`. `None` where they
+/// name none; no git process.
+pub fn default_branch(common: &Path) -> Option<DefaultBranch> {
     if let Ok(text) = fs::read_to_string(common.join("refs/remotes/origin/HEAD"))
         && let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
         && target.starts_with("refs/remotes/")
         && ref_present(common, target) != Some(false)
     {
-        return Some(short_ref(target));
+        return Some(DefaultBranch {
+            name: short_ref(target),
+            full: target.to_string(),
+        });
     }
     // No `origin/HEAD`: name every remote's `HEAD`, `main` and `master` as
     // git's own base discovery does, so a single remote not called `origin`
@@ -837,39 +882,21 @@ pub fn default_branch(common: &Path) -> Option<String> {
             }
         }
     }
-    if let Some(short) = crate::git::remote_default_branch(&listing) {
-        return Some(short);
+    if let Some(name) = crate::git::remote_default_branch(&listing) {
+        return Some(DefaultBranch {
+            full: format!("refs/remotes/{name}"),
+            name,
+        });
     }
     for candidate in ["refs/heads/main", "refs/heads/master"] {
         if ref_present(common, candidate) == Some(true) {
-            return Some(short_ref(candidate));
+            return Some(DefaultBranch {
+                name: short_ref(candidate),
+                full: candidate.to_string(),
+            });
         }
     }
     None
-}
-
-/// The full ref `base` names, so git never resolves a short name to a tag
-/// first: `origin/main` -> `refs/remotes/origin/main`, `main` ->
-/// `refs/heads/main`. A base this names but git cannot resolve is a gap,
-/// never a claim. The split needs no ref files, so a reftable clone is not
-/// left to git's short-name precedence.
-fn full_base(base: &str) -> String {
-    if base.starts_with("refs/") {
-        return base.to_string();
-    }
-    // Git's `--short` disambiguates an ambiguous name (`origin/main` vs a
-    // local branch or tag of that name) as `remotes/origin/main` or
-    // `heads/main`; both are resolved by their prefix, never by a tag.
-    if let Some(rest) = base.strip_prefix("remotes/") {
-        return format!("refs/remotes/{rest}");
-    }
-    if let Some(rest) = base.strip_prefix("heads/") {
-        return format!("refs/heads/{rest}");
-    }
-    if base.contains('/') {
-        return format!("refs/remotes/{base}");
-    }
-    format!("refs/heads/{base}")
 }
 
 /// A full ref without `refs/heads/` or `refs/remotes/` (`origin/main`).
@@ -1513,6 +1540,18 @@ mod tests {
     fn the_default_branch_is_read_from_the_ref_files() {
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path();
+        let remote_branch = |name: &str| {
+            Some(DefaultBranch {
+                name: name.to_string(),
+                full: format!("refs/remotes/{name}"),
+            })
+        };
+        let local_branch = |name: &str| {
+            Some(DefaultBranch {
+                name: name.to_string(),
+                full: format!("refs/heads/{name}"),
+            })
+        };
         // `origin/HEAD`'s target wins.
         fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
         fs::write(
@@ -1521,7 +1560,7 @@ mod tests {
         )
         .unwrap();
         fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
-        assert_eq!(default_branch(common).as_deref(), Some("origin/main"));
+        assert_eq!(default_branch(common), remote_branch("origin/main"));
 
         // Its target gone: `origin/main` is still a remote base.
         fs::write(
@@ -1529,20 +1568,20 @@ mod tests {
             "ref: refs/remotes/origin/trunk\n",
         )
         .unwrap();
-        assert_eq!(default_branch(common).as_deref(), Some("origin/main"));
+        assert_eq!(default_branch(common), remote_branch("origin/main"));
 
         // No remote at all: the local main, from a loose ref or packed-refs.
         let local = temp.path().join("local");
         fs::create_dir_all(local.join("refs/heads")).unwrap();
         fs::write(local.join("refs/heads/main"), OID).unwrap();
-        assert_eq!(default_branch(&local).as_deref(), Some("main"));
+        assert_eq!(default_branch(&local), local_branch("main"));
         fs::remove_file(local.join("refs/heads/main")).unwrap();
         fs::write(
             local.join("packed-refs"),
             format!("{OID} refs/heads/main\n"),
         )
         .unwrap();
-        assert_eq!(default_branch(&local).as_deref(), Some("main"));
+        assert_eq!(default_branch(&local), local_branch("main"));
 
         // A single remote not called `origin` is found too, as the
         // repository packet's own base discovery does.
@@ -1554,7 +1593,7 @@ mod tests {
         )
         .unwrap();
         fs::write(other.join("refs/remotes/upstream/trunk"), OID).unwrap();
-        assert_eq!(default_branch(&other).as_deref(), Some("upstream/trunk"));
+        assert_eq!(default_branch(&other), remote_branch("upstream/trunk"));
 
         // A remote git maintenance packed, leaving no loose directory, is
         // still found from `packed-refs`.
@@ -1565,7 +1604,18 @@ mod tests {
             format!("{OID} refs/remotes/origin/main\n"),
         )
         .unwrap();
-        assert_eq!(default_branch(&packed).as_deref(), Some("origin/main"));
+        assert_eq!(default_branch(&packed), remote_branch("origin/main"));
+
+        // A remote named `heads` is not mistaken for the local namespace.
+        let heads = temp.path().join("heads-remote");
+        fs::create_dir_all(heads.join("refs/remotes/heads")).unwrap();
+        fs::write(
+            heads.join("refs/remotes/heads/HEAD"),
+            "ref: refs/remotes/heads/main\n",
+        )
+        .unwrap();
+        fs::write(heads.join("refs/remotes/heads/main"), OID).unwrap();
+        assert_eq!(default_branch(&heads), remote_branch("heads/main"));
 
         // Nothing names a base: nothing is claimed.
         let none = temp.path().join("none");
@@ -1641,6 +1691,13 @@ mod tests {
         }
     }
 
+    fn main_branch() -> DefaultBranch {
+        DefaultBranch {
+            name: "main".to_string(),
+            full: "refs/heads/main".to_string(),
+        }
+    }
+
     fn gone_note(branch: &str, head: &str) -> (String, Handover) {
         let mut handover = note(100, branch, "gone");
         handover.head = Some(head.to_string());
@@ -1667,7 +1724,7 @@ mod tests {
             rev_status: 0,
             missing_heads: Vec::new(),
         };
-        let report = base_report(&runner, temp.path(), &common, "main", &handovers);
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(
             report.get("gone/in-base"),
             Some(InBase {
@@ -1698,17 +1755,6 @@ mod tests {
     /// commands must carry the resolved ref.
     #[test]
     fn the_base_is_passed_as_a_full_ref() {
-        assert_eq!(full_base("main"), "refs/heads/main");
-        assert_eq!(full_base("master"), "refs/heads/master");
-        assert_eq!(full_base("origin/main"), "refs/remotes/origin/main");
-        assert_eq!(
-            full_base("origin/feature/kajo-linux-macos"),
-            "refs/remotes/origin/feature/kajo-linux-macos"
-        );
-        assert_eq!(full_base("refs/heads/main"), "refs/heads/main");
-        assert_eq!(full_base("remotes/origin/main"), "refs/remotes/origin/main");
-        assert_eq!(full_base("heads/main"), "refs/heads/main");
-
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path().join(".git");
         fs::create_dir_all(&common).unwrap();
@@ -1721,7 +1767,7 @@ mod tests {
             rev_status: 0,
             missing_heads: Vec::new(),
         };
-        let _ = base_report(&runner, temp.path(), &common, "main", &handovers);
+        let _ = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         let calls = runner.calls.borrow();
         assert_eq!(calls[0][0], "for-each-ref", "{calls:?}");
         assert_eq!(calls[0][1], "--merged=refs/heads/main", "{calls:?}");
@@ -1730,6 +1776,44 @@ mod tests {
             .find(|call| call[0] == "rev-list")
             .expect("a rev-list");
         assert_eq!(rev_list.last().map(String::as_str), Some("refs/heads/main"));
+    }
+
+    #[test]
+    fn a_partial_clone_does_not_ask_for_a_gone_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        fs::write(
+            common.join("config"),
+            "[remote \"origin\"]\n\tpromisor = true\n",
+        )
+        .unwrap();
+        let head = "7".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("partial clone")),
+            "{:?}",
+            report.gaps()
+        );
+        let calls = runner.calls.borrow();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call[0] == "cat-file" || call[0] == "rev-list"),
+            "a partial clone is never asked for an object it may fetch: {calls:?}"
+        );
     }
 
     #[test]
@@ -1746,7 +1830,7 @@ mod tests {
             rev_status: 128,
             missing_heads: Vec::new(),
         };
-        let report = base_report(&runner, temp.path(), &common, "main", &handovers);
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(report.get("gone/x"), None);
         assert!(
             report
@@ -1778,7 +1862,7 @@ mod tests {
             rev_status: 0,
             missing_heads: vec![pruned.clone()],
         };
-        let report = base_report(&runner, temp.path(), &common, "main", &handovers);
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(
             report.get("gone/in-base"),
             Some(InBase {
