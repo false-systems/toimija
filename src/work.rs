@@ -994,9 +994,11 @@ pub fn render_works(
                 )
                 .unwrap();
             } else {
+                // A checkout may hold uncommitted work; the note is about
+                // commits, which is all this says.
                 writeln!(
                     out,
-                    "{indent}  - already in {} at {}; no work here to continue",
+                    "{indent}  - already in {} at {}; the branch adds no commits of its own",
                     in_base.base,
                     short_tip(&in_base.tip)
                 )
@@ -1446,7 +1448,9 @@ mod tests {
 
         let mut out = String::new();
         render_works(&mut out, &shown, more_works, more_in_base, "");
-        assert!(out.contains("- already in origin/main at 0123456; no work here to continue\n"));
+        assert!(out.contains(
+            "- already in origin/main at 0123456; the branch adds no commits of its own\n"
+        ));
         assert!(out.contains("1 note(s) already in the default branch, not shown"));
 
         // The trunk is named as such, not as work somebody should continue.
@@ -1475,7 +1479,7 @@ mod tests {
         let mut out = String::new();
         render_works(&mut out, &shown, 0, 0, "");
         assert!(out.contains("a session is on it"), "{out}");
-        assert!(!out.contains("no work here to continue"), "{out}");
+        assert!(!out.contains("the branch adds no commits"), "{out}");
     }
 
     #[test]

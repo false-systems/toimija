@@ -278,7 +278,7 @@ and conflicted files apart, and `--budget` caps the Markdown.
   default branch does not have — newest first, then notes on branches the
   default branch already contains. At most three are shown, each session and
   handover dated. A note in base is marked (`already in origin/main at
-  cd6ffd3; no work here to continue`; the default branch itself says `the
+  cd6ffd3; the branch adds no commits of its own`; the default branch itself says `the
   trunk; already in origin/main`) and never takes a slot from open work. A
   work whose branch was deleted keeps its handover and says so (`work feat/x
   (branch deleted; its handover is kept)`, and `branch_deleted: true` in the
@@ -785,7 +785,8 @@ git dir, so a repository with none pays no git process for this. With some,
 it costs one `git worktree list`, one `for-each-ref`, one `rev-list` and one
 `git status` per worktree that could be finished and that no session holds.
 The sessions are read from files. A workspace packet does not list them; its
-one git process per repository with a work is the `for-each-ref` that
+git process per repository with a work is the `for-each-ref` (plus one
+`cat-file` and one `rev-list` where handovers outlive deleted branches) that
 separates open work from notes already in base.
 
 ### `intent`
@@ -1000,7 +1001,7 @@ What it holds:
     contains, each newest first and at most three. Each session is dated by
     when it was last seen, with its agent, intent and scope; each handover by
     when it was written, with its first line. A note already in base says so
-    (`already in origin/main at cd6ffd3; no work here to continue`) and never
+    (`already in origin/main at cd6ffd3; the branch adds no commits of its own`) and never
     hides open work behind it; the rest of each kind are counted;
   - each session opened outside any repository whose declared scope names it
     or one of its worktrees, dated.

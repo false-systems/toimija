@@ -106,7 +106,7 @@ Newest first: open work — a branch with an open session, or a handover whose c
     - handover, 2026-12-02 09:53 UTC: the report is half done; the totals still to write
   - work fix/login
     - handover, 2026-12-02 12:28 UTC: PR #40 merged
-    - already in origin/main at 6aad637; no work here to continue
+    - already in origin/main at 6aad637; the branch adds no commits of its own
   - 1 note(s) already in the default branch, not shown
 ```
 
