@@ -6,10 +6,13 @@
 //! the workspace file, each repository's `HEAD`, `.toimija/repo.yaml`, the
 //! session markers of each of its worktrees, the handovers its common git dir
 //! keeps per work, and bounded root dependency manifests and
-//! lockfiles. Build definitions are never executed. No git process is started, so the
-//! cost does not grow with a git call per repository. What a file cannot
-//! tell (uncommitted work, validation) is not in the packet; `toimija
-//! enter` inside a repository has it.
+//! lockfiles. Build definitions are never executed. A repository with no
+//! work costs no git process; one with a work starts a single
+//! `git for-each-ref`, and a config read, one `git cat-file` plus one
+//! `git rev-list` when a handover's branch was deleted, so its notes on branches the default branch already contains are
+//! told apart from open work. What a file cannot tell
+//! (uncommitted work, validation) is not in the packet; `toimija enter`
+//! inside a repository has it.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -175,13 +178,18 @@ pub struct Repository {
     /// The handover of the work (branch) its own folder has checked out:
     /// its main working copy, or the linked worktree the entry is.
     pub handover: Option<WaitingHandover>,
-    /// Its works (branches) with a handover or an open session, newest
-    /// first, at most [`work::SHOWN`].
+    /// Its works: open work first, then notes on branches already in the
+    /// default branch, each newest first, at most [`work::SHOWN`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<Work>,
-    /// How many more works than `works` shows there are.
+    /// How many more works not known to be in base than `works` shows there
+    /// are; a work whose state could not be read is counted here.
     #[serde(skip_serializing_if = "is_zero")]
     pub more_works: usize,
+    /// How many more notes on branches already in the default branch there
+    /// are than `works` shows.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_in_base: usize,
     /// Whether `role` is unknown because its file could not be read, as
     /// opposed to not set. Rendered, not serialized twice.
     #[serde(skip)]
@@ -367,12 +375,45 @@ fn repository(
         })
         .collect();
 
-    let (works, more_works, handover) = match (&common, &report) {
+    let (works, more_works, more_in_base, handover) = match (&common, &report) {
         (Some(common), Some(report)) => {
-            let (works, more, unreadable) = work::of_clone(report, common);
+            let (handovers, unreadable) = work::handovers(common);
             for reason in unreadable {
                 note("handover", reason);
             }
+            // Only a repository with work pays the one git process that says
+            // which branches its default branch already contains.
+            let has_sessions = !report.sessions.is_empty()
+                || report
+                    .elsewhere
+                    .iter()
+                    .any(|other| other.found == Found::Worktree);
+            let base = if handovers.is_empty() && !has_sessions {
+                None
+            } else {
+                let base = work::default_branch(common).or_else(|| {
+                    crate::git::default_branch_full(runner, dir)
+                        .map(|(name, full)| work::DefaultBranch { name, full })
+                });
+                if base.is_none() {
+                    note(
+                        "in-base work",
+                        "no default branch (origin/HEAD, origin/main, origin/master, \
+                         main, master)"
+                            .to_string(),
+                    );
+                }
+                base
+            };
+            let in_base = base
+                .as_ref()
+                .map(|base| work::base_report(runner, dir, common, base, &handovers))
+                .unwrap_or_default();
+            for reason in in_base.gaps() {
+                note("in-base work", reason.clone());
+            }
+            let (works, more_works, more_in_base) =
+                work::of_clone(report, common, &handovers, &in_base);
             let handover = work::git_dir_of(dir)
                 .and_then(|git_dir| work::branch_at(&git_dir))
                 .and_then(|branch| work::read_handover(common, &branch))
@@ -380,16 +421,16 @@ fn repository(
                     written_at: handover.written_at,
                     first_line: handover.first_line(),
                 });
-            (works, more, handover)
+            (works, more_works, more_in_base, handover)
         }
         (None, _) => {
             note(
                 "handovers",
                 "the common git dir could not be found".to_string(),
             );
-            (Vec::new(), 0, None)
+            (Vec::new(), 0, 0, None)
         }
-        (_, None) => (Vec::new(), 0, None),
+        (_, None) => (Vec::new(), 0, 0, None),
     };
 
     Repository {
@@ -400,6 +441,7 @@ fn repository(
         handover,
         works,
         more_works,
+        more_in_base,
         role_unreadable,
     }
 }
@@ -556,7 +598,13 @@ pub fn render_markdown(packet: &WorkspacePacket) -> String {
         if repository.works.is_empty() && named.is_empty() {
             writeln!(out, "  - works: none").unwrap();
         }
-        work::render_works(&mut out, &repository.works, repository.more_works, "  ");
+        work::render_works(
+            &mut out,
+            &repository.works,
+            repository.more_works,
+            repository.more_in_base,
+            "  ",
+        );
         for session in named {
             writeln!(
                 out,

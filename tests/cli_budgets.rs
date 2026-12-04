@@ -121,14 +121,16 @@ fn verbs(calls: &[Vec<String>]) -> Vec<&str> {
 }
 
 /// The packet: the discovery, `status`, the base (`origin/HEAD`), the
-/// merge-base, the branch diff and the recent commits.
-const PACKET: [&str; 6] = [
+/// merge-base, the branch diff, the recent commits, and the one
+/// `for-each-ref` that says which branches the base already contains.
+const PACKET: [&str; 7] = [
     "rev-parse",
     "status",
     "symbolic-ref",
     "merge-base",
     "diff",
     "log",
+    "for-each-ref",
 ];
 
 #[test]
@@ -142,7 +144,7 @@ fn the_packet_commands_read_the_worktree_once() {
         &["enter"],
         &["enter", "--for-diff"],
     ] {
-        let calls = sandbox.assert_budget(args, 0, 6);
+        let calls = sandbox.assert_budget(args, 0, 7);
         assert_eq!(verbs(&calls), PACKET, "toimija {args:?}: {calls:#?}");
     }
 }
@@ -206,8 +208,8 @@ fn finished_worktrees_cost_three_and_a_status_per_candidate() {
     assert_eq!(calls[0], LOCATE, "{calls:#?}");
     assert_eq!(verbs(&calls)[1..], finished, "{calls:#?}");
     // The packet: the clean checkout's five, then the same eight.
-    let calls = sandbox.assert_budget(&["enter", "--json"], 0, 13);
-    assert_eq!(verbs(&calls)[5..], finished, "{calls:#?}");
+    let calls = sandbox.assert_budget(&["enter", "--json"], 0, 14);
+    assert_eq!(verbs(&calls)[6..], finished, "{calls:#?}");
 }
 
 /// `run` costs `enter`'s six and one more, however long the agent runs: the
@@ -223,11 +225,11 @@ fn run_costs_enter_and_one_however_long_the_agent_runs() {
     for agent in [&["true"][..], &["sh", "-c", "sleep 3"]] {
         let mut args = vec!["run", "--intent", "budget", "--"];
         args.extend_from_slice(agent);
-        let calls = sandbox.assert_budget(&args, 0, 7);
+        let calls = sandbox.assert_budget(&args, 0, 8);
         let verbs = verbs(&calls);
-        assert_eq!(verbs[..6], PACKET, "{agent:?}: {calls:#?}");
+        assert_eq!(verbs[..7], PACKET, "{agent:?}: {calls:#?}");
         assert_eq!(
-            calls[6][..2],
+            calls[7][..2],
             ["--no-optional-locks", "status"],
             "{calls:#?}"
         );
@@ -246,21 +248,23 @@ fn what_the_packet_costs_depends_on_what_there_is_to_read() {
     assert!(!verbs(&calls).contains(&"diff"), "{calls:#?}");
     // No upstream: ahead/behind are counted against `origin/HEAD`'s branch.
     let no_upstream = Sandbox::new("no-upstream");
-    let calls = no_upstream.assert_budget(&["enter", "--json"], 0, 7);
-    assert_eq!(verb(calls.last().unwrap()), "rev-list", "{calls:#?}");
+    let calls = no_upstream.assert_budget(&["enter", "--json"], 0, 8);
+    assert!(verbs(&calls).contains(&"rev-list"), "{calls:#?}");
+    assert_eq!(verb(calls.last().unwrap()), "for-each-ref", "{calls:#?}");
     // From a subdirectory, the discovery is asked again at the root, where
     // the relative answers are the root's.
     let below = Sandbox::new("subdirectory");
-    let calls = below.assert_budget(&["enter", "--json"], 0, 7);
+    let calls = below.assert_budget(&["enter", "--json"], 0, 8);
     assert_eq!(verbs(&calls)[..2], ["rev-parse", "rev-parse"], "{calls:#?}");
-    // A linked worktree costs what a plain checkout does: this one is on its
-    // base too, so it is the clean checkout's five.
+    // A linked worktree costs what a plain checkout does, plus the one
+    // `for-each-ref` that says its branch is already in base: it is not the
+    // trunk itself, so that is worth saying.
     let linked = Sandbox::new("linked-worktree");
-    let calls = linked.assert_budget(&["enter", "--json"], 0, 5);
-    assert_eq!(
-        verbs(&calls),
-        verbs(&clean.git_processes(&["enter", "--json"], 0).0)
-    );
+    let calls = linked.assert_budget(&["enter", "--json"], 0, 6);
+    let clean_traced = clean.git_processes(&["enter", "--json"], 0);
+    let clean_calls = verbs(&clean_traced.0);
+    assert_eq!(verbs(&calls)[..clean_calls.len()], clean_calls);
+    assert_eq!(verbs(&calls)[clean_calls.len()], "for-each-ref");
 }
 
 #[test]
@@ -334,11 +338,12 @@ fn live_marker(dir: &std::path::Path, id: &str, worktree: &std::path::Path, scop
 }
 
 /// A work's handover and the sessions of the clone's other worktrees, and of
-/// sessions outside any repository that name it, are read from files: the
-/// same git processes whether there are any or not. The listings saw them,
-/// so the counts are not of a blind read.
+/// sessions outside any repository that name it, are read from files. Adding
+/// them costs no process per work: the one `for-each-ref` that says which
+/// branches the base already holds is the only difference, and the listings
+/// saw them.
 #[test]
-fn works_and_the_clones_sessions_cost_no_git_process() {
+fn works_and_the_clones_sessions_cost_one_for_each_ref() {
     if !git_available() {
         return;
     }
@@ -372,7 +377,12 @@ fn works_and_the_clones_sessions_cost_no_git_process() {
         .collect();
     assert_eq!(found, ["worktree", "scope"], "{listed:#}");
     let ((enter_after, _), packet) = calls(&repo, &["enter", "--json"]);
-    assert_eq!(enter_after, enter_before);
+    let added: Vec<&Vec<String>> = enter_after
+        .iter()
+        .filter(|call| !enter_before.contains(call))
+        .collect();
+    assert_eq!(added.len(), 1, "{enter_before:#?}\n{enter_after:#?}");
+    assert_eq!(verb(added[0]), "for-each-ref", "{added:#?}");
     let packet: serde_json::Value = serde_json::from_str(&packet).unwrap();
     assert_eq!(
         packet["works"].as_array().map(Vec::len),

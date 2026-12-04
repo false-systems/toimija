@@ -8,8 +8,14 @@
 //! The clone's working copies are read from the files in its common git dir:
 //! the main one is the folder that holds a `.git` common dir, and each linked
 //! worktree is named by `<common>/worktrees/<name>/gitdir`. The branch each
-//! has checked out is read from its `HEAD` file. No git process is started.
+//! has checked out is read from its `HEAD` file. Files answer everything
+//! except one question: whether a branch's commits are already in the default
+//! branch. That is one `git for-each-ref` per clone with a work, and one
+//! `git config` read, one `git cat-file` plus one `git rev-list` where a
+//! handover's branch was deleted, so a note on a merged
+//! branch is never shown as open work and never hides work that is.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +23,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+
+use crate::command::CommandRunner;
 
 /// Where a clone keeps its handovers, relative to its common git dir.
 pub const HANDOVERS_DIR: &str = ".toimija/handovers";
@@ -349,6 +357,19 @@ pub struct WorkHandover {
     pub first_line: String,
 }
 
+/// How a work stands against the clone's default branch: every commit
+/// reachable from its tip is reachable from the base too. Not "landed": this
+/// is reachability, not a gate's verdict, and a branch with no commits of its
+/// own is in base for the same reason a merged one is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InBase {
+    /// The default branch compared against, short (`origin/main`).
+    pub base: String,
+    /// The branch's tip; for a branch deleted from this clone, the head its
+    /// handover recorded.
+    pub tip: String,
+}
+
 /// A work with a handover or an open session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
@@ -367,18 +388,219 @@ pub struct Work {
     /// where the clone's ref files say so; absent where they cannot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub branch_deleted: bool,
+    /// Nothing the default branch lacks: the work's commits are all in it.
+    /// A session, when one is on the branch, still makes the work open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_base: Option<InBase>,
 }
 
-/// The works of a clone with a handover or an open session, newest first: at
-/// most [`SHOWN`], how many more there are, and the handovers that could not
-/// be read. The sessions are those of `report`, a clone's
-/// ([`crate::sessions::clone_report`]), in any of its worktrees; one opened
-/// outside any repository is on no work.
+/// What one `git for-each-ref` said of the clone's local branches, and the
+/// gaps that kept it from saying.
+#[derive(Debug, Clone, Default)]
+pub struct BaseReport {
+    base: Option<String>,
+    in_base: BTreeMap<String, String>,
+    gaps: Vec<String>,
+}
+
+impl BaseReport {
+    /// How `branch` stands, when it is known to be in base.
+    pub fn get(&self, branch: &str) -> Option<InBase> {
+        let base = self.base.as_ref()?;
+        let tip = self.in_base.get(branch)?;
+        Some(InBase {
+            base: base.clone(),
+            tip: tip.clone(),
+        })
+    }
+
+    /// What could not be read, each with its reason.
+    pub fn gaps(&self) -> &[String] {
+        &self.gaps
+    }
+}
+
+/// The branches of the clone whose commits the default branch already has,
+/// asked in one `git for-each-ref`. A branch gone from the clone keeps only
+/// the head its handover recorded: one `git cat-file` names the heads still
+/// in the object store and one `git rev-list` answers them all. Failures and
+/// lost heads are gaps, never a quiet "not in base": nothing is claimed.
+pub fn base_report(
+    runner: &dyn CommandRunner,
+    dir: &Path,
+    common: &Path,
+    base: &DefaultBranch,
+    handovers: &[(String, Handover)],
+) -> BaseReport {
+    let mut report = BaseReport {
+        base: Some(base.name.clone()),
+        ..BaseReport::default()
+    };
+    // The full ref, never a short name a tag called `main` could shadow.
+    let merged = format!("--merged={}", base.full);
+    match runner.run(
+        dir,
+        "git",
+        &[
+            "for-each-ref",
+            &merged,
+            "--format=%(refname)%00%(objectname)",
+            "refs/heads",
+        ],
+    ) {
+        Ok(output) if output.status == 0 => {
+            for line in output.stdout_lossy().lines() {
+                let mut fields = line.split('\0');
+                let (Some(refname), Some(oid)) = (fields.next(), fields.next()) else {
+                    continue;
+                };
+                let Some(branch) = refname.strip_prefix("refs/heads/") else {
+                    continue;
+                };
+                report.in_base.insert(branch.to_string(), oid.to_string());
+            }
+        }
+        Ok(output) => report.gaps.push(format!(
+            "git for-each-ref: {}",
+            output.stderr_lossy().trim()
+        )),
+        Err(error) => report.gaps.push(format!("git for-each-ref: {error}")),
+    }
+
+    // A branch whose local ref is gone has only its handover's recorded head
+    // to ask about: all of them in one `rev-list`, never one process per
+    // branch. A branch whose ref cannot be looked up is not claimed either
+    // way, and a `rev-list` that fails is a gap, never a quiet "open".
+    let branches: Vec<&str> = handovers
+        .iter()
+        .map(|(branch, _)| branch.as_str())
+        .collect();
+    let present = branches_present(common, &branches);
+    // A clone whose refs cannot be read (a reftable store) cannot even say
+    // whether a branch still exists: that is a gap, not a quiet "open".
+    for ((branch, _), present) in handovers.iter().zip(&present) {
+        if present.is_none() && !report.in_base.contains_key(branch) {
+            report.gaps.push(format!(
+                "cannot say whether {branch} still exists: the clone's refs cannot be read"
+            ));
+        }
+    }
+    let gone: Vec<(&str, &str)> = handovers
+        .iter()
+        .zip(present)
+        .filter(|((branch, _), present)| {
+            *present == Some(false) && !report.in_base.contains_key(branch)
+        })
+        .filter_map(|((branch, handover), _)| {
+            handover
+                .head
+                .as_deref()
+                .filter(|head| !head.is_empty())
+                .map(|head| (branch.as_str(), head))
+        })
+        .collect();
+    if !gone.is_empty() {
+        if partial_clone(runner, dir) {
+            // A partial clone may fetch a missing object, which is a network
+            // call Toimija refuses to make. Nothing is claimed either way.
+            for (branch, head) in gone {
+                report.gaps.push(format!(
+                    "the recorded head of {branch} ({head}) is not looked up: a partial clone \
+                     could fetch it"
+                ));
+            }
+        } else {
+            // A recorded head may be gone from the object store (a pruned
+            // commit). One `cat-file` names the heads that are still there, so
+            // the one `rev-list` can never be failed by a single loss: every
+            // lost head is a gap, never a quiet "open".
+            let input: String = gone.iter().map(|(_, head)| format!("{head}\n")).collect();
+            let looked_up = match runner.run_with_stdin(
+                dir,
+                "git",
+                &["cat-file", "--batch-check=%(objectname)"],
+                input.as_bytes(),
+            ) {
+                Ok(output) if output.status == 0 => {
+                    let mut present = std::collections::BTreeSet::new();
+                    let mut missing = std::collections::BTreeSet::new();
+                    for line in output.stdout_lossy().lines().map(str::trim) {
+                        if let Some(head) = line.strip_suffix(" missing") {
+                            missing.insert(head.to_string());
+                        } else if !line.is_empty() {
+                            present.insert(line.to_string());
+                        }
+                    }
+                    Some((present, missing))
+                }
+                Ok(output) => {
+                    report
+                        .gaps
+                        .push(format!("git cat-file: {}", output.stderr_lossy().trim()));
+                    None
+                }
+                Err(error) => {
+                    report.gaps.push(format!("git cat-file: {error}"));
+                    None
+                }
+            };
+            if let Some((present, missing)) = looked_up {
+                let mut lacking = std::collections::BTreeSet::new();
+                let mut answered = present.is_empty();
+                if !present.is_empty() {
+                    let mut args = vec!["rev-list"];
+                    args.extend(present.iter().map(String::as_str));
+                    args.push("--not");
+                    args.push(&base.full);
+                    match runner.run(dir, "git", &args) {
+                        Ok(output) if output.status == 0 => {
+                            answered = true;
+                            lacking.extend(
+                                output
+                                    .stdout_lossy()
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|line| !line.is_empty())
+                                    .map(str::to_string),
+                            );
+                        }
+                        Ok(output) => report
+                            .gaps
+                            .push(format!("git rev-list: {}", output.stderr_lossy().trim())),
+                        Err(error) => report.gaps.push(format!("git rev-list: {error}")),
+                    }
+                }
+                for (branch, head) in gone {
+                    if missing.contains(head) {
+                        report.gaps.push(format!(
+                            "the recorded head of {branch} ({head}) is gone from the object store"
+                        ));
+                    } else if !present.contains(head) {
+                        report.gaps.push(format!(
+                            "the recorded head of {branch} ({head}) could not be read"
+                        ));
+                    } else if answered && !lacking.contains(head) {
+                        report.in_base.insert(branch.to_string(), head.to_string());
+                    }
+                }
+            }
+        }
+    }
+    report
+}
+
+/// The works of a clone with a handover or an open session: open work first,
+/// newest first, then notes on branches already in base; at most [`SHOWN`]
+/// shown and how many of each are left. The handovers are read once by the
+/// caller, so a note that cannot be read is named once. The sessions are
+/// those of `report`, a clone's ([`crate::sessions::clone_report`]), in any
+/// of its worktrees; one opened outside any repository is on no work.
 pub fn of_clone(
     report: &crate::sessions::SessionsReport,
     common: &Path,
-) -> (Vec<Work>, usize, Vec<String>) {
-    let (handovers, unreadable) = handovers(common);
+    handovers: &[(String, Handover)],
+    base: &BaseReport,
+) -> (Vec<Work>, usize, usize) {
     let sessions: Vec<(Option<String>, WorkSession)> = report
         .sessions
         .iter()
@@ -391,7 +613,7 @@ pub fn of_clone(
         )
         .map(|view| (view.work.clone(), session_of(view)))
         .collect();
-    let (mut shown, more) = works(&handovers, &sessions);
+    let (mut shown, more_works, more_in_base) = works(handovers, &sessions, base);
     // A work no session is on and no working copy has checked out (an
     // unborn branch has no ref yet) may be one whose branch was deleted.
     let checked_out: Vec<String> = checkouts(common)
@@ -421,7 +643,7 @@ pub fn of_clone(
             shown[at].branch_deleted = present == Some(false);
         }
     }
-    (shown, more, unreadable)
+    (shown, more_works, more_in_base)
 }
 
 /// A `packed-refs` larger than this is not read: a branch it might hold is
@@ -504,6 +726,18 @@ fn loose_ref(common: &Path, branch: &str) -> Option<Option<bool>> {
 /// one (`<oid> <ref>`, `^<oid>` or a `#` comment): a damaged file says
 /// nothing certain of any branch.
 fn packed_branches(common: &Path) -> Option<std::collections::BTreeSet<String>> {
+    Some(
+        packed_refs(common)?
+            .into_iter()
+            .filter_map(|full| full.strip_prefix("refs/heads/").map(str::to_string))
+            .collect(),
+    )
+}
+
+/// Every full ref name `packed-refs` holds, read whole up to
+/// [`PACKED_REFS_READ_CAP`]; none when there is no such file. `None` where it
+/// cannot be read, is larger, or holds a line that is not as git writes one.
+fn packed_refs(common: &Path) -> Option<std::collections::BTreeSet<String>> {
     use std::io::Read as _;
     let mut text = String::new();
     match fs::File::open(common.join("packed-refs")) {
@@ -520,7 +754,7 @@ fn packed_branches(common: &Path) -> Option<std::collections::BTreeSet<String>> 
         Err(_) => return None,
     }
     let oid = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
-    let mut branches = std::collections::BTreeSet::new();
+    let mut refs = std::collections::BTreeSet::new();
     for line in text.lines() {
         if line.starts_with('#') {
             continue;
@@ -538,11 +772,161 @@ fn packed_branches(common: &Path) -> Option<std::collections::BTreeSet<String>> 
         if !well_formed {
             return None;
         }
-        if let Some(branch) = name.strip_prefix("refs/heads/") {
-            branches.insert(branch.to_string());
+        refs.insert(name.to_string());
+    }
+    Some(refs)
+}
+
+/// Whether the clone whose common git dir is `common` has the full ref
+/// `full`: `Some(true)`, `Some(false)`, or `None` where the files cannot say
+/// (a reftable store, a ref that cannot be read). Read from the reference's
+/// file or `packed-refs`; no git process.
+pub fn ref_present(common: &Path, full: &str) -> Option<bool> {
+    use std::path::Component;
+    if common.join("reftable").exists()
+        || !full.starts_with("refs/")
+        || !Path::new(full)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    match fs::metadata(common.join(full)) {
+        Ok(found) if found.is_file() => return Some(true),
+        // A folder of refs: other refs under this name, not this one.
+        Ok(_) => return None,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(_) => return None,
+    }
+    packed_refs(common).map(|refs| refs.contains(full))
+}
+
+/// The clone's default branch: the name the packet shows and the full ref
+/// the ancestry questions use, so a short name is never left to a tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultBranch {
+    /// `origin/main` or `main`, for people.
+    pub name: String,
+    /// `refs/remotes/origin/main` or `refs/heads/main`, for git.
+    pub full: String,
+}
+
+impl DefaultBranch {
+    /// The branch part without its remote (`origin/feature/x` ->
+    /// `feature/x`; `main` -> `main`).
+    pub fn local_name(&self) -> &str {
+        self.name
+            .split_once('/')
+            .map_or(self.name.as_str(), |(_, rest)| rest)
+    }
+}
+
+/// Whether the clone fetches missing objects on demand (a promisor remote).
+/// One `git config` read, which follows includes and normalizes the value and
+/// touches no object; only asked where a handover outlived its branch.
+fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
+    runner
+        .run(
+            dir,
+            "git",
+            &[
+                "config",
+                "--bool",
+                "--get-regexp",
+                r"^remote\..*\.promisor$",
+            ],
+        )
+        .is_ok_and(|output| {
+            output.status == 0
+                && output.stdout_lossy().lines().any(|line| {
+                    line.split_whitespace()
+                        .last()
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                })
+        })
+}
+
+/// The clone's default branch, read from its files: `origin/HEAD`'s target,
+/// else the remote default branch, else `main` or `master`. `None` where they
+/// name none; no git process.
+pub fn default_branch(common: &Path) -> Option<DefaultBranch> {
+    if let Ok(text) = fs::read_to_string(common.join("refs/remotes/origin/HEAD"))
+        && let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
+        && target.starts_with("refs/remotes/")
+        && ref_present(common, target) != Some(false)
+    {
+        return Some(DefaultBranch {
+            name: short_ref(target),
+            full: target.to_string(),
+        });
+    }
+    // No `origin/HEAD`: name every remote's `HEAD`, `main` and `master` as
+    // git's own base discovery does, so a single remote not called `origin`
+    // is found too and the workspace compares a repository with the same
+    // base its own packet does.
+    let mut listing = String::new();
+    let remotes = common.join("refs/remotes");
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Ok(entries) = fs::read_dir(&remotes) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                names.insert(name.to_string());
+            }
         }
     }
-    Some(branches)
+    // Git maintenance can pack a remote's branches and leave its loose
+    // directory empty; `packed-refs` still names the remote.
+    if let Some(packed) = packed_refs(common) {
+        for full in packed {
+            if let Some(rest) = full.strip_prefix("refs/remotes/")
+                && let Some((remote, _)) = rest.split_once('/')
+            {
+                names.insert(remote.to_string());
+            }
+        }
+    }
+    for remote in names {
+        if let Ok(text) = fs::read_to_string(remotes.join(&remote).join("HEAD"))
+            && let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
+            && target.starts_with("refs/remotes/")
+            && ref_present(common, target) != Some(false)
+        {
+            writeln!(listing, "refs/remotes/{remote}/HEAD {target}").unwrap();
+        }
+        for branch in ["main", "master"] {
+            let full = format!("refs/remotes/{remote}/{branch}");
+            if ref_present(common, &full) == Some(true) {
+                writeln!(listing, "{full} ").unwrap();
+            }
+        }
+    }
+    if let Some(name) = crate::git::remote_default_branch(&listing) {
+        return Some(DefaultBranch {
+            full: format!("refs/remotes/{name}"),
+            name,
+        });
+    }
+    for candidate in ["refs/heads/main", "refs/heads/master"] {
+        if ref_present(common, candidate) == Some(true) {
+            return Some(DefaultBranch {
+                name: short_ref(candidate),
+                full: candidate.to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// A full ref without `refs/heads/` or `refs/remotes/` (`origin/main`).
+fn short_ref(full: &str) -> String {
+    full.strip_prefix("refs/remotes/")
+        .or_else(|| full.strip_prefix("refs/heads/"))
+        .unwrap_or(full)
+        .to_string()
 }
 
 /// A listed session as a listing of works names it.
@@ -561,12 +945,15 @@ pub fn session_of(view: &crate::sessions::SessionView) -> WorkSession {
     }
 }
 
-/// The works with a handover or an open session, newest first: at most
-/// [`SHOWN`], and how many more there are.
+/// The works with a handover or an open session: open work first, then notes
+/// on branches already in base, each newest first; at most [`SHOWN`], and how
+/// many of each are left. A session keeps a work open even when the branch is
+/// in base, so work on a merged branch is never hidden.
 pub fn works(
     handovers: &[(String, Handover)],
     sessions: &[(Option<String>, WorkSession)],
-) -> (Vec<Work>, usize) {
+    base: &BaseReport,
+) -> (Vec<Work>, usize, usize) {
     fn entry<'a>(all: &'a mut Vec<Work>, branch: &Option<String>) -> &'a mut Work {
         let at = match all.iter().position(|work| &work.branch == branch) {
             Some(at) => at,
@@ -577,6 +964,7 @@ pub fn works(
                     sessions: Vec::new(),
                     handover: None,
                     branch_deleted: false,
+                    in_base: None,
                 });
                 all.len() - 1
             }
@@ -599,17 +987,37 @@ pub fn works(
         let seen = work.sessions.iter().map(|session| session.seen_at);
         let written = work.handover.iter().map(|handover| handover.written_at);
         work.at = seen.chain(written).max().unwrap_or(0);
+        work.in_base = work.branch.as_deref().and_then(|branch| base.get(branch));
     }
-    all.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.branch.cmp(&b.branch)));
-    let more = all.len().saturating_sub(SHOWN);
-    all.truncate(SHOWN);
-    (all, more)
+    let (mut open, mut in_base): (Vec<Work>, Vec<Work>) = all
+        .into_iter()
+        .partition(|work| !work.sessions.is_empty() || work.in_base.is_none());
+    let newest = |works: &mut Vec<Work>| {
+        works.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.branch.cmp(&b.branch)));
+    };
+    newest(&mut open);
+    newest(&mut in_base);
+    let shown_open = open.len().min(SHOWN);
+    let shown_in_base = (SHOWN - shown_open).min(in_base.len());
+    let more_works = open.len() - shown_open;
+    let more_in_base = in_base.len() - shown_in_base;
+    open.truncate(shown_open);
+    in_base.truncate(shown_in_base);
+    open.extend(in_base);
+    (open, more_works, more_in_base)
 }
 
 /// The works as Markdown list items under `indent`: each work, then its
-/// sessions and its handover, each dated; then how many more there are. What
-/// an agent or a person wrote is cut to one short line.
-pub fn render_works(out: &mut String, works: &[Work], more: usize, indent: &str) {
+/// sessions and its handover, each dated, then whether its commits are all in
+/// the default branch; then how many of each are not shown. What an agent or
+/// a person wrote is cut to one short line.
+pub fn render_works(
+    out: &mut String,
+    works: &[Work],
+    more_works: usize,
+    more_in_base: usize,
+    indent: &str,
+) {
     let brief = |text: &str| crate::path_codec::display(Path::new(&crate::workspace::brief(text)));
     for work in works {
         let name = match &work.branch {
@@ -649,14 +1057,51 @@ pub fn render_works(out: &mut String, works: &[Work], more: usize, indent: &str)
             )
             .unwrap();
         }
+        if let Some(in_base) = &work.in_base {
+            let trunk = work.branch.as_deref() == Some(in_base.base.trim_start_matches("origin/"));
+            if trunk {
+                writeln!(out, "{indent}  - the trunk; already in {}", in_base.base).unwrap();
+            } else if !work.sessions.is_empty() {
+                writeln!(
+                    out,
+                    "{indent}  - already in {} at {}; a session is on it",
+                    in_base.base,
+                    short_tip(&in_base.tip)
+                )
+                .unwrap();
+            } else {
+                // A checkout may hold uncommitted work; the note is about
+                // commits, which is all this says.
+                writeln!(
+                    out,
+                    "{indent}  - already in {} at {}; the branch adds no commits of its own",
+                    in_base.base,
+                    short_tip(&in_base.tip)
+                )
+                .unwrap();
+            }
+        }
     }
-    if more > 0 {
-        writeln!(
-            out,
-            "{indent}- {more} older work(s) with a handover or a session, not shown"
-        )
-        .unwrap();
+    if more_works > 0 || more_in_base > 0 {
+        let mut line = String::new();
+        if more_works > 0 {
+            write!(line, "{more_works} more work(s)").unwrap();
+        }
+        if more_in_base > 0 {
+            if !line.is_empty() {
+                line.push_str(" and ");
+            }
+            write!(line, "{more_in_base} note(s) already in the default branch").unwrap();
+        }
+        line.push_str(", not shown");
+        writeln!(out, "{indent}- {line}").unwrap();
     }
+}
+
+/// A commit id's first seven characters, as the packet shows them.
+fn short_tip(tip: &str) -> &str {
+    let end = tip.char_indices().nth(7).map_or(tip.len(), |(at, _)| at);
+    &tip[..end]
 }
 
 /// Unix seconds as `YYYY-MM-DD HH:MM UTC` (civil-from-days, proleptic
@@ -993,8 +1438,19 @@ mod tests {
         }
     }
 
+    fn base_of(branches: &[(&str, &str)]) -> BaseReport {
+        let mut base = BaseReport {
+            base: Some("origin/main".to_string()),
+            ..BaseReport::default()
+        };
+        for (branch, tip) in branches {
+            base.in_base.insert(branch.to_string(), tip.to_string());
+        }
+        base
+    }
+
     #[test]
-    fn works_are_newest_first_and_the_rest_counted() {
+    fn open_work_is_never_hidden_behind_notes_already_in_base() {
         let handovers = [
             ("old".to_string(), note(100, "old", "old note")),
             ("busy".to_string(), note(150, "busy", "busy note")),
@@ -1005,20 +1461,24 @@ mod tests {
             (Some("busy".to_string()), seen("1-1", 800)),
             (None, seen("2-2", 700)),
         ];
-        let (shown, more) = works(&handovers, &sessions);
+        // The newest note is on a branch already in base: it must not take a
+        // slot from open work, even though it is the newest of all.
+        let base = base_of(&[("newest", OID)]);
+        let (shown, more_works, more_in_base) = works(&handovers, &sessions, &base);
         let order: Vec<(Option<&str>, u64)> = shown
             .iter()
             .map(|work| (work.branch.as_deref(), work.at))
             .collect();
         assert_eq!(
             order,
-            [(Some("newest"), 900), (Some("busy"), 800), (None, 700)]
+            [(Some("busy"), 800), (None, 700), (Some("old"), 100)]
         );
-        assert_eq!(more, 2);
+        assert_eq!(more_works, 1);
+        assert_eq!(more_in_base, 1);
         // A work with both keeps both, each with its own time.
-        assert_eq!(shown[1].sessions, [seen("1-1", 800)]);
+        assert_eq!(shown[0].sessions, [seen("1-1", 800)]);
         assert_eq!(
-            shown[1].handover,
+            shown[0].handover,
             Some(WorkHandover {
                 written_at: 150,
                 first_line: "busy note".to_string()
@@ -1026,14 +1486,464 @@ mod tests {
         );
 
         let mut out = String::new();
-        render_works(&mut out, &shown, more, "  ");
+        render_works(&mut out, &shown, more_works, more_in_base, "  ");
         assert_eq!(
             out,
-            "  - work newest\n    - handover, 1970-01-01 00:15 UTC: new note\n\
-             \x20 - work busy\n    - session codex (live), seen 1970-01-01 00:13 UTC: work\n\
+            "  - work busy\n    - session codex (live), seen 1970-01-01 00:13 UTC: work\n\
              \x20   - handover, 1970-01-01 00:02 UTC: busy note\n\
              \x20 - work no branch (HEAD names none)\n    - session codex (live), seen 1970-01-01 00:11 UTC: work\n\
-             \x20 - 2 older work(s) with a handover or a session, not shown\n"
+             \x20 - work old\n    - handover, 1970-01-01 00:01 UTC: old note\n\
+             \x20 - 1 more work(s) and 1 note(s) already in the default branch, not shown\n"
+        );
+    }
+
+    #[test]
+    fn a_quiet_branch_fills_a_spare_slot_and_says_so() {
+        let handovers = [
+            ("open".to_string(), note(100, "open", "open note")),
+            ("newer".to_string(), note(200, "newer", "newer note")),
+            ("main".to_string(), note(300, "main", "trunk note")),
+            ("gone".to_string(), note(400, "gone", "gone note")),
+        ];
+        let base = base_of(&[("main", OID), ("gone", OID)]);
+        let (shown, more_works, more_in_base) = works(&handovers, &[], &base);
+        let order: Vec<&str> = shown
+            .iter()
+            .filter_map(|work| work.branch.as_deref())
+            .collect();
+        assert_eq!(order, ["newer", "open", "gone"]);
+        assert_eq!(more_works, 0);
+        assert_eq!(more_in_base, 1);
+        assert_eq!(
+            shown[2].in_base,
+            Some(InBase {
+                base: "origin/main".to_string(),
+                tip: OID.to_string()
+            })
+        );
+
+        let mut out = String::new();
+        render_works(&mut out, &shown, more_works, more_in_base, "");
+        assert!(out.contains(
+            "- already in origin/main at 0123456; the branch adds no commits of its own\n"
+        ));
+        assert!(out.contains("1 note(s) already in the default branch, not shown"));
+
+        // The trunk is named as such, not as work somebody should continue.
+        let (shown, _, _) = works(
+            &[("main".to_string(), note(300, "main", "trunk note"))],
+            &[],
+            &base,
+        );
+        let mut out = String::new();
+        render_works(&mut out, &shown, 0, 0, "");
+        assert!(
+            out.contains("- the trunk; already in origin/main\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_session_keeps_a_branch_in_base_open() {
+        let handovers = [("fix/x".to_string(), note(100, "fix/x", "note"))];
+        let sessions = [(Some("fix/x".to_string()), seen("1-1", 900))];
+        let base = base_of(&[("fix/x", OID)]);
+        let (shown, _, _) = works(&handovers, &sessions, &base);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].sessions, [seen("1-1", 900)]);
+        assert!(shown[0].in_base.is_some(), "the branch is still flagged");
+        let mut out = String::new();
+        render_works(&mut out, &shown, 0, 0, "");
+        assert!(out.contains("a session is on it"), "{out}");
+        assert!(!out.contains("the branch adds no commits"), "{out}");
+    }
+
+    #[test]
+    fn the_default_branch_is_read_from_the_ref_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        let remote_branch = |name: &str| {
+            Some(DefaultBranch {
+                name: name.to_string(),
+                full: format!("refs/remotes/{name}"),
+            })
+        };
+        let local_branch = |name: &str| {
+            Some(DefaultBranch {
+                name: name.to_string(),
+                full: format!("refs/heads/{name}"),
+            })
+        };
+        // `origin/HEAD`'s target wins.
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(
+            common.join("refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/main\n",
+        )
+        .unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        assert_eq!(default_branch(common), remote_branch("origin/main"));
+
+        // Its target gone: `origin/main` is still a remote base.
+        fs::write(
+            common.join("refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/trunk\n",
+        )
+        .unwrap();
+        assert_eq!(default_branch(common), remote_branch("origin/main"));
+
+        // No remote at all: the local main, from a loose ref or packed-refs.
+        let local = temp.path().join("local");
+        fs::create_dir_all(local.join("refs/heads")).unwrap();
+        fs::write(local.join("refs/heads/main"), OID).unwrap();
+        assert_eq!(default_branch(&local), local_branch("main"));
+        fs::remove_file(local.join("refs/heads/main")).unwrap();
+        fs::write(
+            local.join("packed-refs"),
+            format!("{OID} refs/heads/main\n"),
+        )
+        .unwrap();
+        assert_eq!(default_branch(&local), local_branch("main"));
+
+        // A single remote not called `origin` is found too, as the
+        // repository packet's own base discovery does.
+        let other = temp.path().join("other");
+        fs::create_dir_all(other.join("refs/remotes/upstream")).unwrap();
+        fs::write(
+            other.join("refs/remotes/upstream/HEAD"),
+            "ref: refs/remotes/upstream/trunk\n",
+        )
+        .unwrap();
+        fs::write(other.join("refs/remotes/upstream/trunk"), OID).unwrap();
+        assert_eq!(default_branch(&other), remote_branch("upstream/trunk"));
+
+        // A remote git maintenance packed, leaving no loose directory, is
+        // still found from `packed-refs`.
+        let packed = temp.path().join("packed-remote");
+        fs::create_dir_all(&packed).unwrap();
+        fs::write(
+            packed.join("packed-refs"),
+            format!("{OID} refs/remotes/origin/main\n"),
+        )
+        .unwrap();
+        assert_eq!(default_branch(&packed), remote_branch("origin/main"));
+
+        // A remote named `heads` is not mistaken for the local namespace.
+        let heads = temp.path().join("heads-remote");
+        fs::create_dir_all(heads.join("refs/remotes/heads")).unwrap();
+        fs::write(
+            heads.join("refs/remotes/heads/HEAD"),
+            "ref: refs/remotes/heads/main\n",
+        )
+        .unwrap();
+        fs::write(heads.join("refs/remotes/heads/main"), OID).unwrap();
+        assert_eq!(default_branch(&heads), remote_branch("heads/main"));
+
+        // Nothing names a base: nothing is claimed.
+        let none = temp.path().join("none");
+        fs::create_dir_all(none.join("refs/heads")).unwrap();
+        assert_eq!(default_branch(&none), None);
+    }
+
+    struct MergedThenRevList {
+        calls: std::cell::RefCell<Vec<Vec<String>>>,
+        merged: String,
+        lacking: String,
+        rev_status: i32,
+        /// Heads `cat-file` reports as gone from the object store.
+        missing_heads: Vec<String>,
+        /// Whether `git config` reports a promisor remote.
+        promisor: bool,
+    }
+
+    impl CommandRunner for MergedThenRevList {
+        fn run(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| arg.to_string()).collect());
+            let (status, stdout, stderr) = if args.first() == Some(&"for-each-ref") {
+                (0, self.merged.clone().into_bytes(), Vec::new())
+            } else if args.first() == Some(&"config") {
+                if self.promisor {
+                    (0, b"remote.origin.promisor true\n".to_vec(), Vec::new())
+                } else {
+                    (1, Vec::new(), Vec::new())
+                }
+            } else {
+                (
+                    self.rev_status,
+                    self.lacking.clone().into_bytes(),
+                    if self.rev_status == 0 {
+                        Vec::new()
+                    } else {
+                        b"fatal: bad object".to_vec()
+                    },
+                )
+            };
+            Ok(crate::command::CommandOutput {
+                status,
+                stdout,
+                stderr,
+            })
+        }
+
+        fn run_with_stdin(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+            input: &[u8],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            assert_eq!(args.first(), Some(&"cat-file"));
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| arg.to_string()).collect());
+            let mut stdout = String::new();
+            for head in String::from_utf8_lossy(input).lines() {
+                if self.missing_heads.iter().any(|gone| gone == head) {
+                    writeln!(stdout, "{head} missing").unwrap();
+                } else {
+                    writeln!(stdout, "{head}").unwrap();
+                }
+            }
+            Ok(crate::command::CommandOutput {
+                status: 0,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    fn main_branch() -> DefaultBranch {
+        DefaultBranch {
+            name: "main".to_string(),
+            full: "refs/heads/main".to_string(),
+        }
+    }
+
+    fn gone_note(branch: &str, head: &str) -> (String, Handover) {
+        let mut handover = note(100, branch, "gone");
+        handover.head = Some(head.to_string());
+        (branch.to_string(), handover)
+    }
+
+    #[test]
+    fn gone_branches_are_asked_in_one_rev_list_not_one_process_each() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let in_base = "a".repeat(40);
+        let open = "b".repeat(40);
+        let also_open = "c".repeat(40);
+        let handovers = [
+            gone_note("gone/in-base", &in_base),
+            gone_note("gone/open", &open),
+            gone_note("gone/also-open", &also_open),
+        ];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: format!("refs/heads/main\0{OID}\n"),
+            lacking: format!("{open}\n{also_open}\n"),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: false,
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(
+            report.get("gone/in-base"),
+            Some(InBase {
+                base: "main".to_string(),
+                tip: in_base
+            })
+        );
+        assert_eq!(report.get("gone/open"), None);
+        assert_eq!(report.get("gone/also-open"), None);
+        assert!(report.gaps().is_empty(), "{:?}", report.gaps());
+        let calls = runner.calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call[0] == "for-each-ref")
+                .count(),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|call| call[0] == "rev-list").count(),
+            1,
+            "one rev-list for all three gone branches: {calls:?}"
+        );
+    }
+
+    /// A short base name can be shadowed by a tag of the same name; the
+    /// commands must carry the resolved ref.
+    #[test]
+    fn the_base_is_passed_as_a_full_ref() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "9".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: false,
+        };
+        let _ = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        let calls = runner.calls.borrow();
+        assert_eq!(calls[0][0], "for-each-ref", "{calls:?}");
+        assert_eq!(calls[0][1], "--merged=refs/heads/main", "{calls:?}");
+        let rev_list = calls
+            .iter()
+            .find(|call| call[0] == "rev-list")
+            .expect("a rev-list");
+        assert_eq!(rev_list.last().map(String::as_str), Some("refs/heads/main"));
+    }
+
+    #[test]
+    fn reftable_branch_presence_is_a_gap_not_silence() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(common.join("reftable")).unwrap();
+        let head = "8".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: false,
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("cannot say whether gone/x still exists")),
+            "{:?}",
+            report.gaps()
+        );
+    }
+
+    #[test]
+    fn a_partial_clone_does_not_ask_for_a_gone_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "7".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: true,
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("partial clone")),
+            "{:?}",
+            report.gaps()
+        );
+        let calls = runner.calls.borrow();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call[0] == "cat-file" || call[0] == "rev-list"),
+            "a partial clone is never asked for an object it may fetch: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_rev_list_is_a_gap_not_a_quiet_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "d".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: format!("refs/heads/main\0{OID}\n"),
+            lacking: String::new(),
+            rev_status: 128,
+            missing_heads: Vec::new(),
+            promisor: false,
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.starts_with("git rev-list")),
+            "{:?}",
+            report.gaps()
+        );
+    }
+
+    /// A recorded head pruned from the object store must not hide the
+    /// answers about the others: the batch is retried per head.
+    #[test]
+    fn one_pruned_head_does_not_hide_the_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let in_base = "e".repeat(40);
+        let pruned = "f".repeat(40);
+        let handovers = [
+            gone_note("gone/in-base", &in_base),
+            gone_note("gone/pruned", &pruned),
+        ];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: format!("refs/heads/main\0{OID}\n"),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: vec![pruned.clone()],
+            promisor: false,
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(
+            report.get("gone/in-base"),
+            Some(InBase {
+                base: "main".to_string(),
+                tip: in_base
+            })
+        );
+        assert_eq!(report.get("gone/pruned"), None);
+        assert_eq!(report.gaps().len(), 1, "{:?}", report.gaps());
+        assert!(report.gaps()[0].contains(&pruned), "{:?}", report.gaps());
+        let calls = runner.calls.borrow();
+        assert_eq!(
+            calls.iter().filter(|call| call[0] == "cat-file").count(),
+            1,
+            "one cat-file names the heads that are still there: {calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|call| call[0] == "rev-list").count(),
+            1,
+            "one rev-list, even with a pruned head: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call[0] == "merge-base"),
+            "{calls:?}"
         );
     }
 }

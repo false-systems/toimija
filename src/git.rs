@@ -540,8 +540,8 @@ fn read_ref_facts(
     let discovered = discover_base(runner, repo_root);
     let base = discovered.as_ref().map(|base| base.name.clone());
     let merge_base = if head_oid.is_some() {
-        base.as_deref().and_then(|base| {
-            run_git_ok(runner, repo_root, &["merge-base", "HEAD", base])
+        discovered.as_ref().and_then(|base| {
+            run_git_ok(runner, repo_root, &["merge-base", "HEAD", &base.full])
                 .map(|text| text.trim().to_string())
         })
     } else {
@@ -592,8 +592,8 @@ fn read_ref_facts(
         None
     } else {
         match (head_oid, discovered.filter(|base| base.remote)) {
-            (Some(_), Some(Base { name, .. })) => {
-                count_ahead_behind(runner, repo_root, &name).map(|counts| (counts, name))
+            (Some(_), Some(Base { name, full, .. })) => {
+                count_ahead_behind(runner, repo_root, &full).map(|counts| (counts, name))
             }
             _ => None,
         }
@@ -753,14 +753,16 @@ fn parse_ahead_behind(text: &str) -> Option<(u32, u32)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Base {
     name: String,
+    /// The full ref the name came from (`refs/remotes/origin/main`).
+    full: String,
     remote: bool,
 }
 
-fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> {
+fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Option<Base> {
     // Branch surface compares against the integration trunk, not the branch's
     // push/pull upstream. A pushed feature branch commonly tracks
     // origin/<feature>, which would make merge-base collapse to HEAD.
-    if let Some(default_remote) = run_git_ok(
+    if let Some(short) = run_git_ok(
         runner,
         repo_root,
         &[
@@ -773,8 +775,19 @@ fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> 
     .map(|text| text.trim().to_string())
     .filter(|text| !text.is_empty())
     {
+        // `--short` disambiguates (`remotes/origin/main` when a local branch
+        // or tag shares the name); the full ref is rebuilt from what it chose,
+        // never by stripping a name by hand.
+        let full = if let Some(rest) = short.strip_prefix("remotes/") {
+            format!("refs/remotes/{rest}")
+        } else if short.starts_with("refs/") {
+            short.clone()
+        } else {
+            format!("refs/remotes/{short}")
+        };
         return Some(Base {
-            name: default_remote,
+            name: strip_ref_prefix(&short).to_string(),
+            full,
             remote: true,
         });
     }
@@ -793,17 +806,44 @@ fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> 
     )
     .and_then(|listing| remote_default_branch(&listing))
     {
-        return Some(Base { name, remote: true });
+        return Some(Base {
+            full: format!("refs/remotes/{name}"),
+            name,
+            remote: true,
+        });
     }
     for candidate in ["main", "master"] {
-        if run_git_ok(runner, repo_root, &["rev-parse", "--verify", candidate]).is_some() {
+        // The full ref, so a tag called `main` cannot stand in for the
+        // branch; where the ref files cannot say (a reftable clone), this is
+        // what keeps the next candidate in play.
+        let full = format!("refs/heads/{candidate}");
+        if run_git_ok(runner, repo_root, &["rev-parse", "--verify", &full]).is_some() {
             return Some(Base {
                 name: candidate.to_string(),
+                full,
                 remote: false,
             });
         }
     }
     None
+}
+
+/// The default branch and the full ref it came from, for the work check.
+/// Used where the ref files cannot say (a reftable clone): one or two git
+/// processes, and only then.
+pub(crate) fn default_branch_full(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+) -> Option<(String, String)> {
+    discover_base(runner, repo_root).map(|base| (base.name, base.full))
+}
+
+/// `refs/remotes/origin/main` -> `origin/main`, `refs/heads/main` -> `main`.
+fn strip_ref_prefix(full: &str) -> &str {
+    full.strip_prefix("refs/remotes/")
+        .or_else(|| full.strip_prefix("remotes/"))
+        .or_else(|| full.strip_prefix("refs/heads/"))
+        .unwrap_or(full)
 }
 
 /// The remote default branch in a `for-each-ref` listing of remotes' `HEAD`,
@@ -864,11 +904,11 @@ fn run_git_required_bytes(
 }
 
 /// Run a git command, returning its stdout only on success.
-pub(crate) fn run_git_ok(runner: &impl CommandRunner, cwd: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn run_git_ok(runner: &dyn CommandRunner, cwd: &Path, args: &[&str]) -> Option<String> {
     run_git_ok_bytes(runner, cwd, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn run_git_ok_bytes(runner: &impl CommandRunner, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn run_git_ok_bytes(runner: &dyn CommandRunner, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = runner.run(cwd, "git", args).ok()?;
     (output.status == 0).then_some(output.stdout)
 }
@@ -880,7 +920,7 @@ const BRANCH_DIFF_SOURCE: &str = "git diff --name-status <merge-base> HEAD";
 /// unlike [`run_git_ok_bytes`], spawn failure and a nonzero exit come back as
 /// distinct, safe diagnostics instead of collapsing into `None`.
 pub(crate) fn run_git_observed(
-    runner: &impl CommandRunner,
+    runner: &dyn CommandRunner,
     cwd: &Path,
     args: &[&str],
 ) -> Result<Vec<u8>, String> {
@@ -1374,7 +1414,11 @@ R094\tsrc/old.rs\tsrc/renamed.rs
                 0,
                 "origin/main\n",
             )
-            .with(&["merge-base", "HEAD", "origin/main"], 0, "baseoid\n")
+            .with(
+                &["merge-base", "HEAD", "refs/remotes/origin/main"],
+                0,
+                "baseoid\n",
+            )
     }
 
     #[test]
@@ -1447,6 +1491,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
     fn remote(name: &str) -> Option<Base> {
         Some(Base {
             name: name.to_string(),
+            full: format!("refs/remotes/{name}"),
             remote: true,
         })
     }
@@ -1476,7 +1521,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
                 "refs/remotes/origin/HEAD",
             ],
             0,
-            "origin/trunk\n",
+            "remotes/origin/trunk\n",
         );
         assert_eq!(
             discover_base(&runner, Path::new(".")),
@@ -1487,7 +1532,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
     #[test]
     fn base_discovery_falls_back_to_common_branch_names() {
         let runner = FakeRunner::default().with(&REMOTE_DEFAULTS, 0, "").with(
-            &["rev-parse", "--verify", "main"],
+            &["rev-parse", "--verify", "refs/heads/main"],
             0,
             "abc\n",
         );
@@ -1495,6 +1540,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
             discover_base(&runner, Path::new(".")),
             Some(Base {
                 name: "main".to_string(),
+                full: "refs/heads/main".to_string(),
                 remote: false,
             })
         );

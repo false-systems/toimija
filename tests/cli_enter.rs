@@ -13,7 +13,9 @@ mod common;
 use common::{git_available, run_git};
 
 fn init_git_repo(path: &Path) {
-    run_git(path, &["init"]);
+    // Named, not the machine's default: the runner's `init.defaultBranch`
+    // may be `master` where this suite writes `main`.
+    run_git(path, &["init", "-b", "main"]);
     run_git(path, &["config", "user.email", "toimija@example.invalid"]);
     run_git(path, &["config", "user.name", "Toimija Test"]);
     fs::write(path.join("README.md"), "# Demo\n").unwrap();
@@ -269,6 +271,145 @@ fn a_handover_is_shown_to_the_next_agent_on_entering() {
             && !entered.contains("the parser's error tests"),
         "{entered}"
     );
+}
+
+/// A branch whose commits the default branch already has says so, before the
+/// works: there is no work on it to continue. A branch it does not have is
+/// not claimed either way.
+#[test]
+fn entering_a_branch_already_in_main_says_so() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    // A branch main already contains, as a fast-forward merge leaves it.
+    run_git(repo, &["switch", "-c", "fix/landed"]);
+    fs::write(repo.join("landed.txt"), "done\n").unwrap();
+    run_git(repo, &["add", "landed.txt"]);
+    run_git(repo, &["commit", "-m", "landed"]);
+    run_git(repo, &["switch", "main"]);
+    run_git(repo, &["merge", "--ff-only", "fix/landed"]);
+    run_git(repo, &["switch", "fix/landed"]);
+
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        text.contains("## Branch state\n- already in main at "),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            ": the branch adds no commits of its own. No committed work is here to continue.\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.find("## Branch state").unwrap() < text.find("## Workset contract").unwrap(),
+        "{text}"
+    );
+
+    let (_, json, stderr) = toimija_in(repo, &["enter", "--json"]);
+    assert!(stderr.is_empty(), "{stderr}");
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(packet["in_base"]["base"], "main");
+    assert_eq!(
+        packet["in_base"]["tip"],
+        git_out(repo, &["rev-parse", "HEAD"])
+    );
+
+    // Uncommitted work on an in-base branch is still work: the packet says
+    // what is here instead of sending the reader away.
+    fs::write(repo.join("uncommitted.txt"), "still to commit\n").unwrap();
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        text.contains("This worktree has uncommitted changes."),
+        "{text}"
+    );
+    fs::remove_file(repo.join("uncommitted.txt")).unwrap();
+
+    // A branch main does not contain is not claimed.
+    run_git(repo, &["switch", "-c", "fix/open"]);
+    fs::write(repo.join("open.txt"), "open\n").unwrap();
+    run_git(repo, &["add", "open.txt"]);
+    run_git(repo, &["commit", "-m", "open"]);
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(!text.contains("## Branch state"), "{text}");
+}
+
+/// A reftable clone keeps no ref files to read, so the branch state falls
+/// back to the full ref the Git section already found.
+#[test]
+fn a_reftable_clone_still_says_when_the_branch_is_in_base() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let init = common::git_at(repo)
+        .args(["init", "-q", "-b", "main", "--ref-format=reftable"])
+        .output()
+        .unwrap();
+    if !init.status.success() {
+        eprintln!("skipping: this git has no reftable support");
+        return;
+    }
+    run_git(repo, &["config", "user.email", "toimija@example.invalid"]);
+    run_git(repo, &["config", "user.name", "Toimija Test"]);
+    fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+    run_git(repo, &["add", "README.md"]);
+    run_git(repo, &["commit", "-m", "initial"]);
+    run_git(repo, &["switch", "-c", "fix/landed"]);
+    fs::write(repo.join("landed.txt"), "done\n").unwrap();
+    run_git(repo, &["add", "landed.txt"]);
+    run_git(repo, &["commit", "-m", "landed"]);
+    run_git(repo, &["switch", "main"]);
+    run_git(repo, &["merge", "--ff-only", "fix/landed"]);
+    run_git(repo, &["switch", "fix/landed"]);
+
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        text.contains("## Branch state\n- already in main at "),
+        "{text}"
+    );
+    assert!(
+        text.contains("the branch adds no commits of its own"),
+        "{text}"
+    );
+}
+
+/// A tag called `main` is not the default branch; where the ref files cannot
+/// say (a reftable clone), the branch probe must still find `master`.
+#[test]
+fn a_tag_called_main_is_not_the_default_branch() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let init = common::git_at(repo)
+        .args(["init", "-q", "-b", "master", "--ref-format=reftable"])
+        .output()
+        .unwrap();
+    if !init.status.success() {
+        eprintln!("skipping: this git has no reftable support");
+        return;
+    }
+    run_git(repo, &["config", "user.email", "toimija@example.invalid"]);
+    run_git(repo, &["config", "user.name", "Toimija Test"]);
+    fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+    run_git(repo, &["add", "README.md"]);
+    run_git(repo, &["commit", "-m", "initial"]);
+    run_git(repo, &["tag", "main"]);
+
+    let (ok, json, stderr) = toimija_in(repo, &["enter", "--json"]);
+    assert!(ok, "{stderr}");
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(packet["git"]["base"], "master", "{packet:#}");
 }
 
 /// A handover belongs to a work: each worktree sees its own branch's, a

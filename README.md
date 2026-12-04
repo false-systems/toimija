@@ -20,8 +20,10 @@ on the same repository, in any of its worktrees, and why, and carries a note
 from one agent to the next on the same branch. A work is its branch. The packet
 is worked out each time it is asked for and never saved, so it cannot go
 stale. In a folder that holds several repositories, it gives the agent the
-facts of the folder instead: each repository, its branch, and its works: the
-branches with a note left or a session at work, newest first, including each
+facts of the folder instead: each repository, its branch, and its works: open
+work first — a branch with a session at work, or a note whose commits the
+default branch does not have — then notes on branches it already contains, so
+a merged branch's note never hides work that is still open, including each
 session's declared scope. The workspace can declare
 connections between repositories; Toimija also reads dependency evidence
 from Cargo manifests and Cargo, Mix and Rebar lockfiles. Declared connections
@@ -86,6 +88,37 @@ $ toimija enter
 ### Fast
 - cargo test --workspace
 ```
+
+### Where the work stands
+
+A note on a branch the default branch already contains is not open work. The
+packet says so where you look first, and never lets such a note take a slot
+from a branch that still has work:
+
+```console
+$ toimija enter
+## Branch state
+- already in origin/main at 6aad637: the branch adds no commits of its own. No committed work is here to continue.
+
+## Works
+Newest first: open work — a branch with an open session, or a handover whose commits the default branch does not have — then notes on branches it already has, in any of this repository's worktrees.
+  - work feat/report
+    - handover, 2026-12-02 09:53 UTC: the report is half done; the totals still to write
+  - work fix/login
+    - handover, 2026-12-02 12:28 UTC: PR #40 merged
+    - already in origin/main at 6aad637; the branch adds no commits of its own
+  - 1 note(s) already in the default branch, not shown
+```
+
+It is a fact about commits, not a landing verdict: a branch is "in base" when
+every commit it has is already in the default branch. Toimija asks git that
+once per repository that has a work (`for-each-ref`, and a config read, one
+`cat-file` and one `rev-list` where a handover's branch was deleted), and
+reads everything
+else from files. It never fetches, so a merge you have not fetched yet is
+shown as open, never guessed as done. A squash merge leaves the branch's own
+commits outside the default branch and is also shown as open: the packet
+claims only what it can prove.
 
 ## Install
 
@@ -169,7 +202,11 @@ one job and works alone.
   ends with its agent and `toimija side` with its pane. The tools `side`
   asks are asked for what they already know: vessa with `--no-collect`, so
   it starts no collect, which would reach the network. While an agent runs
-  under `toimija run`, it starts no git process.
+  under `toimija run`, it starts no git process. A workspace packet starts
+  one `git for-each-ref` for a repository that has a work, and a config read,
+  one `cat-file` plus one `rev-list` where a handover's branch was deleted, to
+  say which branches
+  the default branch already contains; a repository with no work costs none.
 - It does not parse source code or keep an index. What to read first comes
   from file paths.
 

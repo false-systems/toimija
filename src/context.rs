@@ -47,14 +47,23 @@ pub struct ContextPacket {
     /// for the next one (`toimija handover`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<crate::work::Handover>,
+    /// The branch checked out here has nothing its default branch lacks: no
+    /// work is left on it. A note, not a landing verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_base: Option<crate::work::InBase>,
     /// In the main working copy: the repository's works (branches) with a
-    /// handover or an open session in any of its worktrees, newest first, at
-    /// most [`crate::work::SHOWN`].
+    /// handover or an open session in any of its worktrees: open work first,
+    /// then notes already in base, each newest first, at most
+    /// [`crate::work::SHOWN`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<crate::work::Work>,
-    /// How many more works than `works` shows there are.
+    /// How many more works not known to be in base than `works` shows there
+    /// are; a work whose state could not be read is counted here.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_works: usize,
+    /// How many more notes on branches already in base than `works` shows.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_in_base: usize,
     /// The repository's other worktrees whose work is done here
     /// ([`crate::worktrees`]); `toimija sessions` says how to remove them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -216,33 +225,82 @@ pub fn work_out(
     let mut packet =
         compile_packet(&collected, for_diff).context("failed to work out the packet")?;
     let common = worktree.common_dir.as_deref();
+    let (handovers, unreadable) = common.map(crate::work::handovers).unwrap_or_default();
+    for reason in unreadable {
+        packet
+            .warnings
+            .push(format!("works: handover unreadable: {reason}"));
+    }
     if let (Some(common), Some(branch)) = (common, packet.git.branch.as_deref()) {
         packet.handover = crate::work::read_handover(common, branch);
     }
-    if let Some(common) = common.filter(|common| is_main(worktree, common)) {
+    let main_copy = common.filter(|common| is_main(worktree, common));
+    let sessions = main_copy.and_then(|common| {
         match crate::sessions::clone_report(
             runner,
             &worktree.root,
             Some(common),
             &crate::sessions::Outside::Skipped,
         ) {
-            Ok(sessions) => {
-                let (works, more, unreadable) = crate::work::of_clone(&sessions, common);
-                packet.works = works;
-                packet.more_works = more;
-                if let Some(reason) = sessions.coverage.reason.as_deref() {
-                    packet.warnings.push(format!("works: {reason}"));
-                }
-                for unreadable in unreadable {
-                    packet
-                        .warnings
-                        .push(format!("works: handover unreadable: {unreadable}"));
-                }
-            }
+            Ok(sessions) => Some(sessions),
             // The packet is still worked out; the works are what is missing.
-            Err(error) => packet.warnings.push(format!(
-                "works not read: the sessions could not be read: {error:#}"
-            )),
+            Err(error) => {
+                packet.warnings.push(format!(
+                    "works not read: the sessions could not be read: {error:#}"
+                ));
+                None
+            }
+        }
+    });
+    let has_sessions = sessions.as_ref().is_some_and(|sessions| {
+        !sessions.sessions.is_empty()
+            || sessions
+                .elsewhere
+                .iter()
+                .any(|other| other.found == crate::sessions::Found::Worktree)
+    });
+    let has_works = main_copy.is_some() && (!handovers.is_empty() || has_sessions);
+    // The same file-based default branch the workspace uses, with its full
+    // ref. A reftable clone's ref files name nothing; the Git section has
+    // already found the base with git, so ask it for the full ref then.
+    let base = common.and_then(crate::work::default_branch).or_else(|| {
+        packet.git.base.as_ref()?;
+        crate::git::default_branch_full(runner, &worktree.root)
+            .map(|(name, full)| crate::work::DefaultBranch { name, full })
+    });
+    let branch = packet.git.branch.clone();
+    let on_trunk = match (&base, branch.as_deref()) {
+        (Some(base), Some(branch)) => base.local_name() == branch,
+        _ => false,
+    };
+    let mut in_base = crate::work::BaseReport::default();
+    if let (Some(common), Some(base)) = (
+        common,
+        base.as_ref()
+            .filter(|_| has_works || (branch.is_some() && !on_trunk)),
+    ) {
+        in_base = crate::work::base_report(runner, &worktree.root, common, base, &handovers);
+        for gap in in_base.gaps() {
+            packet.warnings.push(format!("in-base work: {gap}"));
+        }
+        if !on_trunk {
+            packet.in_base = branch.as_deref().and_then(|branch| in_base.get(branch));
+        }
+    } else if has_works && base.is_none() {
+        packet.warnings.push(
+            "in-base work: no default branch (origin/HEAD, origin/main, origin/master, \
+             main, master)"
+                .to_string(),
+        );
+    }
+    if let (Some(common), Some(sessions)) = (main_copy, sessions.as_ref()) {
+        let (works, more_works, more_in_base) =
+            crate::work::of_clone(sessions, common, &handovers, &in_base);
+        packet.works = works;
+        packet.more_works = more_works;
+        packet.more_in_base = more_in_base;
+        if let Some(reason) = sessions.coverage.reason.as_deref() {
+            packet.warnings.push(format!("works: {reason}"));
         }
     }
     let finished = crate::worktrees::find(runner, worktree, || {
@@ -401,8 +459,10 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
         session: None,
         // The work's handover is kept in the common git dir: `work_out` adds it.
         handover: None,
+        in_base: None,
         works: Vec::new(),
         more_works: 0,
+        more_in_base: 0,
         finished_worktrees: Vec::new(),
         workspace,
     };

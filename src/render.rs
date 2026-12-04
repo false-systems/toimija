@@ -388,17 +388,54 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         write_handover(&mut output, handover);
     }
 
+    // A branch whose commits the default branch already has: nothing is left
+    // on it to land, though a session or uncommitted changes may still be
+    // here. Said before the works, so a reader does not start looking for
+    // committed work that is not there.
+    if let Some(in_base) = &packet.in_base {
+        write_h2(&mut output, "Branch state");
+        let base = &in_base.base;
+        let at = short_oid(&in_base.tip);
+        let mut said =
+            format!("- already in {base} at {at}: the branch adds no commits of its own.");
+        let session_on_branch = packet.session.is_some()
+            || packet.git.branch.as_deref().is_some_and(|branch| {
+                packet
+                    .works
+                    .iter()
+                    .any(|work| work.branch.as_deref() == Some(branch) && !work.sessions.is_empty())
+            });
+        match (session_on_branch, packet.git.dirty) {
+            (true, true) => {
+                said.push_str(" A session is on it; this worktree has uncommitted changes.")
+            }
+            (true, false) => said.push_str(" A session is on it."),
+            (false, true) => said.push_str(" This worktree has uncommitted changes."),
+            // Another session may be on it in a terminal this packet cannot
+            // see, so this names committed work, never "no work at all".
+            (false, false) => said.push_str(" No committed work is here to continue."),
+        }
+        writeln!(&mut output, "{said}").unwrap();
+    }
+
     // In the main working copy: the repository's works that have a handover
-    // or a session, wherever they are checked out.
+    // or a session, wherever they are checked out. Open work first.
     if !packet.works.is_empty() {
         write_h2(&mut output, "Works");
         writeln!(
             &mut output,
-            "Newest first: the branches of this repository with a handover or an open \
-             session, in any of its worktrees."
+            "Newest first: open work — a branch with an open session, or a handover \
+             whose commits the default branch does not have — then notes on branches \
+             it already has, in any of this repository's worktrees."
         )
         .unwrap();
-        crate::work::render_works(&mut output, &packet.works, packet.more_works, "");
+        crate::work::render_works(
+            &mut output,
+            &packet.works,
+            packet.more_works,
+            packet.more_in_base,
+            "",
+        );
     }
 
     // What this repository is part of, and what connects to it: durable
@@ -895,8 +932,10 @@ mod tests {
             default_budget: Some(4000),
             session: None,
             handover: None,
+            in_base: None,
             works: Vec::new(),
             more_works: 0,
+            more_in_base: 0,
             finished_worktrees: Vec::new(),
             workspace: None,
         }
@@ -911,6 +950,43 @@ mod tests {
         assert!(rendered.contains("## Validation plan"));
         // Repo-level packets carry no session identity.
         assert!(!rendered.contains("## Session"));
+    }
+
+    #[test]
+    fn branch_state_names_a_session_the_works_already_list() {
+        let mut with_session = packet();
+        with_session.git.branch = Some("fix/x".to_string());
+        with_session.in_base = Some(crate::work::InBase {
+            base: "origin/main".to_string(),
+            tip: "a".repeat(40),
+        });
+        with_session.works = vec![crate::work::Work {
+            branch: Some("fix/x".to_string()),
+            at: 0,
+            sessions: vec![crate::work::WorkSession {
+                id: "1-1".to_string(),
+                agent: "codex".to_string(),
+                liveness: "live".to_string(),
+                intent: None,
+                scope: Vec::new(),
+                seen_at: 0,
+            }],
+            handover: None,
+            branch_deleted: false,
+            in_base: None,
+        }];
+        let rendered = render_context_markdown(&with_session, 4000);
+        assert!(rendered.contains("A session is on it."), "{rendered}");
+        assert!(!rendered.contains("uncommitted changes"), "{rendered}");
+
+        // A session and uncommitted work are both named: one does not hide
+        // the other.
+        with_session.git.dirty = true;
+        let rendered = render_context_markdown(&with_session, 4000);
+        assert!(
+            rendered.contains("A session is on it; this worktree has uncommitted changes."),
+            "{rendered}"
+        );
     }
 
     #[test]
