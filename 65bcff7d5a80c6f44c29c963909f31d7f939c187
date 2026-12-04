@@ -1,0 +1,38 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "65bcff7d5a80c6f44c29c963909f31d7f939c187",
+  "head": "d357396663c384d9dc78b27c975b6cd58b468cf4",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "`src/work.rs:750` discovers remote names only from loose-ref directories, so Git maintenance can leave `origin/main` available solely in `packed-refs` and make the workspace silently classify work against a stale local `main`."
+    },
+    {
+      "level": "blocking",
+      "text": "`src/work.rs:495` lets one deleted branch’s pruned commit invalidate ancestry results for every deleted branch, so newer merged handovers can again crowd open work out of the packet."
+    },
+    {
+      "level": "look",
+      "text": "`src/render.rs:399` checks only the caller’s ambient session, so `enter` from a separate terminal can say there is no work to continue while the same packet lists an open session on that branch."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796349646,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "db5d220fd7de892229362155f195919fcd4f18b2"
+}
