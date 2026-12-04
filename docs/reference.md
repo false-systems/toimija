@@ -293,7 +293,9 @@ and conflicted files apart, and `--budget` caps the Markdown.
   one per branch).
   The default branch is
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
-  `master`, read from the ref files. No network call, and no fetch: a merge
+  `master`, read from the ref files; a reftable clone, whose files name
+  none, falls back to the full ref the Git section already found. No
+  network call, and no fetch: a merge
   that has not been fetched yet is not claimed. Git runs with
   `GIT_NO_LAZY_FETCH=1`; in a partial clone a deleted branch's recorded head
   is not looked up at all, and the gap is named, so no lazy fetch can reach

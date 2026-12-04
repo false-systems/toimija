@@ -260,8 +260,13 @@ pub fn work_out(
     });
     let has_works = main_copy.is_some() && (!handovers.is_empty() || has_sessions);
     // The same file-based default branch the workspace uses, with its full
-    // ref; `packet.git.base` is only what the Git section shows.
-    let base = common.and_then(crate::work::default_branch);
+    // ref. A reftable clone's ref files name nothing; the Git section has
+    // already found the base with git, so ask it for the full ref then.
+    let base = common.and_then(crate::work::default_branch).or_else(|| {
+        packet.git.base.as_ref()?;
+        crate::git::default_branch_full(runner, &worktree.root)
+            .map(|(name, full)| crate::work::DefaultBranch { name, full })
+    });
     let branch = packet.git.branch.clone();
     let on_trunk = match (&base, branch.as_deref()) {
         (Some(base), Some(branch)) => base.local_name() == branch,

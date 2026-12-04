@@ -338,6 +338,48 @@ fn entering_a_branch_already_in_main_says_so() {
     assert!(!text.contains("## Branch state"), "{text}");
 }
 
+/// A reftable clone keeps no ref files to read, so the branch state falls
+/// back to the full ref the Git section already found.
+#[test]
+fn a_reftable_clone_still_says_when_the_branch_is_in_base() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let init = common::git_at(repo)
+        .args(["init", "-q", "-b", "main", "--ref-format=reftable"])
+        .output()
+        .unwrap();
+    if !init.status.success() {
+        eprintln!("skipping: this git has no reftable support");
+        return;
+    }
+    run_git(repo, &["config", "user.email", "toimija@example.invalid"]);
+    run_git(repo, &["config", "user.name", "Toimija Test"]);
+    fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+    run_git(repo, &["add", "README.md"]);
+    run_git(repo, &["commit", "-m", "initial"]);
+    run_git(repo, &["switch", "-c", "fix/landed"]);
+    fs::write(repo.join("landed.txt"), "done\n").unwrap();
+    run_git(repo, &["add", "landed.txt"]);
+    run_git(repo, &["commit", "-m", "landed"]);
+    run_git(repo, &["switch", "main"]);
+    run_git(repo, &["merge", "--ff-only", "fix/landed"]);
+    run_git(repo, &["switch", "fix/landed"]);
+
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        text.contains("## Branch state\n- already in main at "),
+        "{text}"
+    );
+    assert!(
+        text.contains("the branch adds no commits of its own"),
+        "{text}"
+    );
+}
+
 /// A handover belongs to a work: each worktree sees its own branch's, a
 /// worktree removed leaves its branch's behind, and the branch checked out
 /// again shows it. The main working copy lists the works, newest first and

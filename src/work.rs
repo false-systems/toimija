@@ -820,11 +820,17 @@ impl DefaultBranch {
 /// read from its `config`; no process. Toimija must not ask such a clone for
 /// an object it may not have.
 fn partial_clone(common: &Path) -> bool {
+    // Config values may be quoted. An include is not followed here; a
+    // promisor remote configured only through one is not detected, and the
+    // `GIT_NO_LAZY_FETCH` on every git command is the second guard.
     fs::read_to_string(common.join("config")).is_ok_and(|config| {
-        config.lines().any(|line| {
-            let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            line.eq_ignore_ascii_case("promisor=true")
-        })
+        config
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .any(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("promisor")
+                    && value.trim().trim_matches('"').eq_ignore_ascii_case("true")
+            })
     })
 }
 
@@ -1785,7 +1791,7 @@ mod tests {
         fs::create_dir_all(&common).unwrap();
         fs::write(
             common.join("config"),
-            "[remote \"origin\"]\n\tpromisor = true\n",
+            "[remote \"origin\"]\n\tpromisor = \"true\"\n",
         )
         .unwrap();
         let head = "7".repeat(40);
