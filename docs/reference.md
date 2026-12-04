@@ -285,19 +285,20 @@ and conflicted files apart, and `--budget` caps the Markdown.
   JSON), read from the clone's ref files; where they cannot say (a reftable
   store, a ref that cannot be read, or a `packed-refs` that is not as git
   writes it), nothing is claimed. The JSON has them under `works`, with
-  `in_base` (`base`, `tip`) where the branch is in base, and counts the rest
-  under `more_works` (not known to be in base) and `more_in_base`. A note
-  whose ancestry could not be read (a failed question, a pruned recorded
-  head) is shown as open and counted under `more_works`; the gap is named
-  under **Not read**.
+  `in_base` (`base`, `tip`) where the branch is in base. `more_works` counts
+  open work not shown — a session, or a note not known to be in base — and
+  `more_in_base` counts notes in base not shown. A note whose ancestry could
+  not be read (a failed question, a pruned recorded head) is shown as open
+  and counted under `more_works`; the gap is named under **Not read** in a
+  workspace packet and under **Warnings** inside a repository.
 - **How "in base" is known**: one `git for-each-ref --merged=<default
   branch>` per clone with a work, and a `git config` read, one `git cat-file` and one `git rev-list`
   where a handover's branch was deleted (all such heads in one process, never
   one per branch).
   The default branch is
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
-  `master`, read from the ref files; a reftable clone, whose files name
-  none, falls back to the full ref the Git section already found. No
+  `master`, read from the ref files; where they name none (a reftable
+  clone), git is asked for the full ref once. No
   network call, and no fetch: a merge
   that has not been fetched yet is not claimed. Git runs with
   `GIT_NO_LAZY_FETCH=1`; in a partial clone a deleted branch's recorded head
@@ -1032,10 +1033,11 @@ What it holds:
 
 The packet is built by reading files. A repository with no work costs no git
 process; one with a work starts a single `git for-each-ref --merged=<default
-branch>`, and a `git config` read, one `git cat-file` and one `git rev-list` when a
-handover's branch was deleted, so a
-note on a branch the default branch already contains is told apart from open
-work. The one other git process `enter` starts here is the question every
+branch>`, plus a `git config` read, one `git cat-file` and one `git rev-list`
+where a handover's branch was deleted; where the ref files cannot name a
+default branch (a reftable clone), it asks git for it, up to a few processes
+once per such repository. A note on a branch the default branch already
+contains is then told apart from open work. The one other git process `enter` starts here is the question every
 command asks first: is this folder inside a repository? A repository whose
 default branch cannot be named, or whose git cannot answer, is named under
 **Not read** and no work of it is claimed in base.
