@@ -388,17 +388,40 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         write_handover(&mut output, handover);
     }
 
+    // A branch whose commits the default branch already has: no work is left
+    // on it, whatever note it carries. Said before the works, so a reader
+    // does not start looking for work that is not there.
+    if let Some(in_base) = &packet.in_base {
+        write_h2(&mut output, "Branch state");
+        writeln!(
+            &mut output,
+            "- already in {} at {}: no work on this branch to continue. Start new work \
+             from {}.",
+            in_base.base,
+            short_oid(&in_base.tip),
+            in_base.base
+        )
+        .unwrap();
+    }
+
     // In the main working copy: the repository's works that have a handover
-    // or a session, wherever they are checked out.
+    // or a session, wherever they are checked out. Open work first.
     if !packet.works.is_empty() {
         write_h2(&mut output, "Works");
         writeln!(
             &mut output,
-            "Newest first: the branches of this repository with a handover or an open \
-             session, in any of its worktrees."
+            "Newest first: open work — a branch with an open session, or a handover \
+             whose commits the default branch does not have — then notes on branches \
+             it already has, in any of this repository's worktrees."
         )
         .unwrap();
-        crate::work::render_works(&mut output, &packet.works, packet.more_works, "");
+        crate::work::render_works(
+            &mut output,
+            &packet.works,
+            packet.more_works,
+            packet.more_in_base,
+            "",
+        );
     }
 
     // What this repository is part of, and what connects to it: durable
@@ -895,8 +918,10 @@ mod tests {
             default_budget: Some(4000),
             session: None,
             handover: None,
+            in_base: None,
             works: Vec::new(),
             more_works: 0,
+            more_in_base: 0,
             finished_worktrees: Vec::new(),
             workspace: None,
         }

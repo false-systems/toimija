@@ -234,9 +234,16 @@ fn the_json_packet_names_its_schema_and_holds_the_same_facts() {
     let gamma = &packet["repositories"][2];
     assert_eq!(gamma["branch"], serde_json::Value::Null);
     assert_eq!(packet["sessions"], serde_json::json!([]));
+    let not_read: Vec<&str> = packet["not_read"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["what"].as_str().unwrap())
+        .collect();
+    // beta keeps a handover but names no default branch to compare it with.
     assert_eq!(
-        packet["not_read"].as_array().unwrap().len(),
-        2,
+        not_read,
+        ["beta: in-base work", "gamma: role", "gamma: branch"],
         "{packet:#}"
     );
 }
@@ -513,10 +520,10 @@ fn git_processes(sandbox: &Sandbox, cwd: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The workspace packet is built from files: no git process per repository,
-/// and none for the packet at all. The one process `enter` starts is the
-/// question every command asks first, "is this folder inside a repository?",
-/// and its count does not grow with the number of repositories.
+/// The workspace packet is built from files: a repository with no work costs
+/// no git process, so the count stays one however many empty repositories the
+/// folder holds. The one process `enter` starts is the question every command
+/// asks first, "is this folder inside a repository?".
 #[test]
 fn the_workspace_packet_starts_no_git_process_however_many_repositories() {
     if !git_available() {
@@ -1499,7 +1506,7 @@ fn a_repository_lists_its_works_from_every_worktree() {
     );
     assert!(
         alpha.contains(
-            " UTC: fix the first thing\n  - work newer\n    - handover, 2026-11-06 21:25 UTC: on newer\n  - work old\n    - handover, 2026-11-06 21:20 UTC: on old\n  - 2 older work(s) with a handover or a session, not shown\n  - named in scope from outside any repository: pi (live), seen 20"
+            " UTC: fix the first thing\n  - work newer\n    - handover, 2026-11-06 21:25 UTC: on newer\n  - work old\n    - handover, 2026-11-06 21:20 UTC: on old\n  - 2 more work(s), not shown\n  - named in scope from outside any repository: pi (live), seen 20"
         ),
         "{packet}"
     );
@@ -1529,6 +1536,81 @@ fn a_repository_lists_its_works_from_every_worktree() {
             ("100-1", Some("worktree"), Some("fix/one")),
             ("100-2", Some("scope"), None),
         ]
+    );
+}
+
+/// A note on a branch the default branch already contains never takes a slot
+/// from open work, however new it is; it is marked as already in base, and
+/// the rest of those notes are counted.
+#[test]
+fn notes_already_in_the_default_branch_do_not_hide_open_work() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    sandbox.workspace_file("");
+    let repo = sandbox.root.join("alpha");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-q", "-b", "main"]);
+    run_git(&repo, &["config", "user.email", "toimija@example.invalid"]);
+    run_git(&repo, &["config", "user.name", "Toimija Test"]);
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    run_git(&repo, &["add", "a.txt"]);
+    run_git(&repo, &["commit", "-q", "-m", "one"]);
+
+    // A branch main already contains, by a fast-forward merge.
+    run_git(&repo, &["switch", "-q", "-c", "fix/landed"]);
+    fs::write(repo.join("b.txt"), "two\n").unwrap();
+    run_git(&repo, &["add", "b.txt"]);
+    run_git(&repo, &["commit", "-q", "-m", "two"]);
+    run_git(&repo, &["switch", "-q", "main"]);
+    run_git(&repo, &["merge", "-q", "--ff-only", "fix/landed"]);
+
+    // An open branch with a commit main does not have.
+    run_git(&repo, &["switch", "-q", "-c", "fix/open"]);
+    fs::write(repo.join("c.txt"), "three\n").unwrap();
+    run_git(&repo, &["add", "c.txt"]);
+    run_git(&repo, &["commit", "-q", "-m", "three"]);
+    // A branch made from a commit main already has, with none of its own.
+    run_git(&repo, &["branch", "old/merged", "HEAD~1"]);
+
+    let note = |branch: &str, at: u64| {
+        serde_json::json!({
+            "written_at": at,
+            "branch": branch,
+            "next": format!("note on {branch}"),
+        })
+        .to_string()
+    };
+    let kept = repo.join(".git/.toimija/handovers");
+    fs::create_dir_all(&kept).unwrap();
+    // The open note is the oldest; the base notes are all newer.
+    fs::write(kept.join("fix%2Fopen.json"), note("fix/open", 100)).unwrap();
+    fs::write(kept.join("fix%2Flanded.json"), note("fix/landed", 900)).unwrap();
+    fs::write(kept.join("old%2Fmerged.json"), note("old/merged", 800)).unwrap();
+    fs::write(kept.join("main.json"), note("main", 700)).unwrap();
+
+    let packet: serde_json::Value =
+        serde_json::from_str(&sandbox.stdout(&sandbox.root, &["enter", "--json"])).unwrap();
+    let alpha = &packet["repositories"][0];
+    assert_eq!(alpha["name"], "alpha");
+    assert_eq!(alpha["works"][0]["branch"], "fix/open");
+    assert_eq!(alpha["works"][0]["at"], 100);
+    assert!(alpha["works"][0].get("in_base").is_none(), "{alpha:#}");
+    assert_eq!(alpha["works"][1]["branch"], "fix/landed");
+    assert_eq!(alpha["works"][1]["in_base"]["base"], "main");
+    assert!(alpha.get("more_works").is_none(), "{alpha:#}");
+    assert_eq!(alpha["more_in_base"], 1);
+
+    let text = sandbox.stdout(&sandbox.root, &["enter"]);
+    assert!(
+        text.find("- work fix/open\n").unwrap() < text.find("- work fix/landed\n").unwrap(),
+        "{text}"
+    );
+    assert!(text.contains("- already in main at "), "{text}");
+    assert!(
+        text.contains("- 1 note(s) already in the default branch, not shown\n"),
+        "{text}"
     );
 }
 

@@ -105,9 +105,13 @@ pub enum Command {
     /// Use this as an agent's first step when `toimija run` did not start it,
     /// and again whenever it needs the state as it is now: branch, HEAD,
     /// merge-base, changed files, what to read first, the validation plan and
-    /// the last handover on the branch checked out here, dated. In the main
-    /// working copy it also lists the repository's works: the branches with a
-    /// handover or an open session, newest first. The packet is worked out each time it is asked for
+    /// the last handover on the branch checked out here, dated. If that
+    /// branch is already in the default branch, it says so: there is no work
+    /// there to continue. In the main working copy it also lists the
+    /// repository's works: open work first — a branch with an open session,
+    /// or a handover whose commits the default branch does not have — then
+    /// notes on branches it already contains, each newest first. The packet
+    /// is worked out each time it is asked for
     /// and never written to disk, so it cannot go stale. Under `toimija run`
     /// it carries the session's intent and scope. In a workspace folder it
     /// prints the workspace packet. Read-only; runs no checks, no network.

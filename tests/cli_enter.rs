@@ -271,6 +271,60 @@ fn a_handover_is_shown_to_the_next_agent_on_entering() {
     );
 }
 
+/// A branch whose commits the default branch already has says so, before the
+/// works: there is no work on it to continue. A branch it does not have is
+/// not claimed either way.
+#[test]
+fn entering_a_branch_already_in_main_says_so() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    // A branch main already contains, as a fast-forward merge leaves it.
+    run_git(repo, &["switch", "-c", "fix/landed"]);
+    fs::write(repo.join("landed.txt"), "done\n").unwrap();
+    run_git(repo, &["add", "landed.txt"]);
+    run_git(repo, &["commit", "-m", "landed"]);
+    run_git(repo, &["switch", "main"]);
+    run_git(repo, &["merge", "--ff-only", "fix/landed"]);
+    run_git(repo, &["switch", "fix/landed"]);
+
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        text.contains("## Branch state\n- already in main at "),
+        "{text}"
+    );
+    assert!(
+        text.contains(": no work on this branch to continue. Start new work from main.\n"),
+        "{text}"
+    );
+    assert!(
+        text.find("## Branch state").unwrap() < text.find("## Workset contract").unwrap(),
+        "{text}"
+    );
+
+    let (_, json, stderr) = toimija_in(repo, &["enter", "--json"]);
+    assert!(stderr.is_empty(), "{stderr}");
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(packet["in_base"]["base"], "main");
+    assert_eq!(
+        packet["in_base"]["tip"],
+        git_out(repo, &["rev-parse", "HEAD"])
+    );
+
+    // A branch main does not contain is not claimed.
+    run_git(repo, &["switch", "-c", "fix/open"]);
+    fs::write(repo.join("open.txt"), "open\n").unwrap();
+    run_git(repo, &["add", "open.txt"]);
+    run_git(repo, &["commit", "-m", "open"]);
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(!text.contains("## Branch state"), "{text}");
+}
+
 /// A handover belongs to a work: each worktree sees its own branch's, a
 /// worktree removed leaves its branch's behind, and the branch checked out
 /// again shows it. The main working copy lists the works, newest first and

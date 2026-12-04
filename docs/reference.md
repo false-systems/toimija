@@ -266,15 +266,33 @@ and conflicted files apart, and `--budget` caps the Markdown.
 - **Last handover**: the note the previous agent on this work, the branch
   checked out here, left, with when it was written. A detached HEAD is no
   work and has none.
+- **Branch state**: when the branch checked out here has nothing its default
+  branch lacks, the packet says so early: `already in origin/main at
+  6aad637: no work on this branch to continue. Start new work from
+  origin/main.` The JSON has `in_base` with `base` and `tip`.
 - **Works**, in the main working copy only: the repository's branches with a
-  handover or an open session in any of its worktrees, newest first, at most
-  three, each session and handover dated, and how many more there are. A
-  work whose branch was deleted keeps its handover and says so (`work
-  feat/x (branch deleted; its handover is kept)`, and `branch_deleted: true`
-  in the JSON), read from the clone's ref files; where they cannot say (a
-  reftable store, a ref that cannot be read, or a `packed-refs` that is not
-  as git writes it), nothing is claimed. The JSON has them under `works` and
-  `more_works`.
+  handover or an open session in any of its worktrees. Open work comes
+  first — a branch with an open session, or a handover whose commits the
+  default branch does not have — newest first, then notes on branches the
+  default branch already contains. At most three are shown, each session and
+  handover dated. A note in base is marked (`already in origin/main at
+  cd6ffd3; no work here to continue`; the default branch itself says `the
+  trunk; already in origin/main`) and never takes a slot from open work. A
+  work whose branch was deleted keeps its handover and says so (`work feat/x
+  (branch deleted; its handover is kept)`, and `branch_deleted: true` in the
+  JSON), read from the clone's ref files; where they cannot say (a reftable
+  store, a ref that cannot be read, or a `packed-refs` that is not as git
+  writes it), nothing is claimed. The JSON has them under `works`, with
+  `in_base` (`base`, `tip`) where the branch is in base, and counts the rest
+  under `more_works` (open) and `more_in_base`.
+- **How "in base" is known**: one `git for-each-ref --merged=<default
+  branch>` per clone with a work. A branch deleted from the clone is asked
+  about through the head its handover recorded. The default branch is
+  `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
+  `master`, read from the ref files. No network call, and no fetch: a merge
+  that has not been fetched yet is not claimed. A squash merge leaves the
+  branch's own commits outside the default branch, so it is shown as open
+  until something proves otherwise; toimija claims only what it can prove.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
   workset is allowed when a concrete dependency needs it, and is declared
@@ -762,8 +780,9 @@ Whether there are other worktrees at all is read from the files in the common
 git dir, so a repository with none pays no git process for this. With some,
 it costs one `git worktree list`, one `for-each-ref`, one `rev-list` and one
 `git status` per worktree that could be finished and that no session holds.
-The sessions are read from files. A workspace packet does not list them: it
-runs no git process per repository.
+The sessions are read from files. A workspace packet does not list them; its
+one git process per repository with a work is the `for-each-ref` that
+separates open work from notes already in base.
 
 ### `intent`
 
@@ -796,7 +815,9 @@ that branch. The packet of any worktree with that branch checked out shows it
 under "Last handover", with when it was written and HEAD at the time;
 removing a worktree keeps it, and so does deleting the branch: "Works" then
 says the branch was deleted. The main working copy's packet lists it under
-"Works", and the workspace packet under the repository.
+"Works", and the workspace packet under the repository. A note on a branch
+the default branch already contains is kept and shown, marked `already in
+...`, after open work; it never counts as open work, however new it is.
 
 On a detached HEAD there is no work, so `handover` refuses and writes
 nothing: switch to the branch the work is on first. On a branch with no
@@ -863,8 +884,9 @@ graph until it is deleted. It is read-only and asks no network.
 A workspace is a folder that holds repositories and is not a repository
 itself. It describes itself with one file, `.toimija/workspace.yaml`. In a
 workspace, `enter` and `run` work from the folder, and the agent gets a packet
-about the folder: its repositories, their branches, and each one's works: the
-branches with a session at work or a note left for the next agent.
+about the folder: its repositories, their branches, and each one's works:
+open work first (a branch with a session at work, or a note whose commits the
+default branch does not have), then notes on branches it already contains.
 
 ### The file
 
@@ -968,19 +990,23 @@ What it holds:
   - its branch, read from its `HEAD` file. A `.git` file is followed through
     its `gitdir:` line. A detached HEAD shows as `detached at` and the short
     commit id. A `HEAD` that cannot be read shows as `unknown`;
-  - its works: the branches with an open session, live or stale, in any of
-    its worktrees wherever they are, or a handover, newest first and at most
-    three, then how many more there are. Each session is dated by when it was
-    last seen, with its agent, intent and scope; each handover by when it was
-    written, with its first line;
+  - its works: open work first — a branch with an open session, live or
+    stale, in any of its worktrees wherever they are, or a handover whose
+    commits the default branch lacks — then notes on branches it already
+    contains, each newest first and at most three. Each session is dated by
+    when it was last seen, with its agent, intent and scope; each handover by
+    when it was written, with its first line. A note already in base says so
+    (`already in origin/main at cd6ffd3; no work here to continue`) and never
+    hides open work behind it; the rest of each kind are counted;
   - each session opened outside any repository whose declared scope names it
     or one of its worktrees, dated.
 
   The JSON keeps `sessions` (every worktree's, and those that name it, each
   with `work` and, when not in the main working copy, `found`), adds `works`
-  and `more_works`, and keeps `handover` for the branch the entry's own
-  folder has checked out (its main working copy, or the linked worktree the
-  entry is).
+  (each with `in_base: {base, tip}` where it applies), `more_works` for open
+  work not shown and `more_in_base` for notes in base not shown, and keeps
+  `handover` for the branch the entry's own folder has checked out (its main
+  working copy, or the linked worktree the entry is).
 - **Sessions in this folder**: the sessions `run` opened in the workspace
   folder or a plain folder below it, including their declared scope.
 - **Repository relationships**: declared connections and inferred dependencies,
@@ -991,9 +1017,13 @@ What it holds:
   section appears only when there is something to name.
 - **Not in this packet**: one line that says what is left out.
 
-The packet is built by reading files. It starts no git process, however many
-repositories the folder holds. The one git process `enter` starts here is
-the question every command asks first: is this folder inside a repository?
+The packet is built by reading files. A repository with no work costs no git
+process; one with a work starts a single `git for-each-ref --merged=<default
+branch>`, so a note on a branch the default branch already contains is told
+apart from open work. The one other git process `enter` starts here is the
+question every command asks first: is this folder inside a repository? A
+repository whose default branch cannot be named, or whose git cannot answer,
+is named under **Not read** and no work of it is claimed in base.
 
 ### Inside a member repository
 
