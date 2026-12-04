@@ -1,0 +1,38 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "f2028249cf7ab517ea8918a1ab694c03cc3c499e",
+  "head": "5dd2ac1840cc7c1f844c89947ad56c4bce041ff6",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "`src/command.rs:170` — With enough deleted-branch handovers, `enter` and `run` can hang because Toimija waits to finish writing to `git cat-file` while Git waits for Toimija to drain its full stdout pipe."
+    },
+    {
+      "level": "look",
+      "text": "`src/work.rs:1693` — The pruned-head test mocks `cat-file` and bypasses the new subprocess I/O, leaving the pipe deadlock untested."
+    },
+    {
+      "level": "look",
+      "text": "`AGENTS.md:15` — The process budget says both “per deleted branch” and “never one per branch,” although the implementation batches deleted heads once per clone."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796350284,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "c5cc98ce01d5e6bcbcb09a16331f6e32819913a9"
+}
