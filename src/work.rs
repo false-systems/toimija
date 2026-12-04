@@ -422,8 +422,9 @@ impl BaseReport {
 
 /// The branches of the clone whose commits the default branch already has,
 /// asked in one `git for-each-ref`. A branch gone from the clone keeps only
-/// the head its handover recorded, asked one at a time with `merge-base`.
-/// Failures are gaps, never a quiet "not in base": nothing is claimed.
+/// the head its handover recorded: one `git cat-file` names the heads still
+/// in the object store and one `git rev-list` answers them all. Failures and
+/// lost heads are gaps, never a quiet "not in base": nothing is claimed.
 pub fn base_report(
     runner: &dyn CommandRunner,
     dir: &Path,
@@ -436,7 +437,7 @@ pub fn base_report(
         ..BaseReport::default()
     };
     // A full ref, never a short name a tag called `main` could shadow.
-    let base_ref = full_base(common, base);
+    let base_ref = full_base(base);
     let merged = format!("--merged={base_ref}");
     match runner.run(
         dir,
@@ -849,23 +850,17 @@ pub fn default_branch(common: &Path) -> Option<String> {
 
 /// The full ref `base` names, so git never resolves a short name to a tag
 /// first: `origin/main` -> `refs/remotes/origin/main`, `main` ->
-/// `refs/heads/main`. A name the files do not settle is passed as it is and
-/// a command that cannot resolve it is a gap, never a claim.
-fn full_base(common: &Path, base: &str) -> String {
+/// `refs/heads/main`. A base this names but git cannot resolve is a gap,
+/// never a claim. The split needs no ref files, so a reftable clone is not
+/// left to git's short-name precedence.
+fn full_base(base: &str) -> String {
     if base.starts_with("refs/") {
         return base.to_string();
     }
-    if let Some((remote, branch)) = base.split_once('/') {
-        let remote_ref = format!("refs/remotes/{remote}/{branch}");
-        if ref_present(common, &remote_ref) == Some(true) {
-            return remote_ref;
-        }
+    if base.contains('/') {
+        return format!("refs/remotes/{base}");
     }
-    let local = format!("refs/heads/{base}");
-    if ref_present(common, &local) == Some(true) {
-        return local;
-    }
-    base.to_string()
+    format!("refs/heads/{base}")
 }
 
 /// A full ref without `refs/heads/` or `refs/remotes/` (`origin/main`).
@@ -1694,10 +1689,18 @@ mod tests {
     /// commands must carry the resolved ref.
     #[test]
     fn the_base_is_passed_as_a_full_ref() {
+        assert_eq!(full_base("main"), "refs/heads/main");
+        assert_eq!(full_base("master"), "refs/heads/master");
+        assert_eq!(full_base("origin/main"), "refs/remotes/origin/main");
+        assert_eq!(
+            full_base("origin/feature/kajo-linux-macos"),
+            "refs/remotes/origin/feature/kajo-linux-macos"
+        );
+        assert_eq!(full_base("refs/heads/main"), "refs/heads/main");
+
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path().join(".git");
-        fs::create_dir_all(common.join("refs/heads")).unwrap();
-        fs::write(common.join("refs/heads/main"), OID).unwrap();
+        fs::create_dir_all(&common).unwrap();
         let head = "9".repeat(40);
         let handovers = [gone_note("gone/x", &head)];
         let runner = MergedThenRevList {
