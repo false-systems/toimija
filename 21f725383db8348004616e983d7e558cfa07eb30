@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "21f725383db8348004616e983d7e558cfa07eb30",
+  "head": "a76fb6f06124aeeabe99653e86ceefe813269610",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "`src/work.rs:834` — The new literal `true` check misses `promisor = TRUE`, which Git and the previous guard both accept, so looking up a deleted branch’s missing head can trigger a network fetch on Git 2.43."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796352103,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "8a78285eb23ab79f01dc74895422a8d5f656f26b"
+}
