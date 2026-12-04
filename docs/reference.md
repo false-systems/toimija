@@ -294,9 +294,11 @@ and conflicted files apart, and `--budget` caps the Markdown.
   The default branch is
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
   `master`, read from the ref files. No network call, and no fetch: a merge
-  that has not been fetched yet is not claimed. A squash merge leaves the
-  branch's own commits outside the default branch, so it is shown as open
-  until something proves otherwise; toimija claims only what it can prove.
+  that has not been fetched yet is not claimed. Git runs with
+  `GIT_NO_LAZY_FETCH=1`, so a partial clone cannot fetch a missing object
+  either. A squash merge leaves the branch's own commits outside the default
+  branch, so it is shown as open until something proves otherwise; toimija
+  claims only what it can prove.
 - **Workset contract**: the rule for reading. Work from the changed surface
   and Read first. Configured exclusions are not scanned. Reading outside the
   workset is allowed when a concrete dependency needs it, and is declared

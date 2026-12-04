@@ -857,6 +857,15 @@ fn full_base(base: &str) -> String {
     if base.starts_with("refs/") {
         return base.to_string();
     }
+    // Git's `--short` disambiguates an ambiguous name (`origin/main` vs a
+    // local branch or tag of that name) as `remotes/origin/main` or
+    // `heads/main`; both are resolved by their prefix, never by a tag.
+    if let Some(rest) = base.strip_prefix("remotes/") {
+        return format!("refs/remotes/{rest}");
+    }
+    if let Some(rest) = base.strip_prefix("heads/") {
+        return format!("refs/heads/{rest}");
+    }
     if base.contains('/') {
         return format!("refs/remotes/{base}");
     }
@@ -1697,6 +1706,8 @@ mod tests {
             "refs/remotes/origin/feature/kajo-linux-macos"
         );
         assert_eq!(full_base("refs/heads/main"), "refs/heads/main");
+        assert_eq!(full_base("remotes/origin/main"), "refs/remotes/origin/main");
+        assert_eq!(full_base("heads/main"), "refs/heads/main");
 
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path().join(".git");

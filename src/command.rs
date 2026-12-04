@@ -78,6 +78,12 @@ const GIT_LOCATION_ENV: [&str; 7] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
+/// A partial clone must never fetch while Toimija reads: a missing object
+/// is a gap, not a reason to reach the network.
+fn forbid_lazy_fetch(command: &mut Command) {
+    command.env("GIT_NO_LAZY_FETCH", "1");
+}
+
 /// Remove the repo-locating git env vars from `command` so repository discovery
 /// falls back to the working directory we set. See [`GIT_LOCATION_ENV`].
 pub(crate) fn scrub_git_location_env(command: &mut Command) {
@@ -121,6 +127,7 @@ impl CommandRunner for ProcessCommandRunner {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd);
         scrub_git_location_env(&mut command);
+        forbid_lazy_fetch(&mut command);
         command.envs(env.iter().copied());
         let output = command.output()?;
         let status = output.status.code().unwrap_or(-1);
@@ -161,6 +168,7 @@ impl CommandRunner for ProcessCommandRunner {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd);
         scrub_git_location_env(&mut command);
+        forbid_lazy_fetch(&mut command);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -232,6 +240,17 @@ mod tests {
                 "{key} should be removed so cwd wins repository discovery"
             );
         }
+    }
+
+    #[test]
+    fn lazy_fetch_is_forbidden_for_every_git_command() {
+        let mut command = Command::new("git");
+        forbid_lazy_fetch(&mut command);
+        let mutations: HashMap<&OsStr, Option<&OsStr>> = command.get_envs().collect();
+        assert_eq!(
+            mutations.get(OsStr::new("GIT_NO_LAZY_FETCH")),
+            Some(&Some(OsStr::new("1")))
+        );
     }
 
     #[cfg(unix)]
