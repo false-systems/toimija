@@ -540,8 +540,8 @@ fn read_ref_facts(
     let discovered = discover_base(runner, repo_root);
     let base = discovered.as_ref().map(|base| base.name.clone());
     let merge_base = if head_oid.is_some() {
-        base.as_deref().and_then(|base| {
-            run_git_ok(runner, repo_root, &["merge-base", "HEAD", base])
+        discovered.as_ref().and_then(|base| {
+            run_git_ok(runner, repo_root, &["merge-base", "HEAD", &base.full])
                 .map(|text| text.trim().to_string())
         })
     } else {
@@ -592,8 +592,8 @@ fn read_ref_facts(
         None
     } else {
         match (head_oid, discovered.filter(|base| base.remote)) {
-            (Some(_), Some(Base { name, .. })) => {
-                count_ahead_behind(runner, repo_root, &name).map(|counts| (counts, name))
+            (Some(_), Some(Base { name, full, .. })) => {
+                count_ahead_behind(runner, repo_root, &full).map(|counts| (counts, name))
             }
             _ => None,
         }
@@ -762,16 +762,31 @@ fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> 
     // Branch surface compares against the integration trunk, not the branch's
     // push/pull upstream. A pushed feature branch commonly tracks
     // origin/<feature>, which would make merge-base collapse to HEAD.
-    if let Some(full) = run_git_ok(
+    if let Some(short) = run_git_ok(
         runner,
         repo_root,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
     )
     .map(|text| text.trim().to_string())
-    .filter(|text| text.starts_with("refs/remotes/"))
+    .filter(|text| !text.is_empty())
     {
+        // `--short` disambiguates (`remotes/origin/main` when a local branch
+        // or tag shares the name); the full ref is rebuilt from what it chose,
+        // never by stripping a name by hand.
+        let full = if let Some(rest) = short.strip_prefix("remotes/") {
+            format!("refs/remotes/{rest}")
+        } else if short.starts_with("refs/") {
+            short.clone()
+        } else {
+            format!("refs/remotes/{short}")
+        };
         return Some(Base {
-            name: strip_ref_prefix(&full).to_string(),
+            name: strip_ref_prefix(&short).to_string(),
             full,
             remote: true,
         });
@@ -822,6 +837,7 @@ pub(crate) fn default_branch_full(
 /// `refs/remotes/origin/main` -> `origin/main`, `refs/heads/main` -> `main`.
 fn strip_ref_prefix(full: &str) -> &str {
     full.strip_prefix("refs/remotes/")
+        .or_else(|| full.strip_prefix("remotes/"))
         .or_else(|| full.strip_prefix("refs/heads/"))
         .unwrap_or(full)
 }
@@ -1385,11 +1401,20 @@ R094\tsrc/old.rs\tsrc/renamed.rs
             .with(&DISCOVERY, 0, DISCOVERED)
             .with(&STATUS, 0, "# branch.oid headoid\0# branch.head feat/x\0")
             .with(
-                &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
                 0,
-                "refs/remotes/origin/main\n",
+                "origin/main\n",
             )
-            .with(&["merge-base", "HEAD", "origin/main"], 0, "baseoid\n")
+            .with(
+                &["merge-base", "HEAD", "refs/remotes/origin/main"],
+                0,
+                "baseoid\n",
+            )
     }
 
     #[test]
@@ -1485,9 +1510,14 @@ R094\tsrc/old.rs\tsrc/renamed.rs
     #[test]
     fn base_discovery_uses_origin_head_before_fallbacks() {
         let runner = FakeRunner::default().with(
-            &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
             0,
-            "refs/remotes/origin/trunk\n",
+            "remotes/origin/trunk\n",
         );
         assert_eq!(
             discover_base(&runner, Path::new(".")),

@@ -11,8 +11,8 @@
 //! has checked out is read from its `HEAD` file. Files answer everything
 //! except one question: whether a branch's commits are already in the default
 //! branch. That is one `git for-each-ref` per clone with a work, and one
-//! `git cat-file` plus one `git rev-list` where a handover's branch was deleted,
-//! so a note on a merged
+//! `git config` read, one `git cat-file` plus one `git rev-list` where a
+//! handover's branch was deleted, so a note on a merged
 //! branch is never shown as open work and never hides work that is.
 
 use std::collections::BTreeMap;
@@ -491,7 +491,7 @@ pub fn base_report(
         })
         .collect();
     if !gone.is_empty() {
-        if partial_clone(common) {
+        if partial_clone(runner, dir) {
             // A partial clone may fetch a missing object, which is a network
             // call Toimija refuses to make. Nothing is claimed either way.
             for (branch, head) in gone {
@@ -816,22 +816,23 @@ impl DefaultBranch {
     }
 }
 
-/// Whether the clone fetches missing objects on demand (a promisor remote),
-/// read from its `config`; no process. Toimija must not ask such a clone for
-/// an object it may not have.
-fn partial_clone(common: &Path) -> bool {
-    // Config values may be quoted. An include is not followed here; a
-    // promisor remote configured only through one is not detected, and the
-    // `GIT_NO_LAZY_FETCH` on every git command is the second guard.
-    fs::read_to_string(common.join("config")).is_ok_and(|config| {
-        config
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .any(|(key, value)| {
-                key.trim().eq_ignore_ascii_case("promisor")
-                    && value.trim().trim_matches('"').eq_ignore_ascii_case("true")
-            })
-    })
+/// Whether the clone fetches missing objects on demand (a promisor remote).
+/// One `git config` read, which follows includes and normalizes the value and
+/// touches no object; only asked where a handover outlived its branch.
+fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
+    runner
+        .run(
+            dir,
+            "git",
+            &["config", "--get-regexp", r"^remote\..*\.promisor$"],
+        )
+        .is_ok_and(|output| {
+            output.status == 0
+                && output
+                    .stdout_lossy()
+                    .lines()
+                    .any(|line| line.split_whitespace().last() == Some("true"))
+        })
 }
 
 /// The clone's default branch, read from its files: `origin/HEAD`'s target,
@@ -1636,6 +1637,8 @@ mod tests {
         rev_status: i32,
         /// Heads `cat-file` reports as gone from the object store.
         missing_heads: Vec<String>,
+        /// Whether `git config` reports a promisor remote.
+        promisor: bool,
     }
 
     impl CommandRunner for MergedThenRevList {
@@ -1651,6 +1654,12 @@ mod tests {
                 .push(args.iter().map(|arg| arg.to_string()).collect());
             let (status, stdout, stderr) = if args.first() == Some(&"for-each-ref") {
                 (0, self.merged.clone().into_bytes(), Vec::new())
+            } else if args.first() == Some(&"config") {
+                if self.promisor {
+                    (0, b"remote.origin.promisor true\n".to_vec(), Vec::new())
+                } else {
+                    (1, Vec::new(), Vec::new())
+                }
             } else {
                 (
                     self.rev_status,
@@ -1729,6 +1738,7 @@ mod tests {
             lacking: format!("{open}\n{also_open}\n"),
             rev_status: 0,
             missing_heads: Vec::new(),
+            promisor: false,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(
@@ -1772,6 +1782,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: Vec::new(),
+            promisor: false,
         };
         let _ = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         let calls = runner.calls.borrow();
@@ -1789,11 +1800,6 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path().join(".git");
         fs::create_dir_all(&common).unwrap();
-        fs::write(
-            common.join("config"),
-            "[remote \"origin\"]\n\tpromisor = \"true\"\n",
-        )
-        .unwrap();
         let head = "7".repeat(40);
         let handovers = [gone_note("gone/x", &head)];
         let runner = MergedThenRevList {
@@ -1802,6 +1808,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: Vec::new(),
+            promisor: true,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(report.get("gone/x"), None);
@@ -1835,6 +1842,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 128,
             missing_heads: Vec::new(),
+            promisor: false,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(report.get("gone/x"), None);
@@ -1867,6 +1875,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: vec![pruned.clone()],
+            promisor: false,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(
