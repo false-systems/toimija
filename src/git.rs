@@ -813,10 +813,14 @@ fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> 
         });
     }
     for candidate in ["main", "master"] {
-        if run_git_ok(runner, repo_root, &["rev-parse", "--verify", candidate]).is_some() {
+        // The full ref, so a tag called `main` cannot stand in for the
+        // branch; where the ref files cannot say (a reftable clone), this is
+        // what keeps the next candidate in play.
+        let full = format!("refs/heads/{candidate}");
+        if run_git_ok(runner, repo_root, &["rev-parse", "--verify", &full]).is_some() {
             return Some(Base {
                 name: candidate.to_string(),
-                full: format!("refs/heads/{candidate}"),
+                full,
                 remote: false,
             });
         }
@@ -1528,7 +1532,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
     #[test]
     fn base_discovery_falls_back_to_common_branch_names() {
         let runner = FakeRunner::default().with(&REMOTE_DEFAULTS, 0, "").with(
-            &["rev-parse", "--verify", "main"],
+            &["rev-parse", "--verify", "refs/heads/main"],
             0,
             "abc\n",
         );
