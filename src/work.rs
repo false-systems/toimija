@@ -824,14 +824,20 @@ fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
         .run(
             dir,
             "git",
-            &["config", "--get-regexp", r"^remote\..*\.promisor$"],
+            &[
+                "config",
+                "--bool",
+                "--get-regexp",
+                r"^remote\..*\.promisor$",
+            ],
         )
         .is_ok_and(|output| {
             output.status == 0
-                && output
-                    .stdout_lossy()
-                    .lines()
-                    .any(|line| line.split_whitespace().last() == Some("true"))
+                && output.stdout_lossy().lines().any(|line| {
+                    line.split_whitespace()
+                        .last()
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                })
         })
 }
 
