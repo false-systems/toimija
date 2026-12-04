@@ -380,6 +380,36 @@ fn a_reftable_clone_still_says_when_the_branch_is_in_base() {
     );
 }
 
+/// A tag called `main` is not the default branch; where the ref files cannot
+/// say (a reftable clone), the branch probe must still find `master`.
+#[test]
+fn a_tag_called_main_is_not_the_default_branch() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let init = common::git_at(repo)
+        .args(["init", "-q", "-b", "master", "--ref-format=reftable"])
+        .output()
+        .unwrap();
+    if !init.status.success() {
+        eprintln!("skipping: this git has no reftable support");
+        return;
+    }
+    run_git(repo, &["config", "user.email", "toimija@example.invalid"]);
+    run_git(repo, &["config", "user.name", "Toimija Test"]);
+    fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+    run_git(repo, &["add", "README.md"]);
+    run_git(repo, &["commit", "-m", "initial"]);
+    run_git(repo, &["tag", "main"]);
+
+    let (ok, json, stderr) = toimija_in(repo, &["enter", "--json"]);
+    assert!(ok, "{stderr}");
+    let packet: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(packet["git"]["base"], "master", "{packet:#}");
+}
+
 /// A handover belongs to a work: each worktree sees its own branch's, a
 /// worktree removed leaves its branch's behind, and the branch checked out
 /// again shows it. The main working copy lists the works, newest first and
