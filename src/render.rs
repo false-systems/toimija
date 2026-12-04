@@ -408,7 +408,7 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         if session_on_branch {
             said.push_str(" A session is on it.");
         } else if packet.git.dirty {
-            said.push_str(" Its uncommitted changes are the only work here.");
+            said.push_str(" This worktree has uncommitted changes.");
         } else {
             // Another session may be on it in a terminal this packet cannot
             // see, so this names committed work, never "no work at all".

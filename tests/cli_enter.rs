@@ -323,7 +323,7 @@ fn entering_a_branch_already_in_main_says_so() {
     let (ok, text, stderr) = toimija_in(repo, &["enter"]);
     assert!(ok, "{stderr}");
     assert!(
-        text.contains("Its uncommitted changes are the only work here"),
+        text.contains("This worktree has uncommitted changes."),
         "{text}"
     );
     fs::remove_file(repo.join("uncommitted.txt")).unwrap();
