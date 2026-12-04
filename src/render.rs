@@ -396,21 +396,17 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         write_h2(&mut output, "Branch state");
         let base = &in_base.base;
         let at = short_oid(&in_base.tip);
-        let said = if packet.session.is_some() {
-            format!(
-                "- already in {base} at {at}: the branch adds no commits of its own; a session is on it."
-            )
+        let mut said =
+            format!("- already in {base} at {at}: the branch adds no commits of its own.");
+        if packet.session.is_some() {
+            said.push_str(" A session is on it.");
         } else if packet.git.dirty {
-            format!(
-                "- already in {base} at {at}: the branch adds no commits of its own; its \
-                 uncommitted changes are the only work here."
-            )
+            said.push_str(" Its uncommitted changes are the only work here.");
         } else {
-            format!(
-                "- already in {base} at {at}: no work on this branch to continue. Start new \
-                 work from {base}."
-            )
-        };
+            // Another session may be on it in a terminal this packet cannot
+            // see, so this names committed work, never "no work at all".
+            said.push_str(" No committed work is here to continue.");
+        }
         writeln!(&mut output, "{said}").unwrap();
     }
 

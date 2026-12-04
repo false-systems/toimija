@@ -298,7 +298,9 @@ fn entering_a_branch_already_in_main_says_so() {
         "{text}"
     );
     assert!(
-        text.contains(": no work on this branch to continue. Start new work from main.\n"),
+        text.contains(
+            ": the branch adds no commits of its own. No committed work is here to continue.\n"
+        ),
         "{text}"
     );
     assert!(
@@ -321,7 +323,7 @@ fn entering_a_branch_already_in_main_says_so() {
     let (ok, text, stderr) = toimija_in(repo, &["enter"]);
     assert!(ok, "{stderr}");
     assert!(
-        text.contains("its uncommitted changes are the only work here"),
+        text.contains("Its uncommitted changes are the only work here"),
         "{text}"
     );
     fs::remove_file(repo.join("uncommitted.txt")).unwrap();

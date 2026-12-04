@@ -98,7 +98,7 @@ from a branch that still has work:
 ```console
 $ toimija enter
 ## Branch state
-- already in origin/main at 6aad637: no work on this branch to continue. Start new work from origin/main.
+- already in origin/main at 6aad637: the branch adds no commits of its own. No committed work is here to continue.
 
 ## Works
 Newest first: open work — a branch with an open session, or a handover whose commits the default branch does not have — then notes on branches it already has, in any of this repository's worktrees.
