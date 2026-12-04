@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "ff3eced11bcada2cbdad5fbaf5df6561c8bf5057",
+  "head": "81c87f6d8261c67e610dc947e3edc8cd1cf56d3e",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`src/git.rs:815` — In a reftable clone with a `main` tag and `master` as its only default branch, the short-name probe accepts the tag, then ancestry checks fail against the nonexistent `refs/heads/main` without trying `master`."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796352197,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "a76fb6f06124aeeabe99653e86ceefe813269610"
+}
