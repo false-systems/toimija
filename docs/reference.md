@@ -268,10 +268,10 @@ and conflicted files apart, and `--budget` caps the Markdown.
   work and has none.
 - **Branch state**: when the branch checked out here has nothing its default
   branch lacks, the packet says so early: `already in origin/main at
-  6aad637: the branch adds no commits of its own.` It also says whether a
-  session is on the branch or its worktree has uncommitted changes,
-  and otherwise that no committed work is here to continue. The JSON has
-  `in_base` with `base` and `tip`.
+  6aad637: the branch adds no commits of its own.` It names a session it can
+  see (the caller's own, or one the Works list) and says when this worktree
+  has uncommitted changes; otherwise it says no committed work is here to
+  continue. The JSON has `in_base` with `base` and `tip`.
 - **Works**, in the main working copy only: the repository's branches with a
   handover or an open session in any of its worktrees. Open work comes
   first — a branch with an open session, or a handover whose commits the
