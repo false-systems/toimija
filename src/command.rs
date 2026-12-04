@@ -166,10 +166,31 @@ impl CommandRunner for ProcessCommandRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input)?;
-        }
+        // Write in a thread while `wait_with_output` drains stdout: writing
+        // the whole input first deadlocks once the child fills the pipe with
+        // output before it has read all of its input.
+        let input = input.to_vec();
+        let writer = child.stdin.take().map(|mut stdin| {
+            std::thread::spawn(move || {
+                let written = stdin.write_all(&input);
+                drop(stdin);
+                written
+            })
+        });
         let output = child.wait_with_output()?;
+        if let Some(writer) = writer {
+            match writer.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if !output.status.success() => {
+                    // The child stopped reading; its status and stderr say why.
+                    debug!(event = "toimija.command.stdin.early", error = %error);
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => {
+                    return Err(std::io::Error::other("the stdin writer thread panicked"));
+                }
+            }
+        }
         let status = output.status.code().unwrap_or(-1);
         debug!(
             event = "toimija.git.command.finish",
@@ -222,5 +243,27 @@ mod tests {
 
         assert_eq!(output.stdout, vec![0xff]);
         assert_eq!(output.stdout_lossy(), "�");
+    }
+
+    /// More input than a pipe holds, echoed as more output than a pipe holds:
+    /// writing stdin to completion before reading stdout would deadlock.
+    #[cfg(unix)]
+    #[test]
+    fn stdin_is_written_while_stdout_is_drained() {
+        let input = vec![b'x'; 1024 * 1024];
+        let expected = input.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let output =
+                ProcessCommandRunner.run_with_stdin(Path::new("."), "sh", &["-c", "cat"], &input);
+            let _ = sent.send(output);
+        });
+        let output = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("run_with_stdin did not finish: stdin and stdout deadlocked")
+            .unwrap();
+        assert_eq!(output.status, 0);
+        assert_eq!(output.stdout.len(), expected.len());
+        assert_eq!(output.stdout, expected);
     }
 }
