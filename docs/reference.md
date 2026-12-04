@@ -298,7 +298,7 @@ and conflicted files apart, and `--budget` caps the Markdown.
   The default branch is
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
   `master`, read from the ref files; where they name none (a reftable
-  clone), git is asked for the full ref once. No
+  clone), git is asked for the full ref (up to four processes). No
   network call, and no fetch: a merge
   that has not been fetched yet is not claimed. Git runs with
   `GIT_NO_LAZY_FETCH=1`; in a partial clone a deleted branch's recorded head
@@ -1035,8 +1035,8 @@ The packet is built by reading files. A repository with no work costs no git
 process; one with a work starts a single `git for-each-ref --merged=<default
 branch>`, plus a `git config` read, one `git cat-file` and one `git rev-list`
 where a handover's branch was deleted; where the ref files cannot name a
-default branch (a reftable clone), it asks git for it, up to a few processes
-once per such repository. A note on a branch the default branch already
+default branch (a reftable clone), it asks git for it, up to four git
+processes per such repository. A note on a branch the default branch already
 contains is then told apart from open work. The one other git process `enter` starts here is the question every
 command asks first: is this folder inside a repository? A repository whose
 default branch cannot be named, or whose git cannot answer, is named under

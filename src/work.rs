@@ -476,6 +476,15 @@ pub fn base_report(
         .map(|(branch, _)| branch.as_str())
         .collect();
     let present = branches_present(common, &branches);
+    // A clone whose refs cannot be read (a reftable store) cannot even say
+    // whether a branch still exists: that is a gap, not a quiet "open".
+    for ((branch, _), present) in handovers.iter().zip(&present) {
+        if present.is_none() && !report.in_base.contains_key(branch) {
+            report.gaps.push(format!(
+                "cannot say whether {branch} still exists: the clone's refs cannot be read"
+            ));
+        }
+    }
     let gone: Vec<(&str, &str)> = handovers
         .iter()
         .zip(present)
@@ -1799,6 +1808,33 @@ mod tests {
             .find(|call| call[0] == "rev-list")
             .expect("a rev-list");
         assert_eq!(rev_list.last().map(String::as_str), Some("refs/heads/main"));
+    }
+
+    #[test]
+    fn reftable_branch_presence_is_a_gap_not_silence() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(common.join("reftable")).unwrap();
+        let head = "8".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: false,
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("cannot say whether gone/x still exists")),
+            "{:?}",
+            report.gaps()
+        );
     }
 
     #[test]
