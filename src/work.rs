@@ -10,8 +10,9 @@
 //! worktree is named by `<common>/worktrees/<name>/gitdir`. The branch each
 //! has checked out is read from its `HEAD` file. Files answer everything
 //! except one question: whether a branch's commits are already in the default
-//! branch. That is one `git for-each-ref` per clone with a work, so a note on
-//! a merged branch is never shown as open work and never hides work that is.
+//! branch. That is one `git for-each-ref` per clone with a work, and one
+//! `git rev-list` where a handover's branch was deleted, so a note on a merged
+//! branch is never shown as open work and never hides work that is.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -464,24 +465,50 @@ pub fn base_report(
     }
 
     // A branch whose local ref is gone has only its handover's recorded head
-    // to ask about. A branch whose ref cannot be looked up is not claimed
-    // either way.
+    // to ask about: all of them in one `rev-list`, never one process per
+    // branch. A branch whose ref cannot be looked up is not claimed either
+    // way, and a `rev-list` that fails is a gap, never a quiet "open".
     let branches: Vec<&str> = handovers
         .iter()
         .map(|(branch, _)| branch.as_str())
         .collect();
     let present = branches_present(common, &branches);
-    for ((branch, handover), present) in handovers.iter().zip(present) {
-        if present != Some(false) || report.in_base.contains_key(branch) {
-            continue;
-        }
-        let Some(head) = handover.head.as_deref().filter(|head| !head.is_empty()) else {
-            continue;
-        };
-        if let Ok(output) = runner.run(dir, "git", &["merge-base", "--is-ancestor", head, base])
-            && output.status == 0
-        {
-            report.in_base.insert(branch.clone(), head.to_string());
+    let gone: Vec<(&str, &str)> = handovers
+        .iter()
+        .zip(present)
+        .filter(|((branch, _), present)| {
+            *present == Some(false) && !report.in_base.contains_key(branch)
+        })
+        .filter_map(|((branch, handover), _)| {
+            handover
+                .head
+                .as_deref()
+                .filter(|head| !head.is_empty())
+                .map(|head| (branch.as_str(), head))
+        })
+        .collect();
+    if !gone.is_empty() {
+        let mut args = vec!["rev-list"];
+        args.extend(gone.iter().map(|(_, head)| *head));
+        args.push("--not");
+        args.push(base);
+        match runner.run(dir, "git", &args) {
+            Ok(output) if output.status == 0 => {
+                let lacking: std::collections::BTreeSet<String> = output
+                    .stdout_lossy()
+                    .lines()
+                    .map(|line| line.trim().to_string())
+                    .collect();
+                for (branch, head) in gone {
+                    if !lacking.contains(head) {
+                        report.in_base.insert(branch.to_string(), head.to_string());
+                    }
+                }
+            }
+            Ok(output) => report
+                .gaps
+                .push(format!("git rev-list: {}", output.stderr_lossy().trim())),
+            Err(error) => report.gaps.push(format!("git rev-list: {error}")),
         }
     }
     report
@@ -714,12 +741,37 @@ pub fn default_branch(common: &Path) -> Option<String> {
     {
         return Some(short_ref(target));
     }
-    for candidate in [
-        "refs/remotes/origin/main",
-        "refs/remotes/origin/master",
-        "refs/heads/main",
-        "refs/heads/master",
-    ] {
+    // No `origin/HEAD`: name every remote's `HEAD`, `main` and `master` as
+    // git's own base discovery does, so a single remote not called `origin`
+    // is found too and the workspace compares a repository with the same
+    // base its own packet does.
+    let mut listing = String::new();
+    let remotes = common.join("refs/remotes");
+    if let Ok(entries) = fs::read_dir(&remotes) {
+        for entry in entries.flatten() {
+            let remote = entry.file_name();
+            let Some(remote) = remote.to_str() else {
+                continue;
+            };
+            if let Ok(text) = fs::read_to_string(remotes.join(remote).join("HEAD"))
+                && let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
+                && target.starts_with("refs/remotes/")
+                && ref_present(common, target) != Some(false)
+            {
+                writeln!(listing, "refs/remotes/{remote}/HEAD {target}").unwrap();
+            }
+            for branch in ["main", "master"] {
+                let full = format!("refs/remotes/{remote}/{branch}");
+                if ref_present(common, &full) == Some(true) {
+                    writeln!(listing, "{full} ").unwrap();
+                }
+            }
+        }
+    }
+    if let Some(short) = crate::git::remote_default_branch(&listing) {
+        return Some(short);
+    }
+    for candidate in ["refs/heads/main", "refs/heads/master"] {
         if ref_present(common, candidate) == Some(true) {
             return Some(short_ref(candidate));
         }
@@ -867,6 +919,14 @@ pub fn render_works(
             let trunk = work.branch.as_deref() == Some(in_base.base.trim_start_matches("origin/"));
             if trunk {
                 writeln!(out, "{indent}  - the trunk; already in {}", in_base.base).unwrap();
+            } else if !work.sessions.is_empty() {
+                writeln!(
+                    out,
+                    "{indent}  - already in {} at {}; a session is on it",
+                    in_base.base,
+                    short_tip(&in_base.tip)
+                )
+                .unwrap();
             } else {
                 writeln!(
                     out,
@@ -1346,6 +1406,10 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].sessions, [seen("1-1", 900)]);
         assert!(shown[0].in_base.is_some(), "the branch is still flagged");
+        let mut out = String::new();
+        render_works(&mut out, &shown, 0, 0, "");
+        assert!(out.contains("a session is on it"), "{out}");
+        assert!(!out.contains("no work here to continue"), "{out}");
     }
 
     #[test]
@@ -1383,9 +1447,137 @@ mod tests {
         .unwrap();
         assert_eq!(default_branch(&local).as_deref(), Some("main"));
 
+        // A single remote not called `origin` is found too, as the
+        // repository packet's own base discovery does.
+        let other = temp.path().join("other");
+        fs::create_dir_all(other.join("refs/remotes/upstream")).unwrap();
+        fs::write(
+            other.join("refs/remotes/upstream/HEAD"),
+            "ref: refs/remotes/upstream/trunk\n",
+        )
+        .unwrap();
+        fs::write(other.join("refs/remotes/upstream/trunk"), OID).unwrap();
+        assert_eq!(default_branch(&other).as_deref(), Some("upstream/trunk"));
+
         // Nothing names a base: nothing is claimed.
         let none = temp.path().join("none");
         fs::create_dir_all(none.join("refs/heads")).unwrap();
         assert_eq!(default_branch(&none), None);
+    }
+
+    struct MergedThenRevList {
+        calls: std::cell::RefCell<Vec<Vec<String>>>,
+        merged: String,
+        lacking: String,
+        rev_status: i32,
+    }
+
+    impl CommandRunner for MergedThenRevList {
+        fn run(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| arg.to_string()).collect());
+            let (status, stdout, stderr) = if args.first() == Some(&"for-each-ref") {
+                (0, self.merged.clone().into_bytes(), Vec::new())
+            } else {
+                (
+                    self.rev_status,
+                    self.lacking.clone().into_bytes(),
+                    if self.rev_status == 0 {
+                        Vec::new()
+                    } else {
+                        b"fatal: bad object".to_vec()
+                    },
+                )
+            };
+            Ok(crate::command::CommandOutput {
+                status,
+                stdout,
+                stderr,
+            })
+        }
+    }
+
+    fn gone_note(branch: &str, head: &str) -> (String, Handover) {
+        let mut handover = note(100, branch, "gone");
+        handover.head = Some(head.to_string());
+        (branch.to_string(), handover)
+    }
+
+    #[test]
+    fn gone_branches_are_asked_in_one_rev_list_not_one_process_each() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let in_base = "a".repeat(40);
+        let open = "b".repeat(40);
+        let also_open = "c".repeat(40);
+        let handovers = [
+            gone_note("gone/in-base", &in_base),
+            gone_note("gone/open", &open),
+            gone_note("gone/also-open", &also_open),
+        ];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: format!("refs/heads/main\0{OID}\n"),
+            lacking: format!("{open}\n{also_open}\n"),
+            rev_status: 0,
+        };
+        let report = base_report(&runner, temp.path(), &common, "main", &handovers);
+        assert_eq!(
+            report.get("gone/in-base"),
+            Some(InBase {
+                base: "main".to_string(),
+                tip: in_base
+            })
+        );
+        assert_eq!(report.get("gone/open"), None);
+        assert_eq!(report.get("gone/also-open"), None);
+        assert!(report.gaps().is_empty(), "{:?}", report.gaps());
+        let calls = runner.calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call[0] == "for-each-ref")
+                .count(),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|call| call[0] == "rev-list").count(),
+            1,
+            "one rev-list for all three gone branches: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_rev_list_is_a_gap_not_a_quiet_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "d".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: format!("refs/heads/main\0{OID}\n"),
+            lacking: String::new(),
+            rev_status: 128,
+        };
+        let report = base_report(&runner, temp.path(), &common, "main", &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.starts_with("git rev-list")),
+            "{:?}",
+            report.gaps()
+        );
     }
 }

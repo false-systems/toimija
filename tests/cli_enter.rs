@@ -315,6 +315,17 @@ fn entering_a_branch_already_in_main_says_so() {
         git_out(repo, &["rev-parse", "HEAD"])
     );
 
+    // Uncommitted work on an in-base branch is still work: the packet says
+    // what is here instead of sending the reader away.
+    fs::write(repo.join("uncommitted.txt"), "still to commit\n").unwrap();
+    let (ok, text, stderr) = toimija_in(repo, &["enter"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        text.contains("its uncommitted changes are the only work here"),
+        "{text}"
+    );
+    fs::remove_file(repo.join("uncommitted.txt")).unwrap();
+
     // A branch main does not contain is not claimed.
     run_git(repo, &["switch", "-c", "fix/open"]);
     fs::write(repo.join("open.txt"), "open\n").unwrap();

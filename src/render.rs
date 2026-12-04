@@ -388,20 +388,30 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         write_handover(&mut output, handover);
     }
 
-    // A branch whose commits the default branch already has: no work is left
-    // on it, whatever note it carries. Said before the works, so a reader
-    // does not start looking for work that is not there.
+    // A branch whose commits the default branch already has: nothing is left
+    // on it to land, though a session or uncommitted changes may still be
+    // here. Said before the works, so a reader does not start looking for
+    // committed work that is not there.
     if let Some(in_base) = &packet.in_base {
         write_h2(&mut output, "Branch state");
-        writeln!(
-            &mut output,
-            "- already in {} at {}: no work on this branch to continue. Start new work \
-             from {}.",
-            in_base.base,
-            short_oid(&in_base.tip),
-            in_base.base
-        )
-        .unwrap();
+        let base = &in_base.base;
+        let at = short_oid(&in_base.tip);
+        let said = if packet.session.is_some() {
+            format!(
+                "- already in {base} at {at}: the branch adds no commits of its own; a session is on it."
+            )
+        } else if packet.git.dirty {
+            format!(
+                "- already in {base} at {at}: the branch adds no commits of its own; its \
+                 uncommitted changes are the only work here."
+            )
+        } else {
+            format!(
+                "- already in {base} at {at}: no work on this branch to continue. Start new \
+                 work from {base}."
+            )
+        };
+        writeln!(&mut output, "{said}").unwrap();
     }
 
     // In the main working copy: the repository's works that have a handover

@@ -8,8 +8,9 @@
 //! keeps per work, and bounded root dependency manifests and
 //! lockfiles. Build definitions are never executed. A repository with no
 //! work costs no git process; one with a work starts a single
-//! `git for-each-ref`, so its notes on branches the default branch already
-//! contains are told apart from open work. What a file cannot tell
+//! `git for-each-ref`, and one `git rev-list` when a handover's branch was
+//! deleted, so its notes on branches the default branch already contains are
+//! told apart from open work. What a file cannot tell
 //! (uncommitted work, validation) is not in the packet; `toimija enter`
 //! inside a repository has it.
 

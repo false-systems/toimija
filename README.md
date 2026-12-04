@@ -112,7 +112,8 @@ Newest first: open work — a branch with an open session, or a handover whose c
 
 It is a fact about commits, not a landing verdict: a branch is "in base" when
 every commit it has is already in the default branch. Toimija asks git that
-once per repository that has a work (`for-each-ref`), and reads everything
+once per repository that has a work (`for-each-ref`, and one `rev-list` where
+a handover's branch was deleted), and reads everything
 else from files. It never fetches, so a merge you have not fetched yet is
 shown as open, never guessed as done. A squash merge leaves the branch's own
 commits outside the default branch and is also shown as open: the packet
@@ -201,9 +202,9 @@ one job and works alone.
   asks are asked for what they already know: vessa with `--no-collect`, so
   it starts no collect, which would reach the network. While an agent runs
   under `toimija run`, it starts no git process. A workspace packet starts
-  one `git for-each-ref` for a repository that has a work, to say which
-  branches the default branch already contains; a repository with no work
-  costs none.
+  one `git for-each-ref` for a repository that has a work, and one
+  `rev-list` where a handover's branch was deleted, to say which branches
+  the default branch already contains; a repository with no work costs none.
 - It does not parse source code or keep an index. What to read first comes
   from file paths.
 
