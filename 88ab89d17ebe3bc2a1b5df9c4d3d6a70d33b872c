@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "88ab89d17ebe3bc2a1b5df9c4d3d6a70d33b872c",
+  "head": "04c03559da99bcc080e7f5e5121ec53f40ed3a8f",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`docs/reference.md:272` — The reference promises session status, but Branch state can omit an active session when it falls outside the three displayed Works entries or when the packet is for a linked worktree."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796350599,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "679d4a21de0852ea92f4c538f12dede14d317963"
+}
