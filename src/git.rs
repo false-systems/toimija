@@ -758,7 +758,7 @@ struct Base {
     remote: bool,
 }
 
-fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> {
+fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Option<Base> {
     // Branch surface compares against the integration trunk, not the branch's
     // push/pull upstream. A pushed feature branch commonly tracks
     // origin/<feature>, which would make merge-base collapse to HEAD.
@@ -832,7 +832,7 @@ fn discover_base(runner: &impl CommandRunner, repo_root: &Path) -> Option<Base> 
 /// Used where the ref files cannot say (a reftable clone): one or two git
 /// processes, and only then.
 pub(crate) fn default_branch_full(
-    runner: &impl CommandRunner,
+    runner: &dyn CommandRunner,
     repo_root: &Path,
 ) -> Option<(String, String)> {
     discover_base(runner, repo_root).map(|base| (base.name, base.full))
@@ -904,11 +904,11 @@ fn run_git_required_bytes(
 }
 
 /// Run a git command, returning its stdout only on success.
-pub(crate) fn run_git_ok(runner: &impl CommandRunner, cwd: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn run_git_ok(runner: &dyn CommandRunner, cwd: &Path, args: &[&str]) -> Option<String> {
     run_git_ok_bytes(runner, cwd, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn run_git_ok_bytes(runner: &impl CommandRunner, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn run_git_ok_bytes(runner: &dyn CommandRunner, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = runner.run(cwd, "git", args).ok()?;
     (output.status == 0).then_some(output.stdout)
 }
@@ -920,7 +920,7 @@ const BRANCH_DIFF_SOURCE: &str = "git diff --name-status <merge-base> HEAD";
 /// unlike [`run_git_ok_bytes`], spawn failure and a nonzero exit come back as
 /// distinct, safe diagnostics instead of collapsing into `None`.
 pub(crate) fn run_git_observed(
-    runner: &impl CommandRunner,
+    runner: &dyn CommandRunner,
     cwd: &Path,
     args: &[&str],
 ) -> Result<Vec<u8>, String> {

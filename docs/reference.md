@@ -286,7 +286,10 @@ and conflicted files apart, and `--budget` caps the Markdown.
   store, a ref that cannot be read, or a `packed-refs` that is not as git
   writes it), nothing is claimed. The JSON has them under `works`, with
   `in_base` (`base`, `tip`) where the branch is in base, and counts the rest
-  under `more_works` (open) and `more_in_base`.
+  under `more_works` (not known to be in base) and `more_in_base`. A note
+  whose ancestry could not be read (a failed question, a pruned recorded
+  head) is shown as open and counted under `more_works`; the gap is named
+  under **Not read**.
 - **How "in base" is known**: one `git for-each-ref --merged=<default
   branch>` per clone with a work, and a `git config` read, one `git cat-file` and one `git rev-list`
   where a handover's branch was deleted (all such heads in one process, never

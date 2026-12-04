@@ -57,7 +57,8 @@ pub struct ContextPacket {
     /// [`crate::work::SHOWN`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<crate::work::Work>,
-    /// How many more open works than `works` shows there are.
+    /// How many more works not known to be in base than `works` shows there
+    /// are; a work whose state could not be read is counted here.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_works: usize,
     /// How many more notes on branches already in base than `works` shows.

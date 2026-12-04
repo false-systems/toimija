@@ -182,7 +182,8 @@ pub struct Repository {
     /// default branch, each newest first, at most [`work::SHOWN`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<Work>,
-    /// How many more open works than `works` shows there are.
+    /// How many more works not known to be in base than `works` shows there
+    /// are; a work whose state could not be read is counted here.
     #[serde(skip_serializing_if = "is_zero")]
     pub more_works: usize,
     /// How many more notes on branches already in the default branch there
@@ -390,7 +391,10 @@ fn repository(
             let base = if handovers.is_empty() && !has_sessions {
                 None
             } else {
-                let base = work::default_branch(common);
+                let base = work::default_branch(common).or_else(|| {
+                    crate::git::default_branch_full(runner, dir)
+                        .map(|(name, full)| work::DefaultBranch { name, full })
+                });
                 if base.is_none() {
                     note(
                         "in-base work",
