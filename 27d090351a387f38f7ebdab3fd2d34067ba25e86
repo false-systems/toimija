@@ -1,0 +1,38 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "27d090351a387f38f7ebdab3fd2d34067ba25e86",
+  "head": "64df521eee5e574284002dd28e371398b78e0a9d",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "`docs/reference.md:289` A branch with an open session can count toward `more_works` even when its commits are known to be in base."
+    },
+    {
+      "level": "look",
+      "text": "`docs/reference.md:292` Repository packets list ancestry gaps under **Warnings**, so readers following this section will look under the wrong heading."
+    },
+    {
+      "level": "look",
+      "text": "`docs/reference.md:1038` When the ref files cannot name a base, the new workspace fallback can start up to four additional Git processes per repository with work, which the documented process budget omits."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796379405,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "f1d46922222f4396d2c1d78464b33df916fc9338"
+}
