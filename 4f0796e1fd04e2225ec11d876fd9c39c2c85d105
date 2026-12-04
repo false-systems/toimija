@@ -1,0 +1,25 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "4f0796e1fd04e2225ec11d876fd9c39c2c85d105",
+  "head": "7782336d66c6e2416cc55def088d622d630f46ca",
+  "base": "58cd119d1aa32628833ac8bfafaef1189beb7188",
+  "level": "fine",
+  "findings": [],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1796352622,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0/bin/node",
+      "sha256": "3d20eb74a0cc2d807e8b97a8b214010321592abe0c0f237b900e076fd5eefc2c"
+    }
+  },
+  "follows": "2ac8242be55653102f94e789f61dc6320bbcb920"
+}
