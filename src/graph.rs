@@ -65,9 +65,31 @@ pub enum Review {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Present {
     pub agent: String,
+    /// The name and role the session declared; absent where it declared
+    /// none. Its own words, checked by nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub liveness: &'static str,
     pub intent: Option<String>,
     pub worktree: String,
+}
+
+impl Present {
+    /// The session as it is shown: its agent, then the name and the role it
+    /// declared, where it declared them (`codex salmon (reviewer)`).
+    pub fn who(&self) -> String {
+        let mut who = self.agent.clone();
+        if let Some(name) = &self.name {
+            who.push(' ');
+            who.push_str(name);
+        }
+        if let Some(role) = &self.role {
+            who.push_str(&format!(" ({role})"));
+        }
+        who
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -475,6 +497,8 @@ fn present(
             };
             by_branch.entry(branch).or_default().push(Present {
                 agent: view.agent_label().to_string(),
+                name: view.marker.name.clone(),
+                role: view.marker.role.clone(),
                 liveness,
                 intent: view.marker.intent.clone(),
                 worktree: view.marker.worktree.clone(),
@@ -908,7 +932,7 @@ pub fn render_text(graph: &Graph) -> String {
                 }
                 for (index, session) in tip.sessions.iter().enumerate() {
                     out.push_str(if index == 0 { "  " } else { "; " });
-                    let _ = write!(out, "{} {}", session.agent, session.liveness);
+                    let _ = write!(out, "{} {}", session.who(), session.liveness);
                     match &session.intent {
                         Some(intent) => {
                             let _ = write!(out, ": \"{}\"", shorten(intent));

@@ -89,6 +89,36 @@ fn graph_shows_a_session_open_on_the_branch_with_its_intent() {
         .stdout(predicate::str::contains("live: \"fix the watcher\""));
 }
 
+/// A session that declared a name and a role is shown with both beside its
+/// agent, in the text and the JSON.
+#[test]
+fn graph_shows_a_session_with_its_declared_name_and_role() {
+    if !git_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let toimija = assert_cmd::cargo::cargo_bin("toimija");
+    let graph = |extra: &[&str]| {
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(["run", "--intent", "read the change"])
+            .args(["--name", "salmon", "--role", "reviewer", "--"])
+            .arg(&toimija)
+            .arg("graph")
+            .args(extra)
+            .assert()
+            .success()
+    };
+    graph(&[]).stdout(predicate::str::contains(
+        " salmon (reviewer) live: \"read the change\"",
+    ));
+    graph(&["--json"])
+        .stdout(predicate::str::contains("\"name\": \"salmon\""))
+        .stdout(predicate::str::contains("\"role\": \"reviewer\""));
+}
+
 #[test]
 fn graph_exits_4_and_says_what_is_missing_when_a_session_marker_is_unreadable() {
     if !git_available() {

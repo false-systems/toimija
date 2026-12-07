@@ -1189,7 +1189,7 @@ pub fn graph(
                     let intent = session.intent.as_deref().unwrap_or("intent not given");
                     notes.push(below().add(Tone::Accent, "↳ ").add(
                         Tone::Dim,
-                        format!("{} {}: {intent}", session.agent, session.liveness),
+                        format!("{} {}: {intent}", session.who(), session.liveness),
                     ));
                 }
                 for agent in around.agents.iter().filter(|agent| on(&agent.branch)) {
@@ -2195,6 +2195,45 @@ mod tests {
                 "╰────────────────────────────────────╯",
             ]
         );
+    }
+
+    /// A session on a tip is shown with the name and role it declared, in
+    /// its own words; one that declared neither is shown by agent alone.
+    #[test]
+    fn a_session_on_a_tip_is_shown_with_its_declared_name_and_role() {
+        let present = |name: Option<&str>, role: Option<&str>| crate::graph::Present {
+            agent: "codex".to_string(),
+            name: name.map(str::to_string),
+            role: role.map(str::to_string),
+            liveness: "live",
+            intent: Some("why".to_string()),
+            worktree: "/work/one".to_string(),
+        };
+        let mut one = tip("*", "aaaaaaa1111", "feat/one", Proof::NotRun, Review::None);
+        if let GraphLine::Tip { tip, .. } = &mut one {
+            tip.sessions = vec![
+                present(Some("salmon"), Some("reviewer")),
+                present(None, None),
+            ];
+        }
+        let graph_of = Graph {
+            lines: vec![one],
+            ..three_tips()
+        };
+        let (ahead, committed) = (HashMap::new(), HashMap::new());
+        let cards = graph(
+            "alpha",
+            Branches::Read(&graph_of),
+            &around(&ahead, &committed, &[], &[], None),
+            20,
+            60,
+        );
+        let lines = plain(&cards).join("\n");
+        assert!(
+            lines.contains("↳ codex salmon (reviewer) live: why"),
+            "{lines}"
+        );
+        assert!(lines.contains("↳ codex live: why"), "{lines}");
     }
 
     #[test]

@@ -896,8 +896,13 @@ $ toimija graph
 * abf372f  origin/main, main proven   review: none
 ```
 
+A session on a tip is shown by its agent, then the name and role it
+declared, where it declared them: `codex salmon (reviewer) live: "why"`. They
+are its own words; toimija checks neither.
+
 `--json` prints `toimija-graph.v1`: the base, the lines in order (a tip with
-its commit, branches, subject, proof, review, sessions and, where it shows
+its commit, branches, subject, proof, review, sessions (each with `name` and
+`role` where it declared them) and, where it shows
 one, `approval` (`state`, and `waits` where something waits), or a graph
 edge) and `warnings` naming what could not be read. With a warning the graph
 is still printed and the exit code is 4: it is not the whole picture. A branch
@@ -1145,7 +1150,8 @@ workspace folder or any of its repositories:
   mark. Under the tip your shell has checked out are its commit and
   subject and the handover `toimija handover` left on that branch. Under
   every tip a working copy has checked out are the sessions open there
-  (`↳ claude live: why`) and the agent sessions vessa read in that working
+  (`↳ claude live: why`, or `↳ codex salmon (reviewer) live: why` where the
+  session declared a name and a role) and the agent sessions vessa read in that working
   copy, in every view. View `2` adds, for every tip, the commits sykli
   counts it ahead of the base (`+4`), its commit and subject while
   everything fits, what sykli's records say of its gate, and its handover.
