@@ -1,0 +1,35 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "fb39d79ab703708dcd2d4ceb64689decb34a3636",
+  "head": "cfb5aa051fb2ff3614579189d6b11eeb8538058c",
+  "base": "a31af2a45c10ae438a51e9fe287e889b08e59eec",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:717 The identity write can fail after `run` has created its marker, leaving a session on disk for an agent that never launched because both launch paths skip startup cleanup on this error."
+    },
+    {
+      "level": "look",
+      "text": "src/session.rs:388 The validator accepts embedded Unicode line and paragraph separators, so a label can render across multiple lines despite the documented one-line limit."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796684408,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  }
+}
