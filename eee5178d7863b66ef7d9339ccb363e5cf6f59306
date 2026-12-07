@@ -1,0 +1,9 @@
+{
+  "schema": "sykli-approval.v1",
+  "tree": "eee5178d7863b66ef7d9339ccb363e5cf6f59306",
+  "head": "ec099adf0eae8870ea940d91430ff19e3259247a",
+  "base": "994cb8d5ba699141150a4323acacefc04fb85829",
+  "why": "CI pin moves to sykli 75b2150; install the new sykli everywhere",
+  "by": "Yair Etziony <yair.etziony@gmail.com>",
+  "at": 1796680186
+}
