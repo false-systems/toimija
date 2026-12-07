@@ -1,0 +1,9 @@
+{
+  "schema": "sykli-approval.v1",
+  "tree": "d6d0ae526ced1e7e25265ba78ad540b04e658626",
+  "head": "2fab8c4e774b348313dba21c752f67a7009ff144",
+  "base": "a31af2a45c10ae438a51e9fe287e889b08e59eec",
+  "why": "sessions can declare their own name and role; additive keys in sessions --json and the packet",
+  "by": "Yair Etziony <yair.etziony@gmail.com>",
+  "at": 1796684798
+}
