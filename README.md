@@ -158,8 +158,9 @@ toimija handover --next "tests still to write"   # a note for the next agent on 
 `toimija run` takes any agent command: `toimija run codex`, or
 `toimija run --intent "fix the login redirect" claude --model opus`.
 
-A session that declared a name and a role is shown with them wherever sessions are listed: `toimija sessions`,
-`toimija graph` and the side pane (`codex salmon (reviewer) live: "why"`). They are the session's own words.
+A session that declared a name and a role is shown with them: `toimija sessions` lists a `name:` and a `role:` line,
+and `toimija graph` and the side pane put both beside the agent (`codex salmon (reviewer)`). They are the session's
+own words.
 
 When a command cannot do what was asked, it says why, once. In a folder that has been deleted, such as a removed worktree, it
 names the folder and says to `cd` into one that exists. `-v` adds logs.
