@@ -1,0 +1,32 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "26e55a1ec8e3fe6304ae1ab7e7ebda61291f4792",
+  "head": "1e99be2f0e44ab956473b1f0075d0aa520cbdf8c",
+  "base": "2fab8c4e774b348313dba21c752f67a7009ff144",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "README.md:161 The example shows the graph format, while `toimija sessions` prints `name` and `role` on separate lines and the side pane leaves the intent unquoted."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796685719,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  },
+  "follows": "8f2a1eac9955fe95c68f2d1d470ba71883ef7fcf"
+}
