@@ -151,6 +151,7 @@ toimija graph              # the branches in progress: proven or not, review lev
 toimija side --open        # projects, a repository's graph and relations in a pane; again to close it
 toimija side --open --focused  # Ghostty shortcut: toggle while the agent has the keyboard
 toimija intent "fix the login redirect"          # a session says why it is here
+toimija intent "review the open pull requests" --name salmon --role reviewer   # and who it is, in its own words
 toimija handover --next "tests still to write"   # a note for the next agent on this branch
 ```
 

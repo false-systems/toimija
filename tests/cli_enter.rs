@@ -132,6 +132,7 @@ fn enter_inside_a_run_session_names_the_session() {
             "id": "100-1", "pid": std::process::id(), "agent": ["claude"],
             "worktree": "/repo", "branch": "feat/elsewhere", "head": null,
             "intent": "fix the redirect", "scope": ["src/auth.rs"],
+            "name": "salmon", "role": "reviewer",
             "started_at": 100,
         })
         .to_string(),
@@ -148,7 +149,9 @@ fn enter_inside_a_run_session_names_the_session() {
             .success()
     };
     enter()
-        .stdout(predicate::str::contains("## Session\n- id: 100-1\n"))
+        .stdout(predicate::str::contains(
+            "## Session\n- id: 100-1\n- name: salmon\n- role: reviewer\n",
+        ))
         .stdout(predicate::str::contains("- intent: fix the redirect\n"))
         .stdout(predicate::str::contains("- declared scope: src/auth.rs\n"))
         .stdout(predicate::str::contains(

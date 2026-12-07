@@ -94,6 +94,11 @@ fn main_working_copy(repo_root: &Path, git_dir: Option<&Path>) -> Option<PathBuf
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionBlock {
     pub id: String,
+    /// The name and role the session declared; absent when it declared none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub intent: Option<String>,
     pub scope: Vec<String>,
     /// Branch and HEAD when `run` started the session. They stay fixed so a
@@ -108,6 +113,8 @@ impl SessionBlock {
     pub fn of(marker: &SessionMarker) -> Self {
         Self {
             id: marker.id.clone(),
+            name: marker.name.clone(),
+            role: marker.role.clone(),
             intent: marker.intent.clone(),
             scope: marker.scope.clone(),
             entry_branch: marker.branch.clone(),

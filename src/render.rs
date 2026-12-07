@@ -364,6 +364,12 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
     if let Some(session) = &packet.session {
         write_h2(&mut output, "Session");
         writeln!(&mut output, "- id: {}", session.id).unwrap();
+        if let Some(name) = &session.name {
+            writeln!(&mut output, "- name: {name}").unwrap();
+        }
+        if let Some(role) = &session.role {
+            writeln!(&mut output, "- role: {role}").unwrap();
+        }
         writeln!(
             &mut output,
             "- intent: {}",
@@ -1023,6 +1029,8 @@ mod tests {
         let mut with_session = packet();
         with_session.session = Some(crate::context::SessionBlock {
             id: "100-1".to_string(),
+            name: None,
+            role: None,
             intent: None,
             scope: Vec::new(),
             entry_branch: None,
@@ -1039,6 +1047,8 @@ mod tests {
         let mut packet = packet();
         packet.session = Some(crate::context::SessionBlock {
             id: "100-1".to_string(),
+            name: None,
+            role: None,
             intent: Some("test drive 2".to_string()),
             scope: vec!["src/a.rs".to_string()],
             entry_branch: None,
@@ -1058,6 +1068,8 @@ mod tests {
         packet.git.head_oid = Some("bbbbbbb222".to_string());
         packet.session = Some(crate::context::SessionBlock {
             id: "100-1".to_string(),
+            name: None,
+            role: None,
             intent: Some("move safely".to_string()),
             scope: Vec::new(),
             entry_branch: Some("feat/before".to_string()),

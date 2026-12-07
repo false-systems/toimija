@@ -83,6 +83,15 @@ pub struct SessionMarker {
     /// `unknown`. Advisory, not an assignment.
     #[serde(default)]
     pub intent: Option<String>,
+    /// What the session calls itself, as it declared: one short line
+    /// ([`label`]). Absent when it never said. Advisory, like `intent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The part the session says it plays (`reviewer`, `tester`): one short
+    /// line ([`label`]), its own words. Absent when it never said. Never an
+    /// assignment, and nothing here checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     /// Zero or more declared paths the session expects to touch. Advisory
     /// only: never a lock, never ownership. Empty renders as `unknown`.
     #[serde(default)]
@@ -170,6 +179,8 @@ impl Session {
             branch: None,
             head: None,
             intent,
+            name: None,
+            role: None,
             scope,
             started_at,
             last_seen_at: Some(started_at),
@@ -195,6 +206,13 @@ impl Session {
     pub fn record_git(&mut self, branch: Option<String>, head: Option<String>) -> Result<()> {
         self.marker.branch = branch;
         self.marker.head = head;
+        self.write_marker()
+    }
+
+    /// Record the name and role the session declared at launch.
+    pub fn record_identity(&mut self, name: Option<String>, role: Option<String>) -> Result<()> {
+        self.marker.name = name;
+        self.marker.role = role;
         self.write_marker()
     }
 
@@ -357,16 +375,38 @@ pub fn is_valid_session_id(id: &str) -> bool {
     }
 }
 
+/// The longest name or role a session may declare, in characters.
+pub const LABEL_MAX_CHARS: usize = 40;
+
+/// A declared name or role: trimmed, and one line of at most
+/// [`LABEL_MAX_CHARS`] characters with no control character, so it cannot
+/// forge a line of a listing or carry a terminal escape into one.
+pub fn label(raw: &str) -> std::result::Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty()
+        || value.chars().count() > LABEL_MAX_CHARS
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "must be one line of at most {LABEL_MAX_CHARS} characters, not blank"
+        ));
+    }
+    Ok(value.to_string())
+}
+
 /// Update the intent (and append declared scope paths) on an *existing*
 /// session marker — the session belongs to `run`; this is the wrapped agent
 /// reaching back into its own record via the `TOIMIJA_SESSION` handshake.
-/// Advisory data only: never an assignment, never a lock. Returns the updated
-/// marker.
+/// A `name` or `role` given replaces the declared one; one not given keeps
+/// it. Advisory data only: never an assignment, never a lock. Returns the
+/// updated marker.
 pub fn declare_intent(
     root: &Path,
     id: &str,
     intent: String,
     scope: Vec<String>,
+    name: Option<String>,
+    role: Option<String>,
 ) -> Result<SessionMarker> {
     anyhow::ensure!(
         is_valid_session_id(id),
@@ -382,6 +422,12 @@ pub fn declare_intent(
     let mut marker: SessionMarker = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse {}", marker_path.display()))?;
     marker.intent = Some(intent);
+    if name.is_some() {
+        marker.name = name;
+    }
+    if role.is_some() {
+        marker.role = role;
+    }
     for path in scope {
         if !marker.scope.contains(&path) {
             marker.scope.push(path);
@@ -461,6 +507,8 @@ mod tests {
             &session.id,
             "closing tracker issues".to_string(),
             vec!["src/a.rs".to_string(), "src/b.rs".to_string()],
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(marker.intent.as_deref(), Some("closing tracker issues"));
@@ -526,6 +574,8 @@ mod tests {
             &session.id,
             "declared mid-session".to_string(),
             vec!["src/b.rs".to_string()],
+            None,
+            None,
         )
         .unwrap();
         let dir = session.dir.clone();

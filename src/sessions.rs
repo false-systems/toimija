@@ -1212,6 +1212,13 @@ fn render_session(
 ) {
     let m = &view.marker;
     out.push_str(&format!("{indent}{}  {}\n", view.agent_label(), m.id));
+    // As declared, and only where declared: no line is no claim.
+    if let Some(name) = &m.name {
+        out.push_str(&format!("{indent}  name: {name}\n"));
+    }
+    if let Some(role) = &m.role {
+        out.push_str(&format!("{indent}  role: {role}\n"));
+    }
     if with_branch {
         out.push_str(&format!(
             "{indent}  branch: {}\n",
@@ -1269,6 +1276,8 @@ mod tests {
             id: id.to_string(),
             pid: 4242,
             pid_start: None,
+            name: None,
+            role: None,
             agent: vec!["codex".to_string()],
             worktree: "/repo".to_string(),
             branch: Some("feat/x".to_string()),
@@ -1583,6 +1592,8 @@ mod tests {
                 id: id.to_string(),
                 pid: 1,
                 pid_start: None,
+                name: None,
+                role: None,
                 agent: vec![agent.to_string()],
                 worktree: "/repo".to_string(),
                 branch: Some(branch.to_string()),

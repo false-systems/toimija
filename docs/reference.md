@@ -99,6 +99,8 @@ to read first.
 | --- | --- |
 | `--intent <TEXT>` | Why the session exists. Other sessions see it. Without it they see `unknown` until the agent runs `toimija intent`. |
 | `--scope <PATH>` | A path the session expects to touch. Repeatable. Advisory, never a lock. |
+| `--name <NAME>` | What the session calls itself. One line of at most 40 characters. Other sessions see it. |
+| `--role <ROLE>` | The part the session says it plays, such as `reviewer` or `tester`. One line of at most 40 characters. Advisory, never an assignment; nothing checks it. |
 | `--task <TASK>` | The task, delivered in the launch prompt. Pass it here, not as the agent's own argument. |
 | `--briefing <BRIEFING>` | Background instructions, kept apart from the task. They go at the end of the launch prompt. |
 | `--alert <TEXT>` | An urgent line that opens the launch prompt. Repeatable. |
@@ -183,7 +185,8 @@ beside the launch prompt. For any other command they are the only one.
 
 Each session writes `.toimija/sessions/<id>/session.json`: id, pid, when the
 process started (`pid_start`), the agent's command, worktree, branch and HEAD
-at entry, intent, scope, when it started and when it was last seen. `toimija
+at entry, intent, scope, the name and role it declared (absent when it
+declared none), when it started and when it was last seen. `toimija
 sessions`, in any worktree of the repository, reads it. `run` removes it when
 the agent exits, so a marker on disk
 is a session that is running, or one whose `run` was killed before it could
@@ -261,8 +264,8 @@ and conflicted files apart, and `--budget` caps the Markdown.
 
 - **Repository**: name, role, what it is not, its kind, and other languages
   found.
-- **Session**, under `run`: id, intent, scope, and drift from the entry branch
-  and HEAD.
+- **Session**, under `run`: id, the name and role it declared (no line where
+  it declared none), intent, scope, and drift from the entry branch and HEAD.
 - **Last handover**: the note the previous agent on this work, the branch
   checked out here, left, with when it was written. A detached HEAD is no
   work and has none.
@@ -720,6 +723,11 @@ signals its own agent, when `run` itself is told to stop.
   agent runs, a file write that starts no process; declaring an intent stamps
   it too. A session not seen for 90 minutes whose process is not provably gone
   is stale: its `run` is stopped, or runs where this machine cannot see it.
+- **A name and a role are the session's own words.** One that declared them
+  (`run --name`, `run --role`, or the same flags on `intent`) is listed with a
+  `name:` and a `role:` line, and with `name` and `role` in the JSON. One that
+  declared neither has no such line and no such key: toimija fills nothing in,
+  checks neither, and gives no session a role.
 - **`pid_check`** in the JSON is the process probe on its own: `alive` or
   `unknown`.
 - **The JSON keeps `sessions` for the worktree it runs in.** Each session
@@ -802,6 +810,7 @@ separates open work from notes already in base.
 
 ```bash
 toimija intent "repairing token refresh" --scope src/auth/
+toimija intent "reviewing the open pull requests" --name salmon --role reviewer
 ```
 
 A session declares or sharpens why it is there. `intent` finds its session
@@ -810,7 +819,9 @@ worktree it runs in, in another worktree of the same clone, or outside any
 repository. A clone whose git dir has another name than `.git`
 (`--separate-git-dir`) does not say where its main working copy is: from its
 other worktrees a session there cannot be found, and `intent` says so.
-`--scope` adds paths to the declared scope. Both
+`--scope` adds paths to the declared scope. `--name` and `--role` replace the
+name and role the session declared, each one line of at most 40 characters;
+without them both stay as they were. All
 are advisory text on the marker. An ended session has no marker, and `intent`
 says so.
 

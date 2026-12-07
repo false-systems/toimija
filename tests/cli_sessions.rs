@@ -124,6 +124,48 @@ fn lists_a_live_marker_with_its_intent_and_scope() {
     assert!(text.contains("      intent: ship it\n"), "{text}");
 }
 
+/// A session that declared a name and a role is listed with both, in the
+/// JSON and the text; one that declared neither gets no key and no line.
+#[test]
+fn lists_a_declared_name_and_role_and_nothing_where_none_was_declared() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let mut named: serde_json::Value =
+        serde_json::from_str(&live_marker("100-1", "review", 0)).unwrap();
+    named["name"] = "salmon".into();
+    named["role"] = "reviewer".into();
+    write_marker(temp.path(), "100-1", &named.to_string());
+    write_marker(temp.path(), "200-2", &live_marker("200-2", "build", 0));
+
+    let value = sessions_json(temp.path());
+    let by_id = |id: &str| {
+        value["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_id("100-1")["name"], "salmon");
+    assert_eq!(by_id("100-1")["role"], "reviewer");
+    let plain = by_id("200-2");
+    assert!(plain.get("name").is_none(), "{plain}");
+    assert!(plain.get("role").is_none(), "{plain}");
+
+    let state = tempfile::tempdir().unwrap();
+    let text = sessions_text(temp.path(), state.path());
+    assert!(
+        text.contains("    codex  100-1\n      name: salmon\n      role: reviewer\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("name:").count(), 1, "{text}");
+    assert_eq!(text.matches("role:").count(), 1, "{text}");
+}
+
 /// A session whose process is not provably gone but whose `run` has not
 /// stamped its marker for 90 minutes is stale, and said so.
 #[test]
@@ -313,7 +355,8 @@ fn a_run_reads_as_live_while_it_runs_and_leaves_no_marker() {
         .unwrap()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_SESSION")
-        .args(["run", "--intent", "start time", "--"])
+        .args(["run", "--intent", "start time"])
+        .args(["--name", "salmon", "--role", "reviewer", "--"])
         .arg(&agent)
         .assert()
         .success();
@@ -325,6 +368,8 @@ fn a_run_reads_as_live_while_it_runs_and_leaves_no_marker() {
     assert_eq!(session["pid_check"], "alive", "{session}");
     assert_eq!(session["liveness"], "active", "{session}");
     assert_eq!(session["intent"], "start time", "{session}");
+    assert_eq!(session["name"], "salmon", "{session}");
+    assert_eq!(session["role"], "reviewer", "{session}");
 
     let id = session["id"].as_str().unwrap();
     assert!(!temp.path().join(".toimija/sessions").join(id).exists());

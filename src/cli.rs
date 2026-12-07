@@ -246,6 +246,14 @@ pub struct RunArgs {
     /// sessions by `toimija sessions`. Advisory only — never an assignment.
     #[arg(long)]
     pub intent: Option<String>,
+    /// What this session calls itself, shown by `toimija sessions`: one short
+    /// line. Its own word, checked by nothing.
+    #[arg(long, value_name = "NAME", value_parser = session::label)]
+    pub name: Option<String>,
+    /// The part this session says it plays (`reviewer`, `tester`), shown by
+    /// `toimija sessions`: one short line. Advisory only — never an assignment.
+    #[arg(long, value_name = "ROLE", value_parser = session::label)]
+    pub role: Option<String>,
     /// A path this session expects to touch (repeatable). Advisory only — never a
     /// lock. Absence renders as `unknown`.
     #[arg(long = "scope", value_name = "PATH")]
@@ -392,6 +400,14 @@ pub struct IntentArgs {
     /// Free-text declaration of why this session is here, shown to other
     /// sessions by `toimija sessions`.
     pub text: String,
+    /// What this session calls itself from now on, shown by `toimija sessions`: one short
+    /// line. Its own word, checked by nothing.
+    #[arg(long, value_name = "NAME", value_parser = session::label)]
+    pub name: Option<String>,
+    /// The part this session says it plays from now on (`reviewer`, `tester`), shown by
+    /// `toimija sessions`: one short line. Advisory only — never an assignment.
+    #[arg(long, value_name = "ROLE", value_parser = session::label)]
+    pub role: Option<String>,
     /// A path this session expects to touch (repeatable, appended to the
     /// declared scope). Advisory only — never a lock.
     #[arg(long = "scope", value_name = "PATH")]
@@ -697,6 +713,9 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         args.scope.clone(),
     )
     .context("failed to open the toimija session")?;
+    if args.name.is_some() || args.role.is_some() {
+        session.record_identity(args.name.clone(), args.role.clone())?;
+    }
     // The branch and HEAD at entry stay on the marker, so a later packet can
     // show drift.
     if let Err(error) = session.record_git(packet.git.branch.clone(), packet.git.head_oid.clone()) {
@@ -862,6 +881,9 @@ fn run_outside_repo(
         args.scope.clone(),
     )
     .context("failed to open the toimija session")?;
+    if args.name.is_some() || args.role.is_some() {
+        session.record_identity(args.name.clone(), args.role.clone())?;
+    }
     if workspace_packet.is_some() {
         eprintln!(
             "toimija run: {} is in a workspace, not a Git repository — session {} gets the \
@@ -1650,13 +1672,19 @@ fn run_intent(args: IntentArgs) -> Result<()> {
             )
         })?;
     let root = session_root(&runner, &cwd, &id)?;
-    let marker = session::declare_intent(&root, &id, args.text, args.scope)?;
+    let marker = session::declare_intent(&root, &id, args.text, args.scope, args.name, args.role)?;
     info!(event = "toimija.session.intent_declared", session = %marker.id);
     println!(
         "session {}: intent — {}",
         marker.id,
         marker.intent.as_deref().unwrap_or("unknown")
     );
+    if let Some(name) = &marker.name {
+        println!("  name: {name}");
+    }
+    if let Some(role) = &marker.role {
+        println!("  role: {role}");
+    }
     if !marker.scope.is_empty() {
         println!("  scope: {}", marker.scope.join(", "));
     }

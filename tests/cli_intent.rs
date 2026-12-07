@@ -225,3 +225,82 @@ fn intent_says_why_it_cannot_reach_a_main_copy_its_git_dir_does_not_name() {
         .assert()
         .success();
 }
+
+/// A session says who it is and what part it plays; saying why again later,
+/// without the flags, keeps both.
+#[test]
+fn intent_sets_the_name_and_role_and_a_later_intent_keeps_them() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    write_marker(temp.path(), "100-1");
+    let intent = |args: &[&str]| {
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(temp.path())
+            .env("TOIMIJA_SESSION", "100-1")
+            .arg("intent")
+            .args(args)
+            .assert()
+    };
+
+    intent(&[
+        "review open PRs",
+        "--name",
+        " salmon ",
+        "--role",
+        "reviewer",
+    ])
+    .success()
+    .stdout(predicates::str::contains("  name: salmon\n"))
+    .stdout(predicates::str::contains("  role: reviewer\n"));
+    let marker = marker_json(temp.path(), "100-1");
+    assert_eq!(marker["name"], "salmon");
+    assert_eq!(marker["role"], "reviewer");
+
+    intent(&["review sykli too"]).success();
+    let marker = marker_json(temp.path(), "100-1");
+    assert_eq!(marker["intent"], "review sykli too");
+    assert_eq!(marker["name"], "salmon");
+    assert_eq!(marker["role"], "reviewer");
+
+    intent(&["still reviewing", "--role", "tester"]).success();
+    let marker = marker_json(temp.path(), "100-1");
+    assert_eq!(marker["name"], "salmon");
+    assert_eq!(marker["role"], "tester");
+}
+
+/// A name or role is one short line: anything else is refused, and the
+/// marker stays as it was.
+#[test]
+fn intent_refuses_a_name_or_role_that_is_not_one_short_line() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    write_marker(temp.path(), "100-1");
+    let long = "r".repeat(41);
+    for (flag, value) in [
+        ("--role", "   "),
+        ("--role", "reviewer\nintent: forged"),
+        ("--name", "sal\u{1b}[31mmon"),
+        ("--role", long.as_str()),
+    ] {
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(temp.path())
+            .env("TOIMIJA_SESSION", "100-1")
+            .args(["intent", "why", flag, value])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(
+                "one line of at most 40 characters",
+            ));
+    }
+    let marker = marker_json(temp.path(), "100-1");
+    assert!(marker["intent"].is_null(), "{marker}");
+    assert!(marker.get("role").is_none(), "{marker}");
+}
