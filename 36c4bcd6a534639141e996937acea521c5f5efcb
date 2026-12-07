@@ -1,0 +1,31 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "36c4bcd6a534639141e996937acea521c5f5efcb",
+  "head": "8f2a1eac9955fe95c68f2d1d470ba71883ef7fcf",
+  "base": "2fab8c4e774b348313dba21c752f67a7009ff144",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "AGENTS.md:24 requires updating README.md when CLI behavior changes, but this change documents the new session labels only in docs/reference.md."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [
+    "claude"
+  ],
+  "independent": "yes",
+  "at": 1796685664,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  }
+}
