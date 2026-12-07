@@ -379,13 +379,16 @@ pub fn is_valid_session_id(id: &str) -> bool {
 pub const LABEL_MAX_CHARS: usize = 40;
 
 /// A declared name or role: trimmed, and one line of at most
-/// [`LABEL_MAX_CHARS`] characters with no control character, so it cannot
+/// [`LABEL_MAX_CHARS`] characters with no control character and no Unicode
+/// line or paragraph separator, so it cannot
 /// forge a line of a listing or carry a terminal escape into one.
 pub fn label(raw: &str) -> std::result::Result<String, String> {
     let value = raw.trim();
     if value.is_empty()
         || value.chars().count() > LABEL_MAX_CHARS
-        || value.chars().any(char::is_control)
+        || value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
     {
         return Err(format!(
             "must be one line of at most {LABEL_MAX_CHARS} characters, not blank"

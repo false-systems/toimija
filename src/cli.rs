@@ -714,7 +714,12 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
     )
     .context("failed to open the toimija session")?;
     if args.name.is_some() || args.role.is_some() {
-        session.record_identity(args.name.clone(), args.role.clone())?;
+        // The marker is on disk already: a failure here ends the session,
+        // so none is left for an agent that never launched.
+        if let Err(error) = session.record_identity(args.name.clone(), args.role.clone()) {
+            end_after_startup_failure(session);
+            return Err(error);
+        }
     }
     // The branch and HEAD at entry stay on the marker, so a later packet can
     // show drift.
@@ -882,7 +887,12 @@ fn run_outside_repo(
     )
     .context("failed to open the toimija session")?;
     if args.name.is_some() || args.role.is_some() {
-        session.record_identity(args.name.clone(), args.role.clone())?;
+        // The marker is on disk already: a failure here ends the session,
+        // so none is left for an agent that never launched.
+        if let Err(error) = session.record_identity(args.name.clone(), args.role.clone()) {
+            end_after_startup_failure(session);
+            return Err(error);
+        }
     }
     if workspace_packet.is_some() {
         eprintln!(

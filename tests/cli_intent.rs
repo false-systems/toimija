@@ -287,6 +287,8 @@ fn intent_refuses_a_name_or_role_that_is_not_one_short_line() {
         ("--role", "   "),
         ("--role", "reviewer\nintent: forged"),
         ("--name", "sal\u{1b}[31mmon"),
+        ("--role", "reviewer\u{2028}intent: forged"),
+        ("--name", "sal\u{2029}mon"),
         ("--role", long.as_str()),
     ] {
         Command::cargo_bin("toimija")
