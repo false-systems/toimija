@@ -223,6 +223,34 @@ pub fn launch_args(
     })
 }
 
+/// Whether this process runs inside a toimija session: a nested `toimija
+/// run`, started by an agent, inherits the handshake with `TOIMIJA_RUN=1`.
+pub fn inside_session() -> bool {
+    std::env::var_os("TOIMIJA_RUN").is_some_and(|value| value == "1")
+}
+
+/// The arguments before the prompt for one launch. A nested built-in
+/// `opencode` launch is made headless: the TUI registers a tab in the
+/// person's OpenCode windows, which nobody asked for, while `opencode run`
+/// takes the prompt, prints its result and opens none. Only the bare launch
+/// changes; flags or a subcommand are the caller's choice, and a configured
+/// `opencode` keeps its configured style.
+pub fn launch_rest(
+    nested: bool,
+    program: &str,
+    rest: &[String],
+    configured: &BTreeMap<String, AgentPromptConfig>,
+) -> Vec<String> {
+    if nested
+        && rest.is_empty()
+        && basename(program) == "opencode"
+        && !configured.contains_key("opencode")
+    {
+        return vec!["run".to_owned()];
+    }
+    rest.to_vec()
+}
+
 /// Whether a built-in opencode launch is `opencode run`: the first argument
 /// that is neither a flag nor a flag's value names the subcommand, as
 /// opencode reads it (2.2.5). A configured `opencode` keeps its own style.
@@ -681,6 +709,43 @@ mod tests {
             .unwrap(),
             flag
         );
+    }
+
+    /// A nested launch (an agent starting an agent) is headless for a bare
+    /// opencode: `opencode run` opens no tab in the person's windows. A
+    /// person's own launch, a chosen mode, or a configured style is left be.
+    #[test]
+    fn a_nested_opencode_launch_is_headless() {
+        let rest: Vec<String> = Vec::new();
+        assert_eq!(
+            launch_rest(true, "opencode", &rest, &no_config()),
+            vec!["run".to_string()]
+        );
+        // The prompt then travels as `opencode run`'s message.
+        assert_eq!(
+            launch_args(
+                "opencode",
+                &launch_rest(true, "opencode", &rest, &no_config()),
+                "packet".into(),
+                false,
+                &no_config()
+            )
+            .unwrap(),
+            vec!["packet".to_string()]
+        );
+        assert!(launch_rest(false, "opencode", &rest, &no_config()).is_empty());
+        let flags = vec!["--model".to_string(), "a/b".to_string()];
+        assert_eq!(launch_rest(true, "opencode", &flags, &no_config()), flags);
+        assert_eq!(
+            launch_rest(
+                true,
+                "opencode",
+                &rest,
+                &config(&[("opencode", "positional")])
+            ),
+            rest
+        );
+        assert!(launch_rest(true, "claude", &rest, &no_config()).is_empty());
     }
 
     #[test]

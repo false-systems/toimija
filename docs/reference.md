@@ -127,7 +127,11 @@ budget, the task and the briefing.
 Known agents are `claude`, `codex`, `gemini`, `pi` and `opencode`, matched by
 the base name of the command. `opencode` takes the prompt after `--prompt`,
 because its one positional argument is a folder; `opencode run` takes it as
-its message. The others take it as a positional argument.
+its message. The others take it as a positional argument. A `run` started
+from inside a session (an agent starting another) launches a bare built-in
+`opencode` as `opencode run`: it prints its result and opens no tab in the
+person's OpenCode windows. Flags, a subcommand or an `agents:` style mean the
+caller chose the mode, and are left as given.
 
 An `agents:` entry in `.toimija/repo.yaml` tells `run` how any other command
 takes a prompt: `prompt: positional`, or a flag such as `prompt: --message`.

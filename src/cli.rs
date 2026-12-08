@@ -787,15 +787,22 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
     }
     // The prompt travels where the agent reads it (`launch_args`): last
     // positional argument, or after the flag a built-in takes or its `agents:`
-    // entry names.
+    // entry names. A nested launch (inside this session) is made headless
+    // where the agent supports it, so no tab opens in the person's windows.
     let handshake = session.env();
+    let launch_rest = crate::adapters::agents::launch_rest(
+        crate::adapters::agents::inside_session(),
+        program,
+        rest,
+        &repo_config.agents,
+    );
     let child_args = match crate::adapters::agents::shell_env_args(program, &handshake, &[])
         .and_then(|mut child_args| {
-            child_args.extend_from_slice(rest);
+            child_args.extend_from_slice(&launch_rest);
             if let Some(prompt) = composed {
                 child_args.extend(crate::adapters::agents::launch_args(
                     program,
-                    rest,
+                    &launch_rest,
                     prompt,
                     args.task.is_some(),
                     &repo_config.agents,
@@ -968,13 +975,19 @@ fn run_outside_repo(
     }
     let handshake = session.env_outside();
     let cleared: Vec<&str> = session::REPO_ONLY_ENV.to_vec();
+    let launch_rest = crate::adapters::agents::launch_rest(
+        crate::adapters::agents::inside_session(),
+        program,
+        rest,
+        &agents,
+    );
     let child_args = match crate::adapters::agents::shell_env_args(program, &handshake, &cleared)
         .and_then(|mut child_args| {
-            child_args.extend_from_slice(rest);
+            child_args.extend_from_slice(&launch_rest);
             if let Some(prompt) = composed {
                 child_args.extend(crate::adapters::agents::launch_args(
                     program,
-                    rest,
+                    &launch_rest,
                     prompt,
                     args.task.is_some(),
                     &agents,

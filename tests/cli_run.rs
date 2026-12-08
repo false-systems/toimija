@@ -1585,6 +1585,8 @@ fn pi_and_opencode_get_the_packet_in_their_launch_prompt() {
         let stub = argv_capturing_stub(temp.path(), name);
         Command::cargo_bin("toimija")
             .unwrap()
+            .env_remove("TOIMIJA_RUN")
+            .env_remove("TOIMIJA_RUN_ID")
             .current_dir(temp.path())
             .args([
                 "run",
@@ -1618,6 +1620,37 @@ fn pi_and_opencode_get_the_packet_in_their_launch_prompt() {
             "{name}: {prompt}"
         );
     }
+}
+
+/// A `toimija run` started from inside a session (the handshake says
+/// `TOIMIJA_RUN=1`) launches a bare built-in opencode as `opencode run`, so
+/// no tab opens in the person's OpenCode windows. The prompt is its message.
+#[cfg(unix)]
+#[test]
+fn a_nested_opencode_launch_is_headless() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let stub = argv_capturing_stub(temp.path(), "opencode");
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .env("TOIMIJA_RUN", "1")
+        .current_dir(temp.path())
+        .args(["run", "--intent", "delivery", "--"])
+        .arg(&stub)
+        .assert()
+        .success();
+    let args = fs::read_to_string(temp.path().join("launch-args")).unwrap();
+    let args: Vec<&str> = args.split_terminator('\0').collect();
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(args[0], "run", "{args:?}");
+    assert!(
+        args[1].contains("Your toimija session packet is below."),
+        "{}",
+        args[1]
+    );
 }
 
 /// `opencode run` takes its message as arguments and has no `--prompt`
