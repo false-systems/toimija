@@ -887,9 +887,10 @@ toimija hook install
 ```
 
 Writes a `post-checkout` hook into the clone's common git folder, so every
-worktree of it surfaces `toimija pending` after each checkout. It never holds
-up a checkout, and refuses to replace a post-checkout hook something else
-wrote. It writes one hook file and nothing else.
+worktree of it surfaces `toimija pending` after each checkout. The pending
+read bounds each tool it asks, so the hook adds at most a few seconds and
+refuses to replace a post-checkout hook something else wrote. It writes one
+hook file and nothing else.
 
 ## The branches in progress: `graph`
 

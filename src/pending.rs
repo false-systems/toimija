@@ -278,13 +278,15 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
         })?;
     let stdout = child.stdout.take().expect("stdout is piped");
     // Read stdout on its own thread: a tool that writes a lot and never
-    // exits must not deadlock the pipe while the main thread waits.
-    let reader = std::thread::spawn(move || {
+    // exits must not deadlock the pipe while the main thread waits. Its
+    // result comes back through a channel, so the wait for it is bounded too.
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         use std::io::Read as _;
         let mut buf = Vec::new();
         let mut stdout = stdout;
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = sent.send(buf);
     });
     let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
     let status = loop {
@@ -302,7 +304,12 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
             Err(error) => return Err(format!("{tool} could not be waited on: {error}")),
         }
     };
-    let out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    // The child is gone; a descendant may still hold its stdout pipe, so the
+    // reader is bounded too, never a hang.
+    let out = match received.recv_timeout(TOOL_TIMEOUT) {
+        Ok(buf) => String::from_utf8_lossy(&buf).into_owned(),
+        Err(_) => return Err(format!("{tool} kept its output open after it ended")),
+    };
     Ok((status.code().unwrap_or(-1), out))
 }
 
