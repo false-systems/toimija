@@ -140,7 +140,7 @@ build; native Windows is not supported.
 
 ## Use
 
-Toimija needs no setup: it works in any Git repository. Seven commands, in the
+Toimija needs no setup: it works in any Git repository. Ten commands, in the
 order you meet them:
 
 ```bash
@@ -153,6 +153,9 @@ toimija side --open --focused  # Ghostty shortcut: toggle while the agent has th
 toimija intent "fix the login redirect"          # a session says why it is here
 toimija intent "review the open pull requests" --name salmon --role reviewer   # and who it is, in its own words
 toimija handover --next "tests still to write"   # a note for the next agent on this branch
+toimija handovers          # every handover in the clone, one per work
+toimija pending            # what waits on a human across the SDLC tools
+toimija hook install       # surface pending after each checkout
 ```
 
 `toimija run` takes any agent command: `toimija run codex`, or

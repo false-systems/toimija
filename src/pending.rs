@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::CommandRunner;
+use crate::git;
 use crate::work;
 
 /// The JSON schema the report carries.
@@ -49,27 +51,47 @@ impl PendingReport {
 
 /// Read everything waiting on a human, from the clone whose common git dir is
 /// `common`, working from `root`. Read-only; the caller names the clone.
-pub fn read(root: &Path, common: &Path) -> PendingReport {
+pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path) -> PendingReport {
     let mut items = Vec::new();
     let mut gaps = Vec::new();
 
-    let handovers = work::handovers_report(common);
+    let (handovers, unreadable) = work::handovers(common);
     gaps.extend(
-        handovers
-            .unreadable
+        unreadable
             .iter()
             .map(|reason| format!("handover: {reason}")),
     );
-    for entry in handovers.handovers {
+    // A handover on a branch the default branch already contains is a note
+    // on merged work, not something that needs a human now. The base is read
+    // from files first, then from git, exactly as the packet reads it.
+    let base = work::default_branch(common).or_else(|| {
+        git::default_branch_full(runner, root)
+            .map(|(name, full)| work::DefaultBranch { name, full })
+    });
+    let in_base = match &base {
+        Some(base) => work::base_report(runner, root, common, base, &handovers),
+        None => work::BaseReport::default(),
+    };
+    gaps.extend(
+        in_base
+            .gaps()
+            .iter()
+            .map(|reason| format!("works: {reason}")),
+    );
+    for (branch, handover) in handovers {
+        if in_base.get(&branch).is_some() {
+            continue;
+        }
+        let first_line = handover.first_line();
         items.push(PendingItem {
             source: "toimija".to_string(),
             kind: "handover".to_string(),
-            what: if entry.first_line.is_empty() {
+            what: if first_line.is_empty() {
                 "no note".to_string()
             } else {
-                entry.first_line
+                first_line
             },
-            where_: entry.branch,
+            where_: branch,
         });
     }
 
@@ -84,36 +106,86 @@ pub fn read(root: &Path, common: &Path) -> PendingReport {
 }
 
 /// Proposals ohjaa has not accepted, rejected or retired, read from
-/// `ohjaa review --list`. It is asked as a program, never read from its
-/// files: a missing or unreadable ohjaa is a gap, not a quiet day.
+/// `ohjaa review --list --json` (the D3 contract). It is asked as a program,
+/// never read from its files: a missing or unreadable ohjaa is a gap, not a
+/// quiet day.
+#[derive(Debug, Deserialize)]
+struct OhjaaPending {
+    #[serde(default)]
+    waiting: Vec<OhjaaWaiting>,
+    #[serde(default)]
+    unreadable: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OhjaaWaiting {
+    id: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    title: String,
+}
+
+/// Turn ohjaa's report into items and gaps. Pure, so a test can feed it
+/// ohjaa's words without an installed ohjaa.
+fn ohjaa_from(
+    out: &str,
+    items: &mut Vec<PendingItem>,
+    gaps: &mut Vec<String>,
+) -> Result<(), String> {
+    let pending: OhjaaPending = serde_json::from_str(out).map_err(|error| error.to_string())?;
+    for waiting in pending.waiting {
+        let OhjaaWaiting {
+            id,
+            scope,
+            repo,
+            title,
+        } = waiting;
+        let place = match (&scope, repo.as_ref()) {
+            (scope, Some(repo)) if !scope.is_empty() => format!("{scope} · {repo}"),
+            (_, Some(repo)) => repo.clone(),
+            (scope, None) => scope.clone(),
+        };
+        items.push(PendingItem {
+            source: "ohjaa".to_string(),
+            kind: "proposal".to_string(),
+            what: if title.is_empty() { id } else { title },
+            where_: place,
+        });
+    }
+    gaps.extend(
+        pending
+            .unreadable
+            .iter()
+            .map(|reason| format!("ohjaa: {reason}")),
+    );
+    Ok(())
+}
+
 fn read_ohjaa(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
-    match run_tool("ohjaa", &["review", "--list"], root) {
+    match run_tool("ohjaa", &["review", "--list", "--json"], root) {
         Ok((0, out)) => {
-            for line in out.lines().map(str::trim).filter(|line| !line.is_empty()) {
-                if line == "nothing is waiting for a decision" {
-                    continue;
-                }
-                items.push(PendingItem {
-                    source: "ohjaa".to_string(),
-                    kind: "proposal".to_string(),
-                    what: line.to_string(),
-                    where_: String::new(),
-                });
+            if let Err(reason) = ohjaa_from(&out, items, gaps) {
+                gaps.push(format!("ohjaa review --list was not understood: {reason}"));
             }
         }
-        Ok((code, _)) => gaps.push(format!("ohjaa review --list failed (exit {code})")),
+        Ok((code, _)) => gaps.push(format!("ohjaa review --list --json failed (exit {code})")),
         Err(reason) => gaps.push(format!("ohjaa: {reason}")),
     }
 }
 
-/// The branches of `sykli status --json` that carry no proof, read as a
-/// program. The base branch is left out: it is landed, and its proof is not
+/// The branches of `sykli status --json` that carry no usable proof, read as
+/// a program. The base branch is left out: it is landed, and its proof is not
 /// pending work.
 #[derive(Debug, Deserialize)]
 struct SykliStatus {
     base: SykliBase,
     #[serde(default)]
     branches: Vec<SykliBranch>,
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,25 +200,53 @@ struct SykliBranch {
     proof: Option<String>,
 }
 
+/// Turn sykli's report into items and gaps. Pure, so a test can feed it
+/// sykli's words without an installed sykli.
+fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
+    gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
+    for branch in status.branches {
+        if branch.branch == status.base.branch {
+            continue;
+        }
+        match branch.proof.as_deref() {
+            Some("failed") => items.push(PendingItem {
+                source: "sykli".to_string(),
+                kind: "proof".to_string(),
+                what: "the gate failed".to_string(),
+                where_: branch.branch,
+            }),
+            Some("conflict") => items.push(PendingItem {
+                source: "sykli".to_string(),
+                kind: "proof".to_string(),
+                what: "the receipts conflict".to_string(),
+                where_: branch.branch,
+            }),
+            Some("stale") => items.push(PendingItem {
+                source: "sykli".to_string(),
+                kind: "proof".to_string(),
+                what: "proof is stale".to_string(),
+                where_: branch.branch,
+            }),
+            None | Some("none") => items.push(PendingItem {
+                source: "sykli".to_string(),
+                kind: "proof".to_string(),
+                what: "no proof".to_string(),
+                where_: branch.branch,
+            }),
+            // Cannot tell whether it is proven: a gap, never a quiet "none".
+            Some("unknown") => gaps.push(format!(
+                "sykli: cannot tell whether {} is proven",
+                branch.branch
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
 fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
     match run_tool("sykli", &["status", "--json"], root) {
         Ok((0, out)) => match serde_json::from_str::<SykliStatus>(&out) {
-            Ok(status) => {
-                for branch in status.branches {
-                    let unproven = matches!(
-                        branch.proof.as_deref(),
-                        None | Some("none") | Some("unknown")
-                    );
-                    if unproven && branch.branch != status.base.branch {
-                        items.push(PendingItem {
-                            source: "sykli".to_string(),
-                            kind: "proof".to_string(),
-                            what: "no proof".to_string(),
-                            where_: branch.branch,
-                        });
-                    }
-                }
-            }
+            Ok(status) => sykli_from(status, items, gaps),
             Err(error) => gaps.push(format!("sykli status was not understood: {error}")),
         },
         Ok((code, _)) => gaps.push(format!("sykli status failed (exit {code})")),
@@ -175,7 +275,11 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
 pub fn render_text(report: &PendingReport) -> String {
     let mut out = String::new();
     if report.items.is_empty() {
-        out.push_str("Nothing is waiting on you.\n");
+        if report.gaps.is_empty() {
+            out.push_str("Nothing is waiting on you.\n");
+        } else {
+            out.push_str("Nothing readable is waiting; some sources could not be read.\n");
+        }
     } else {
         let count = report.items.len();
         out.push_str(&format!(
@@ -239,7 +343,6 @@ mod tests {
 
     #[test]
     fn a_missing_tool_is_a_gap_and_never_an_empty_day() {
-        // A program that cannot exist answers "not installed".
         let err = run_tool("no-such-program-e1a2b3c4", &[], Path::new("/tmp"));
         assert_eq!(
             err,
@@ -248,14 +351,102 @@ mod tests {
     }
 
     #[test]
-    fn text_says_when_nothing_is_pending_and_lists_gaps() {
+    fn a_partial_report_with_nothing_readable_never_claims_nothing_waits() {
         let report = PendingReport {
             schema: SCHEMA,
             items: vec![],
             gaps: vec!["sykli: not installed".to_string()],
         };
         let text = render_text(&report);
-        assert!(text.contains("Nothing is waiting on you."));
-        assert!(text.contains("not read: sykli: not installed"));
+        assert!(
+            text.contains("Nothing readable is waiting"),
+            "a partial report is not a quiet day: {text}"
+        );
+        assert!(text.contains("not read: sykli: not installed"), "{text}");
+    }
+
+    #[test]
+    fn ohjaas_words_become_proposals_and_its_unreadable_become_gaps() {
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        ohjaa_from(
+            r#"{
+                "schema": "ohjaa-pending.v1",
+                "waiting": [
+                    {"id": "ask-before-deps", "kind": "lesson", "scope": "mine", "title": "Ask before adding a dependency."},
+                    {"id": "podman", "kind": "fact", "scope": "repo", "repo": "/work/alpha", "title": "Containers run in podman."}
+                ],
+                "unreadable": ["/proposals/broken.md: malformed"]
+            }"#,
+            &mut items,
+            &mut gaps,
+        )
+        .unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].what, "Ask before adding a dependency.");
+        assert_eq!(items[0].where_, "mine");
+        assert_eq!(items[1].what, "Containers run in podman.");
+        assert_eq!(items[1].where_, "repo · /work/alpha");
+        assert_eq!(gaps, vec!["ohjaa: /proposals/broken.md: malformed"]);
+    }
+
+    #[test]
+    fn syklis_proof_kinds_are_split_into_items_and_gaps() {
+        let status = SykliStatus {
+            base: SykliBase {
+                branch: "main".to_string(),
+            },
+            branches: vec![
+                SykliBranch {
+                    branch: "main".to_string(),
+                    proof: Some("none".to_string()),
+                },
+                SykliBranch {
+                    branch: "feat/a".to_string(),
+                    proof: None,
+                },
+                SykliBranch {
+                    branch: "feat/b".to_string(),
+                    proof: Some("failed".to_string()),
+                },
+                SykliBranch {
+                    branch: "feat/c".to_string(),
+                    proof: Some("conflict".to_string()),
+                },
+                SykliBranch {
+                    branch: "feat/d".to_string(),
+                    proof: Some("unknown".to_string()),
+                },
+                SykliBranch {
+                    branch: "feat/e".to_string(),
+                    proof: Some("rcpt_abc123".to_string()),
+                },
+            ],
+            warnings: vec!["feat/d: cannot say".to_string()],
+        };
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        sykli_from(status, &mut items, &mut gaps);
+        let kinds: Vec<(&str, &str)> = items
+            .iter()
+            .map(|item| (item.where_.as_str(), item.what.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("feat/a", "no proof"),
+                ("feat/b", "the gate failed"),
+                ("feat/c", "the receipts conflict"),
+            ]
+        );
+        // main is left out, a proven branch is left out, and `unknown` is a
+        // gap rather than "no proof".
+        assert_eq!(
+            gaps,
+            vec![
+                "sykli: feat/d: cannot say".to_string(),
+                "sykli: cannot tell whether feat/d is proven".to_string(),
+            ]
+        );
     }
 }

@@ -1862,10 +1862,11 @@ fn run_handovers(args: HandoversArgs) -> Result<i32> {
             println!("No handovers in this clone.");
         }
         for entry in &report.handovers {
+            let when = work::utc_minute(entry.written_at);
             if entry.first_line.is_empty() {
-                println!("{}", entry.branch);
+                println!("{}  {when}", entry.branch);
             } else {
-                println!("{}  {}", entry.branch, entry.first_line);
+                println!("{}  {when}  {}", entry.branch, entry.first_line);
             }
         }
         for reason in &report.unreadable {
@@ -1883,7 +1884,7 @@ fn run_pending(args: PendingArgs) -> Result<i32> {
         .common_dir
         .clone()
         .context("the repository's common git dir could not be read")?;
-    let report = pending::read(&here.root, &common);
+    let report = pending::read(&runner, &here.root, &common);
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {

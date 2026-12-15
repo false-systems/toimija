@@ -2,6 +2,8 @@
 //! human, in every worktree of a clone. The hook runs `toimija pending` and
 //! never holds up a checkout.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -13,9 +15,10 @@ const MARKER: &str =
     "# Installed by `toimija hook install`: surface what needs a human on checkout.";
 
 /// The hook `install` writes: the surfacing is toimija's; whatever happens,
-/// the checkout goes on.
+/// the checkout goes on. The pending read runs in the background so a stalled
+/// ohjaa or sykli can never hold up a checkout; its output surfaces when ready.
 fn script() -> String {
-    format!("#!/bin/sh\n{MARKER}\ntoimija pending || true\n")
+    format!("#!/bin/sh\n{MARKER}\n(toimija pending || true) &\n")
 }
 
 /// `toimija hook install`: the post-checkout hook in the clone's common git
@@ -73,9 +76,24 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
         Err(error) => bail!("cannot read {}: {error}", path.display()),
     }
     std::fs::create_dir_all(&folder)
-        .and_then(|()| std::fs::write(&path, &wanted))
-        .and_then(|()| executable(&path))
+        .with_context(|| format!("cannot write {}", folder.display()))?;
+    // create_new (O_EXCL) refuses an existing path — a symlink included — so
+    // the read above and this write cannot race, and a dangling link is never
+    // followed.
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            eprintln!(
+                "toimija hook install: refusing: {} appeared while installing; toimija leaves it as it is",
+                path.display()
+            );
+            return Ok(1);
+        }
+        Err(error) => bail!("cannot write {}: {error}", path.display()),
+    };
+    file.write_all(wanted.as_bytes())
         .with_context(|| format!("cannot write {}", path.display()))?;
+    executable(&path).with_context(|| format!("cannot write {}", path.display()))?;
     println!("installed: {}", path.display());
     Ok(0)
 }

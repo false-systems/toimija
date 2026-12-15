@@ -4,7 +4,7 @@ This repo is Toimija, a Rust CLI with one job: it tells an agent where the work 
 
 Run `toimija enter` first. Under `toimija run` your launch prompt carries your packet; run `toimija enter` again for the state now, after HEAD, branch, index or unfamiliar worktree changes (not after your own edits). Its Git state is the working truth, and its Read first list names what to read. Say why you are here with `toimija intent "<why>"`.
 
-Keep changes small and reviewable. Toimija has seven commands: `run`, `enter`, `sessions`, `graph`, `side`, `intent` and `handover`. Other tools read its facts through its CLI (`sessions --json`, the packet, the launch prompt), never through imports, plugins or dynamic libraries.
+Keep changes small and reviewable. Toimija has ten commands, listed by `toimija --help`. Other tools read its facts through its CLI (`sessions --json`, the packet, the launch prompt), never through imports, plugins or dynamic libraries.
 
 ## Boundaries
 
