@@ -189,6 +189,62 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
     (found, unreadable)
 }
 
+/// The clone's handovers, as `toimija handovers` reports them: each with its
+/// work (branch) and the first line it says, and what could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandoversReport {
+    pub schema: &'static str,
+    pub handovers: Vec<HandoverEntry>,
+    pub unreadable: Vec<String>,
+}
+
+/// One handover, named by its work. The branch is the one the handover file
+/// is named for, always present; the `Handover`'s own `branch` field is read
+/// out separately, so a consumer never has to reconcile two names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandoverEntry {
+    pub branch: String,
+    pub written_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surprised: Option<String>,
+    pub first_line: String,
+}
+
+/// Every handover the clone keeps, as a report. `common` is the clone's
+/// common git dir. Read-only; the caller is responsible for naming the clone.
+pub fn handovers_report(common: &Path) -> HandoversReport {
+    let (handovers, unreadable) = handovers(common);
+    let handovers = handovers
+        .into_iter()
+        .map(|(branch, handover)| {
+            let first_line = handover.first_line();
+            HandoverEntry {
+                branch,
+                written_at: handover.written_at,
+                session: handover.session,
+                head: handover.head,
+                unfinished: handover.unfinished,
+                next: handover.next,
+                surprised: handover.surprised,
+                first_line,
+            }
+        })
+        .collect();
+    HandoversReport {
+        schema: "toimija-handovers.v1",
+        handovers,
+        unreadable,
+    }
+}
+
 /// One working copy of a clone: its folder and the branch checked out there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkout {

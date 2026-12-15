@@ -12,6 +12,7 @@ mod land;
 pub mod logging;
 mod owned;
 mod path_codec;
+mod pending;
 mod project;
 mod render;
 mod repo;

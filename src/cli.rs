@@ -10,6 +10,7 @@ use crate::context;
 use crate::error::ToimijaError;
 use crate::git;
 use crate::logging::LogFormat;
+use crate::pending;
 use crate::render;
 use crate::session;
 use crate::sessions;
@@ -214,6 +215,30 @@ pub enum Command {
         toimija handover --surprised \"the build writes to a shared target folder\""
     )]
     Handover(HandoverArgs),
+    /// List the handovers the clone keeps, one per work (branch): what the
+    /// last agent on each left for the next one, dated.
+    ///
+    /// Use this to see at a glance which work is mid-flight and handed over.
+    /// Read-only: it reads the handover files in the clone's common git dir,
+    /// runs no check, assigns nothing and asks no network.
+    #[command(
+        after_help = "Examples:\n  toimija handovers           # one line per work, with its handover\n  \
+        toimija handovers --json    # machine-readable report"
+    )]
+    Handovers(HandoversArgs),
+    /// Report what is waiting on a human across the SDLC tools.
+    ///
+    /// Use this to see, in one place, what needs you: the open handovers in
+    /// this clone, the knowledge proposals ohjaa has not accepted, and the
+    /// branches sykli has not proven. Read-only: it reads the tools through
+    /// their own commands and reports facts; it decides nothing and asks no
+    /// network. Exits 1 when something needs you, 4 when a tool could not be
+    /// read, and 0 otherwise.
+    #[command(
+        after_help = "Examples:\n  toimija pending            # one line per thing that needs you\n  \
+        toimija pending --json     # machine-readable report"
+    )]
+    Pending(PendingArgs),
 }
 
 #[derive(Debug, Args)]
@@ -428,6 +453,20 @@ pub struct HandoverArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct HandoversArgs {
+    /// Emit the handovers as JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PendingArgs {
+    /// Emit the report as JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct SideArgs {
     /// Show one project of the workspace, by name.
     #[arg(long)]
@@ -505,6 +544,8 @@ pub fn run(cli: Cli) -> Result<i32> {
         Command::Enter(args) if args.json => "json",
         Command::Sessions(args) if args.json => "json",
         Command::Graph(args) if args.json => "json",
+        Command::Handovers(args) if args.json => "json",
+        Command::Pending(args) if args.json => "json",
         _ => "text",
     };
     let span = info_span!(
@@ -524,6 +565,8 @@ pub fn run(cli: Cli) -> Result<i32> {
         Command::Side(args) => run_side(args),
         Command::Intent(args) => run_intent(args).map(|()| 0),
         Command::Handover(args) => run_handover(args).map(|()| 0),
+        Command::Handovers(args) => run_handovers(args),
+        Command::Pending(args) => run_pending(args),
     };
 
     // A failure's finish event is at info, beside the start event: `main`
@@ -554,6 +597,8 @@ impl Command {
             Command::Side(_) => "side",
             Command::Intent(_) => "intent",
             Command::Handover(_) => "handover",
+            Command::Handovers(_) => "handovers",
+            Command::Pending(_) => "pending",
         }
     }
 }
@@ -1769,6 +1814,60 @@ fn session_root(
     }
     // None holds it: let the worktree's path report the missing marker.
     Ok(here.root)
+}
+
+fn run_handovers(args: HandoversArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let runner = ProcessCommandRunner;
+    // One git process names the clone's common git dir, where the handover of
+    // each work is kept.
+    let here = git::locate(&runner, &cwd).context("not a Git repository")?;
+    let common = here
+        .common_dir
+        .clone()
+        .context("the repository's common git dir could not be read")?;
+    let report = work::handovers_report(&common);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        if report.handovers.is_empty() && report.unreadable.is_empty() {
+            println!("No handovers in this clone.");
+        }
+        for entry in &report.handovers {
+            if entry.first_line.is_empty() {
+                println!("{}", entry.branch);
+            } else {
+                println!("{}  {}", entry.branch, entry.first_line);
+            }
+        }
+        for reason in &report.unreadable {
+            eprintln!("handover unreadable: {reason}");
+        }
+    }
+    Ok(0)
+}
+
+fn run_pending(args: PendingArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let runner = ProcessCommandRunner;
+    let here = git::locate(&runner, &cwd).context("not a Git repository")?;
+    let common = here
+        .common_dir
+        .clone()
+        .context("the repository's common git dir could not be read")?;
+    let report = pending::read(&here.root, &common);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", pending::render_text(&report));
+    }
+    Ok(if report.partial() {
+        4
+    } else if report.pending() {
+        1
+    } else {
+        0
+    })
 }
 
 fn run_handover(args: HandoverArgs) -> Result<()> {

@@ -30,6 +30,7 @@
         "src/main.rs",
         "src/owned.rs",
         "src/path_codec.rs",
+        "src/pending.rs",
         "src/project.rs",
         "src/render.rs",
         "src/repo.rs",
@@ -114,6 +115,7 @@
         "src/main.rs",
         "src/owned.rs",
         "src/path_codec.rs",
+        "src/pending.rs",
         "src/project.rs",
         "src/render.rs",
         "src/repo.rs",
@@ -212,6 +214,7 @@
         "src/main.rs",
         "src/owned.rs",
         "src/path_codec.rs",
+        "src/pending.rs",
         "src/project.rs",
         "src/render.rs",
         "src/repo.rs",
@@ -310,6 +313,7 @@
         "src/main.rs",
         "src/owned.rs",
         "src/path_codec.rs",
+        "src/pending.rs",
         "src/project.rs",
         "src/render.rs",
         "src/repo.rs",
@@ -379,6 +383,7 @@
       "src/validate.rs",
       "src/land.rs",
       "src/path_codec.rs",
+      "src/pending.rs",
       "src/adapters/agents.rs"
     ]
   }

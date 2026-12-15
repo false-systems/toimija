@@ -852,6 +852,34 @@ On a detached HEAD there is no work, so `handover` refuses and writes
 nothing: switch to the branch the work is on first. On a branch with no
 commit yet, the note is kept for that branch, with no HEAD.
 
+### `handovers`
+
+```bash
+toimija handovers
+toimija handovers --json
+```
+
+Lists the handovers the clone keeps, one line per work (branch): what the last
+agent on each left for the next one, dated. Read-only: it reads the handover
+files in the clone's common git dir, runs no check, assigns nothing and asks no
+network. `--json` emits the same as `toimija-handovers.v1`.
+
+## What needs you: `pending`
+
+```bash
+toimija pending
+toimija pending --json
+```
+
+Reports, in one place, what is waiting on a human across the SDLC tools: the
+open handovers in this clone, the knowledge proposals ohjaa has not accepted,
+and the branches sykli has not proven. It reads each tool through its own
+command and reports facts; it decides nothing and asks no network. A tool that
+is not installed, fails, or reads only part is a gap, never a quiet "none".
+
+Exits `1` when something needs you, `4` when a tool could not be read, and `0`
+otherwise. `--json` emits the report as `toimija-pending.v1`.
+
 ## The branches in progress: `graph`
 
 `toimija graph` draws the git graph of the base (`origin/main`, or `--base`)

@@ -7,8 +7,16 @@ use predicates::prelude::*;
 
 /// The commands toimija has, and no others: its one job is to tell an agent
 /// where the work stands.
-const COMMANDS: [&str; 7] = [
-    "run", "enter", "sessions", "graph", "side", "intent", "handover",
+const COMMANDS: [&str; 9] = [
+    "run",
+    "enter",
+    "sessions",
+    "graph",
+    "side",
+    "intent",
+    "handover",
+    "handovers",
+    "pending",
 ];
 
 #[test]
@@ -31,6 +39,12 @@ fn top_level_help_describes_every_subcommand_and_no_other() {
         ))
         .stdout(predicate::str::contains(
             "Leave a handover for the next agent",
+        ))
+        .stdout(predicate::str::contains(
+            "List the handovers the clone keeps",
+        ))
+        .stdout(predicate::str::contains(
+            "Report what is waiting on a human",
         ));
     let help = String::from_utf8_lossy(&help.get_output().stdout).into_owned();
     let listed: Vec<&str> = help
@@ -88,6 +102,8 @@ fn every_subcommand_carries_examples() {
         ("sessions", "toimija sessions --outside-repos"),
         ("intent", "toimija intent \"fix the redirect\" --scope"),
         ("handover", "toimija handover --unfinished"),
+        ("handovers", "toimija handovers --json"),
+        ("pending", "toimija pending --json"),
     ] {
         Command::cargo_bin("toimija")
             .unwrap()
