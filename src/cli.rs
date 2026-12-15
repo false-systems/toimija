@@ -245,7 +245,8 @@ pub enum Command {
     ///
     /// Use this once per clone: the hook runs `toimija pending` after each
     /// checkout, so the queue of what needs a person is in view without
-    /// asking. It never holds up a checkout. It refuses to replace a
+    /// asking. The pending read bounds each tool it asks, so the hook adds a
+    /// bounded delay. It refuses to replace a
     /// post-checkout hook something else wrote; run `toimija pending` from
     /// that one to add the surfacing.
     #[command(
