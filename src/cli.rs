@@ -9,6 +9,7 @@ use crate::config::{self, RepoConfig};
 use crate::context;
 use crate::error::ToimijaError;
 use crate::git;
+use crate::hook;
 use crate::logging::LogFormat;
 use crate::pending;
 use crate::render;
@@ -239,6 +240,18 @@ pub enum Command {
         toimija pending --json     # machine-readable report"
     )]
     Pending(PendingArgs),
+    /// Install the post-checkout hook that surfaces what needs a human when a
+    /// branch is checked out, in every worktree of the clone.
+    ///
+    /// Use this once per clone: the hook runs `toimija pending` after each
+    /// checkout, so the queue of what needs a person is in view without
+    /// asking. It never holds up a checkout. It refuses to replace a
+    /// post-checkout hook something else wrote; run `toimija pending` from
+    /// that one to add the surfacing.
+    #[command(
+        after_help = "Examples:\n  toimija hook install   # surface `toimija pending` on every checkout"
+    )]
+    Hook(HookArgs),
 }
 
 #[derive(Debug, Args)]
@@ -467,6 +480,19 @@ pub struct PendingArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct HookArgs {
+    #[command(subcommand)]
+    pub command: HookCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HookCmd {
+    /// Write the post-checkout hook into the clone's common git folder, for
+    /// every worktree of it. Refuses to replace another hook.
+    Install,
+}
+
+#[derive(Debug, Args)]
 pub struct SideArgs {
     /// Show one project of the workspace, by name.
     #[arg(long)]
@@ -567,6 +593,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         Command::Handover(args) => run_handover(args).map(|()| 0),
         Command::Handovers(args) => run_handovers(args),
         Command::Pending(args) => run_pending(args),
+        Command::Hook(args) => run_hook(args),
     };
 
     // A failure's finish event is at info, beside the start event: `main`
@@ -599,6 +626,7 @@ impl Command {
             Command::Handover(_) => "handover",
             Command::Handovers(_) => "handovers",
             Command::Pending(_) => "pending",
+            Command::Hook(_) => "hook",
         }
     }
 }
@@ -1868,6 +1896,14 @@ fn run_pending(args: PendingArgs) -> Result<i32> {
     } else {
         0
     })
+}
+
+fn run_hook(args: HookArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let runner = ProcessCommandRunner;
+    match args.command {
+        HookCmd::Install => hook::install(&runner, &cwd),
+    }
 }
 
 fn run_handover(args: HandoverArgs) -> Result<()> {

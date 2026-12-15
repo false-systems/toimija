@@ -8,6 +8,7 @@ mod coverage;
 mod error;
 mod git;
 mod graph;
+mod hook;
 mod land;
 pub mod logging;
 mod owned;

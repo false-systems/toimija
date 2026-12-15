@@ -880,6 +880,17 @@ is not installed, fails, or reads only part is a gap, never a quiet "none".
 Exits `1` when something needs you, `4` when a tool could not be read, and `0`
 otherwise. `--json` emits the report as `toimija-pending.v1`.
 
+## The checkout hook: `hook install`
+
+```bash
+toimija hook install
+```
+
+Writes a `post-checkout` hook into the clone's common git folder, so every
+worktree of it surfaces `toimija pending` after each checkout. It never holds
+up a checkout, and refuses to replace a post-checkout hook something else
+wrote. It writes one hook file and nothing else.
+
 ## The branches in progress: `graph`
 
 `toimija graph` draws the git graph of the base (`origin/main`, or `--base`)
