@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -166,7 +167,9 @@ fn ohjaa_from(
 
 fn read_ohjaa(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
     match run_tool("ohjaa", &["review", "--list", "--json"], root) {
-        Ok((0, out)) => {
+        // ohjaa exits 4 when it read only part: the readable proposals and
+        // the unreadable are both in the JSON, so neither is thrown away.
+        Ok((0 | 4, out)) => {
             if let Err(reason) = ohjaa_from(&out, items, gaps) {
                 gaps.push(format!("ohjaa review --list was not understood: {reason}"));
             }
@@ -254,21 +257,53 @@ fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
     }
 }
 
+/// How long a tool may take before it is a gap. A stalled ohjaa or sykli is
+/// never a hang, in `pending` or in the checkout hook that runs it.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Ask a tool, as a program, and return its exit code and stdout. Nothing
-/// reads a conversation: what comes back is numbers and lines only.
+/// reads a conversation: what comes back is numbers and lines only. A tool
+/// that has not answered within [`TOOL_TIMEOUT`] is killed and said so.
 fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), String> {
-    let output = Command::new(tool)
+    let mut child = Command::new(tool)
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => format!("{tool} is not installed"),
             _ => format!("{tool} could not be started: {error}"),
         })?;
-    let code = output.status.code().unwrap_or(-1);
-    Ok((code, String::from_utf8_lossy(&output.stdout).into_owned()))
+    let stdout = child.stdout.take().expect("stdout is piped");
+    // Read stdout on its own thread: a tool that writes a lot and never
+    // exits must not deadlock the pipe while the main thread waits.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let mut stdout = stdout;
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{tool} did not answer within {}s",
+                    TOOL_TIMEOUT.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(error) => return Err(format!("{tool} could not be waited on: {error}")),
+        }
+    };
+    let out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    Ok((status.code().unwrap_or(-1), out))
 }
 
 /// The report for a person: one line per item, and a line per gap.

@@ -15,10 +15,10 @@ const MARKER: &str =
     "# Installed by `toimija hook install`: surface what needs a human on checkout.";
 
 /// The hook `install` writes: the surfacing is toimija's; whatever happens,
-/// the checkout goes on. The pending read runs in the background so a stalled
-/// ohjaa or sykli can never hold up a checkout; its output surfaces when ready.
+/// the checkout goes on. `pending` bounds each tool it asks (a stalled ohjaa
+/// or sykli is a gap after a few seconds), so this call cannot hang.
 fn script() -> String {
-    format!("#!/bin/sh\n{MARKER}\n(toimija pending || true) &\n")
+    format!("#!/bin/sh\n{MARKER}\ntoimija pending || true\n")
 }
 
 /// `toimija hook install`: the post-checkout hook in the clone's common git
