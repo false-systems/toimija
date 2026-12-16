@@ -248,7 +248,7 @@ pub enum Command {
     /// checkout, so the queue of what needs a person is in view without
     /// asking. It skips usage and bounds each tool it asks (ohjaa and sykli), so
     /// a stalled tool is a gap, never a hang. It refuses to replace a
-    /// post-checkout hook something else wrote; run `toimija pending --quick` from
+    /// post-checkout hook something else wrote; run `toimija pending --quick || true` from
     /// that one to add the surfacing.
     #[command(
         after_help = "Examples:\n  toimija hook install   # surface `toimija pending --quick` on every checkout"

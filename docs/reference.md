@@ -895,7 +895,8 @@ Writes a `post-checkout` hook into the clone's common git folder, so every
 worktree of it surfaces `toimija pending --quick` after each checkout.
 Quick mode skips the history scan and reports this gap (exit 4). Re-run
 `toimija hook install` to upgrade an unedited Toimija hook. For a custom
-hook, add `--quick` to the `toimija pending` line yourself.
+hook, use `toimija pending --quick || true` so this advisory command's
+partial result cannot make Git report a failed checkout.
 The full command allows Vessa 60 seconds; ohjaa and sykli each have five
 seconds. Each report is limited to 16 MiB. A stalled tool is a gap,
 never a hang. Installation refuses symlinks, edited hooks and hooks

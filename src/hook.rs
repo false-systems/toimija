@@ -48,7 +48,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
     let folder = Path::new(common).join("hooks");
     if Path::new(active) != folder {
         eprintln!(
-            "toimija hook install: refusing: core.hooksPath sends git to {active}, so a hook in {} would never run; unset it, or run `toimija pending --quick` from the post-checkout hook there",
+            "toimija hook install: refusing: core.hooksPath sends git to {active}, so a hook in {} would never run; unset it, or run `toimija pending --quick || true` from the post-checkout hook there",
             folder.display()
         );
         return Ok(1);
@@ -96,7 +96,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
                 "exists, and toimija did not write it"
             };
             eprintln!(
-                "toimija hook install: refusing: {} {why}; toimija leaves it as it is. Run `toimija pending --quick` from it to surface what needs a human",
+                "toimija hook install: refusing: {} {why}; toimija leaves it as it is. Run `toimija pending --quick || true` from it to surface what needs a human",
                 path.display()
             );
             return Ok(1);
