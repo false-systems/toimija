@@ -2,8 +2,8 @@
 
 # toimija
 
-Toimija is a command-line tool with one job: it tells a coding agent where the
-work stands in the Git repository it works in.
+**Toimija is a command-line tool with one job: it tells a coding agent where the
+work stands in the Git repository it works in.**
 
 It is for a person who works with coding agents such as Claude Code, Codex, pi
 or opencode, at the moment they start one in a repository and want it to know
@@ -184,10 +184,10 @@ session still works but has no repository context. See
 Toimija is one of four small tools for working with coding agents. Each one does
 one job and works alone.
 
-<img src="docs/assets/loop.svg" alt="A piece of work moves through five steps: start, check, review, land, deploy. toimija starts it. sykli checks and reviews it, and lets it land on main only with proof and a review. ohjaa holds what agents know, and vessa counts what agents used and points each commit back to its session." width="100%">
+<img src="docs/assets/loop.svg" alt="A piece of work moves through five steps: start, check, review, land, deploy. toimija starts it. sykli checks and reviews it, lets it land on main only with proof and a review, and runs the deploy. ohjaa holds what agents know, and vessa counts what agents used and points each commit back to its session." width="100%">
 
 - **toimija** starts the session and tells the agent where the work stands.
-- **sykli** decides whether a change may reach main: it runs the declared checks, keeps the proof and has a second agent review the change, and its hook refuses a push to main without both.
+- **sykli** decides whether a change may reach main: it runs the declared checks, keeps the proof and has a second agent review the change, and its hook refuses a push to main without both. Deploys run through it too.
 - **ohjaa** holds what agents are told, and writes it into each agent's own instruction file. A person decides it.
 - **vessa** counts what agents used, and points each commit back to the agent sessions behind it.
 
