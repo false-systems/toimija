@@ -242,6 +242,44 @@ fn reinstall_only_upgrades_the_exact_original_checkout_hook() {
     assert!(install().0);
 }
 
+#[cfg(unix)]
+#[test]
+fn quick_pending_reports_partial_without_starting_vessa() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let marker = repo.join("invoked");
+    let tool = repo.join("vessa");
+    fs::write(&tool, "#!/bin/sh\n: > invoked\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    // Keep the other tools out of the user's real state as well.
+    for name in ["ohjaa", "sykli"] {
+        std::os::unix::fs::symlink("/usr/bin/false", repo.join(name)).unwrap();
+    }
+    let old = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(repo.to_owned()).chain(std::env::split_paths(&old)))
+            .unwrap();
+    let pending = |args: &[&str]| {
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(repo)
+            .env("PATH", &path)
+            .args(["pending", "--json"])
+            .args(args)
+            .assert()
+            .code(4)
+    };
+    pending(&["--quick"]).stdout(predicate::str::contains("vessa: usage skipped"));
+    assert!(!marker.exists());
+    pending(&[]);
+    assert!(marker.exists());
+}
+
 /// Fixture git's trimmed stdout in `dir`.
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let output = common::git_at(dir).args(args).output().unwrap();
