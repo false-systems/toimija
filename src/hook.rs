@@ -1,5 +1,5 @@
 //! `toimija hook install` — a post-checkout hook that surfaces what needs a
-//! human, in every worktree of a clone. The hook runs `toimija pending` and
+//! human, in every worktree of a clone. The hook runs `toimija pending --quick` and
 //! never holds up a checkout.
 
 use std::fs::OpenOptions;

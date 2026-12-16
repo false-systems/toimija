@@ -151,7 +151,8 @@ fn vessa_from(code: i32, out: &str, items: &mut Vec<PendingItem>, gaps: &mut Vec
     let partial = usage.sessions.iter().filter(|s| s.partial).count();
     let warnings = usage.source_warnings;
     if code == 4 || warnings > 0 || partial > 0 {
-        gaps.push(format!("vessa: partial usage ({warnings} source warnings, {partial} incomplete in this list); see vessa share --dry-run"));
+        let noun = if warnings == 1 { "warning" } else { "warnings" };
+        gaps.push(format!("vessa: partial usage ({warnings} source {noun}, {partial} incomplete in this list); see vessa share --dry-run"));
     }
     if count > 0 {
         let noun = if count == 1 { "session" } else { "sessions" };
