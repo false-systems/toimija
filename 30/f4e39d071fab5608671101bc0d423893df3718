@@ -1,0 +1,33 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "30f4e39d071fab5608671101bc0d423893df3718",
+  "head": "3edeae694b06712abe53bcfa2dd3d840305a0fb1",
+  "base": "ab7b946a8f00e01842ceed1c24eca073d6dde8db",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/pending.rs:101 Existing checkout hooks still invoke plain `toimija pending`, so upgrading the binary can add a 60-second history scan to every checkout until each clone's hook is reinstalled."
+    },
+    {
+      "level": "look",
+      "text": "tests/cli_enter.rs:219 The hook test checks the generated script but never verifies that `pending --quick` skips Vessa and reports partial coverage with exit 4."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797379998,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  }
+}
