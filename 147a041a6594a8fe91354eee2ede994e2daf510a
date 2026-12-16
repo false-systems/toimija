@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "147a041a6594a8fe91354eee2ede994e2daf510a",
+  "head": "56a92478b7d7985dd0d42022361501ed55d9fd7d",
+  "base": "3e1274949e2640228fe324bbbe056902d5d7161b",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/cli.rs:251 The recommended `toimija pending --quick` always exits 4, so using it as the last command in a custom checkout hook makes Git report failure unless the hook suppresses that status with `|| true`, as the installed hook does."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797379788,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  },
+  "follows": "2abd66fad1c817c7b3c0e35435ec168a4e04a805"
+}
