@@ -48,16 +48,45 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
     let folder = Path::new(common).join("hooks");
     if Path::new(active) != folder {
         eprintln!(
-            "toimija hook install: refusing: core.hooksPath sends git to {active}, so a hook in {} would never run; unset it, or run `toimija pending` from the post-checkout hook there",
+            "toimija hook install: refusing: core.hooksPath sends git to {active}, so a hook in {} would never run; unset it, or run `toimija pending --quick` from the post-checkout hook there",
             folder.display()
         );
         return Ok(1);
     }
     let path = folder.join("post-checkout");
     let wanted = script();
+    if path.is_symlink() {
+        eprintln!(
+            "toimija hook install: refusing a symlink at {}",
+            path.display()
+        );
+        return Ok(1);
+    }
     match std::fs::read(&path) {
         Ok(existing) if existing == wanted.as_bytes() => {
             println!("unchanged: {}", path.display());
+            return Ok(0);
+        }
+        Ok(existing)
+            if existing == format!("#!/bin/sh\n{MARKER}\ntoimija pending || true\n").as_bytes() =>
+        {
+            crate::atomic_write::replace_before_rename(
+                &path,
+                &folder,
+                wanted.as_bytes(),
+                |temp| {
+                    executable(temp)?;
+                    if !std::fs::symlink_metadata(&path)?.is_file()
+                        || std::fs::read(&path)? != existing
+                    {
+                        return Err(std::io::Error::other(
+                            "post-checkout hook changed during install",
+                        ));
+                    }
+                    Ok(())
+                },
+            )?;
+            println!("updated: {}", path.display());
             return Ok(0);
         }
         Ok(existing) => {
@@ -67,7 +96,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
                 "exists, and toimija did not write it"
             };
             eprintln!(
-                "toimija hook install: refusing: {} {why}; toimija leaves it as it is. Run `toimija pending` from it to surface what needs a human",
+                "toimija hook install: refusing: {} {why}; toimija leaves it as it is. Run `toimija pending --quick` from it to surface what needs a human",
                 path.display()
             );
             return Ok(1);

@@ -215,6 +215,33 @@ fn advisory_reminder_checks_the_exact_handover_and_never_accepts_a_lesson() {
     assert!(!remind(&first).contains("toimija handover"));
 }
 
+#[test]
+fn reinstall_only_upgrades_the_exact_original_checkout_hook() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let path = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = "#!/bin/sh\n# Installed by `toimija hook install`: surface what needs a human on checkout.\ntoimija pending || true\n";
+    let install = || toimija_in(repo, &["hook", "install"]);
+    let custom = format!("{old}echo mine\n");
+    fs::write(&path, &custom).unwrap();
+    assert!(!install().0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    fs::write(&path, old).unwrap();
+    let (ok, _, err) = install();
+    assert!(ok, "{err}");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("pending --quick")
+    );
+    assert!(install().0);
+}
+
 /// Fixture git's trimmed stdout in `dir`.
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let output = common::git_at(dir).args(args).output().unwrap();
