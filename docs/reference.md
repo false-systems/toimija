@@ -869,6 +869,7 @@ network. `--json` emits the same as `toimija-handovers.v1`.
 ```bash
 toimija pending
 toimija pending --json
+toimija pending --quick
 ```
 
 Reports, in one place, what is waiting on a human across the SDLC tools: the
@@ -891,12 +892,16 @@ toimija hook install
 ```
 
 Writes a `post-checkout` hook into the clone's common git folder, so every
-worktree of it surfaces `toimija pending` after each checkout. The pending
-read bounds each tool it asks (ohjaa, sykli and vessa; 16 MiB per report), so a stalled tool is a gap,
+worktree of it surfaces `toimija pending --quick` after each checkout.
+Quick mode skips the history scan and reports this gap (exit 4). If an
+existing hook runs plain `toimija pending`, add `--quick` to that line.
+The full command allows Vessa 60 seconds; ohjaa and sykli each have five
+seconds. Each report is limited to 16 MiB. A stalled tool is a gap,
 never a hang, and refuses to replace a post-checkout hook something else
 wrote. It writes one hook file and nothing else.
 
-For a push, `toimija hook remind BRANCH COMMIT` compares that local branch's
+For a push, `toimija hook remind BRANCH COMMIT` (or `HEAD` for the
+checked-out branch) compares that local branch's
 handover with the full commit ID being pushed, not with the checkout.
 It suggests a handover if no matching note is available and asks whether
 anything is worth proposing to ohjaa. It never writes a handover, proposes

@@ -155,7 +155,7 @@ toimija intent "review the open pull requests" --name salmon --role reviewer   #
 toimija handover --next "tests still to write"   # a note for the next agent on this branch
 toimija handovers          # every handover in the clone, one per work
 toimija pending            # handovers, proposals, proof and unshared usage
-toimija hook install       # surface pending after each checkout
+toimija hook install       # surface pending --quick after each checkout (skip usage)
 toimija hook remind BRANCH COMMIT  # advisory handover and learning prompt
 ```
 

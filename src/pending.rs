@@ -52,7 +52,7 @@ impl PendingReport {
 
 /// Read everything waiting on a human, from the clone whose common git dir is
 /// `common`, working from `root`. Read-only; the caller names the clone.
-pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path) -> PendingReport {
+pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool) -> PendingReport {
     let mut items = Vec::new();
     let mut gaps = Vec::new();
 
@@ -96,12 +96,18 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path) -> PendingRe
         });
     }
 
-    // Vessa can scan a long history. Do not add its deadline to the
-    // checkout hook's wait for the other tools.
+    // Vessa scans history; never start it in the checkout hook.
     std::thread::scope(|scope| {
-        let usage = scope.spawn(|| run_tool("vessa", &["share", "--dry-run", "--json"], root));
+        let usage = (!quick)
+            .then(|| scope.spawn(|| run_tool("vessa", &["share", "--dry-run", "--json"], root)));
         read_ohjaa(root, &mut items, &mut gaps);
         read_sykli(root, &mut items, &mut gaps);
+        let Some(usage) = usage else {
+            gaps.push(
+                "vessa: usage skipped for speed; run `toimija pending` for the full check".into(),
+            );
+            return;
+        };
         match usage.join() {
             Ok(Ok((code @ (0 | 4), out))) => vessa_from(code, &out, &mut items, &mut gaps),
             Ok(Ok((code, _))) => {
@@ -309,13 +315,9 @@ fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
     }
 }
 
-/// How long a tool may take before it is a gap. A stalled tool is
-/// never a hang, in `pending` or in the checkout hook that runs it.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Ask a tool, as a program, and return its exit code and stdout. Nothing
 /// reads a conversation: what comes back is numbers and lines only. A tool
-/// that has not answered within [`TOOL_TIMEOUT`] is killed and said so.
+/// that has not answered within its time bound is killed and said so.
 fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), String> {
     let mut child = Command::new(tool)
         .args(args)
@@ -339,7 +341,8 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
         let mut reader = stdout.take(MAX_REPORT + 1);
         let _ = sent.send(reader.read_to_end(&mut buf).map(|_| buf));
     });
-    let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
+    let timeout = Duration::from_secs(if tool == "vessa" { 60 } else { 5 });
+    let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -348,7 +351,7 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
                 let _ = child.wait();
                 return Err(format!(
                     "{tool} did not answer within {}s",
-                    TOOL_TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
@@ -357,7 +360,9 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
     };
     // The child is gone; a descendant may still hold its stdout pipe, so the
     // reader is bounded too, never a hang.
-    let out = match received.recv_timeout(TOOL_TIMEOUT) {
+    let out = match received
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
         Ok(Ok(buf)) if buf.len() as u64 > MAX_REPORT => {
             return Err(format!("{tool} report exceeded 16 MiB"));
         }

@@ -207,6 +207,8 @@ fn advisory_reminder_checks_the_exact_handover_and_never_accepts_a_lesson() {
         "{missing}"
     );
     assert!(toimija_in(repo, &["handover", "--next", "continue"]).0);
+    let (ok, out, err) = toimija_in(repo, &["hook", "remind", "--", "HEAD", &first]);
+    assert!(ok && !out.contains("toimija handover"), "{out} {err}");
     assert!(!remind(&first).contains("toimija handover"));
     run_git(repo, &["commit", "--allow-empty", "-m", "next"]);
     assert!(remind(&git_out(repo, &["rev-parse", "HEAD"])).contains("toimija handover"));

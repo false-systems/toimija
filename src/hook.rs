@@ -18,7 +18,7 @@ const MARKER: &str =
 /// the checkout goes on. `pending` bounds each tool it asks (a stalled ohjaa
 /// or sykli is a gap after a few seconds), so this call cannot hang.
 fn script() -> String {
-    format!("#!/bin/sh\n{MARKER}\ntoimija pending || true\n")
+    format!("#!/bin/sh\n{MARKER}\ntoimija pending --quick || true\n")
 }
 
 /// `toimija hook install`: the post-checkout hook in the clone's common git
@@ -119,6 +119,9 @@ mod tests {
         let script = script();
         assert!(script.starts_with("#!/bin/sh\n"), "{script}");
         assert!(script.contains(MARKER), "{script}");
-        assert!(script.contains("toimija pending || true"), "{script}");
+        assert!(
+            script.contains("toimija pending --quick || true"),
+            "{script}"
+        );
     }
 }
