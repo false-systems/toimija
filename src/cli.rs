@@ -231,7 +231,8 @@ pub enum Command {
     ///
     /// Use this to see, in one place, what needs you: the open handovers in
     /// this clone, the knowledge proposals ohjaa has not accepted, and the
-    /// branches sykli has not proven. Read-only: it reads the tools through
+    /// branches sykli has not proven and new or changed usage from vessa.
+    /// Read-only: it reads the tools through
     /// their own commands and reports facts; it decides nothing and asks no
     /// network. Exits 1 when something needs you, 4 when a tool could not be
     /// read, and 0 otherwise.
@@ -243,14 +244,14 @@ pub enum Command {
     /// Install the post-checkout hook that surfaces what needs a human when a
     /// branch is checked out, in every worktree of the clone.
     ///
-    /// Use this once per clone: the hook runs `toimija pending` after each
+    /// Use this once per clone: the hook runs `toimija pending --quick` after each
     /// checkout, so the queue of what needs a person is in view without
-    /// asking. The pending read bounds each tool it asks (ohjaa and sykli), so
+    /// asking. It skips usage and bounds each tool it asks (ohjaa and sykli), so
     /// a stalled tool is a gap, never a hang. It refuses to replace a
-    /// post-checkout hook something else wrote; run `toimija pending` from
+    /// post-checkout hook something else wrote; run `toimija pending --quick || true` from
     /// that one to add the surfacing.
     #[command(
-        after_help = "Examples:\n  toimija hook install   # surface `toimija pending` on every checkout"
+        after_help = "Examples:\n  toimija hook install   # surface `toimija pending --quick` on every checkout"
     )]
     Hook(HookArgs),
 }
@@ -475,6 +476,9 @@ pub struct HandoversArgs {
 
 #[derive(Debug, Args)]
 pub struct PendingArgs {
+    /// Skip Vessa's history scan; report the omission as partial (exit 4).
+    #[arg(long)]
+    pub quick: bool,
     /// Emit the report as JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -491,6 +495,13 @@ pub enum HookCmd {
     /// Write the post-checkout hook into the clone's common git folder, for
     /// every worktree of it. Refuses to replace another hook.
     Install,
+    /// Print advisory handover and learning reminders for a pushed branch and commit.
+    Remind {
+        /// Local branch name without refs/heads/, or HEAD for the checkout.
+        branch: String,
+        /// Full commit ID being pushed.
+        head: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -1885,7 +1896,7 @@ fn run_pending(args: PendingArgs) -> Result<i32> {
         .common_dir
         .clone()
         .context("the repository's common git dir could not be read")?;
-    let report = pending::read(&runner, &here.root, &common);
+    let report = pending::read(&runner, &here.root, &common, args.quick);
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -1905,6 +1916,42 @@ fn run_hook(args: HookArgs) -> Result<i32> {
     let runner = ProcessCommandRunner;
     match args.command {
         HookCmd::Install => hook::install(&runner, &cwd),
+        HookCmd::Remind { branch, head } => {
+            anyhow::ensure!(
+                !branch.is_empty()
+                    && !branch.chars().any(char::is_control)
+                    && matches!(head.len(), 40 | 64)
+                    && head.bytes().all(|b| b.is_ascii_hexdigit()),
+                "expected a local branch name and full commit ID"
+            );
+            let here = git::locate(&runner, &cwd).context("not a Git repository")?;
+            let branch = if branch == "HEAD" {
+                let reference = runner.run(&here.root, "git", &["symbolic-ref", "-q", "HEAD"])?;
+                let text = reference.stdout_lossy();
+                let Some(name) = text
+                    .trim()
+                    .strip_prefix("refs/heads/")
+                    .filter(|_| reference.status == 0)
+                else {
+                    return Ok(0);
+                };
+                name.to_owned()
+            } else {
+                branch
+            };
+            let common = here
+                .common_dir
+                .context("cannot locate the clone's handovers")?;
+            if !work::read_handover(&common, &branch)
+                .is_some_and(|h| h.head.as_ref() == Some(&head))
+            {
+                println!(
+                    "{branch:?}: no matching handover found for this commit. Leave one with `toimija handover` on that branch."
+                );
+            }
+            println!("Learned something reusable? Suggest it with `ohjaa propose`.");
+            Ok(0)
+        }
     }
 }
 
