@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "46b21b8519dc775ce3e94cc031ead692f8d0d1b0",
+  "head": "09f0a57fba94856c44400f19af372a46aaa44edf",
+  "base": "3e1274949e2640228fe324bbbe056902d5d7161b",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/hook.rs:59 The earlier checkout-delay finding still applies to existing installations because reinstalling rejects the previous unmodified hook as edited and recommends plain `toimija pending`, leaving every checkout subject to the 60-second Vessa scan."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797379610,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  },
+  "follows": "a2e44936cba23c40d46c23b32f5eae73d7ffe642"
+}
