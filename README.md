@@ -154,8 +154,9 @@ toimija intent "fix the login redirect"          # a session says why it is here
 toimija intent "review the open pull requests" --name salmon --role reviewer   # and who it is, in its own words
 toimija handover --next "tests still to write"   # a note for the next agent on this branch
 toimija handovers          # every handover in the clone, one per work
-toimija pending            # what waits on a human across the SDLC tools
+toimija pending            # handovers, proposals, proof and unshared usage
 toimija hook install       # surface pending after each checkout
+toimija hook remind BRANCH COMMIT  # advisory handover and learning prompt
 ```
 
 `toimija run` takes any agent command: `toimija run codex`, or

@@ -187,6 +187,32 @@ fn toimija_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+#[test]
+fn advisory_reminder_checks_the_exact_handover_and_never_accepts_a_lesson() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let first = git_out(repo, &["rev-parse", "HEAD"]);
+    let remind = |head: &str| {
+        let (ok, out, err) = toimija_in(repo, &["hook", "remind", "main", head]);
+        assert!(ok, "{err}");
+        out
+    };
+    let missing = remind(&first);
+    assert!(
+        missing.contains("toimija handover") && missing.contains("ohjaa propose"),
+        "{missing}"
+    );
+    assert!(toimija_in(repo, &["handover", "--next", "continue"]).0);
+    assert!(!remind(&first).contains("toimija handover"));
+    run_git(repo, &["commit", "--allow-empty", "-m", "next"]);
+    assert!(remind(&git_out(repo, &["rev-parse", "HEAD"])).contains("toimija handover"));
+    assert!(!remind(&first).contains("toimija handover"));
+}
+
 /// Fixture git's trimmed stdout in `dir`.
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let output = common::git_at(dir).args(args).output().unwrap();

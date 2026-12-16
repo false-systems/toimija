@@ -873,7 +873,11 @@ toimija pending --json
 
 Reports, in one place, what is waiting on a human across the SDLC tools: the
 open handovers in this clone, the knowledge proposals ohjaa has not accepted,
-and the branches sykli has not proven. It reads each tool through its own
+branches sykli has not proven and new or changed sessions for this clone
+from `vessa share --dry-run --json`. Only the count is reported
+(`source: vessa`, `kind: usage`). Nothing is shared. A partial list keeps
+its count and flags the gap, including the number of source warnings.
+It reads each tool through its own
 command and reports facts; it decides nothing and asks no network. A tool that
 is not installed, fails, or reads only part is a gap, never a quiet "none".
 
@@ -888,9 +892,16 @@ toimija hook install
 
 Writes a `post-checkout` hook into the clone's common git folder, so every
 worktree of it surfaces `toimija pending` after each checkout. The pending
-read bounds each tool it asks (ohjaa and sykli), so a stalled tool is a gap,
+read bounds each tool it asks (ohjaa, sykli and vessa; 16 MiB per report), so a stalled tool is a gap,
 never a hang, and refuses to replace a post-checkout hook something else
 wrote. It writes one hook file and nothing else.
+
+For a push, `toimija hook remind BRANCH COMMIT` compares that local branch's
+handover with the full commit ID being pushed, not with the checkout.
+It suggests a handover if no matching note is available and asks whether
+anything is worth proposing to ohjaa. It never writes a handover, proposes
+or accepts a lesson, reads usage, or decides whether a push may proceed.
+Use a reminder-enabled Sykli pre-push hook to call it automatically.
 
 ## The branches in progress: `graph`
 
