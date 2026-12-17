@@ -44,13 +44,23 @@ pub fn git_at(cwd: &Path) -> Command {
     command
 }
 
-/// Whether `git` is on PATH. Reads `git --version` only; touches no repository.
+/// Checks that `git` is on PATH, and fails the test when it is not. Reads
+/// `git --version` only; touches no repository.
+///
+/// Every test that calls this is about Git. One that returned early without
+/// it would pass having checked nothing, so a machine with no `git` gets a
+/// failure that says so instead of a green run.
 pub fn git_available() -> bool {
-    Command::new("git")
+    let runs = Command::new("git")
         .arg("--version")
         .output()
         .map(|output| output.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    assert!(
+        runs,
+        "git is not on PATH: these tests need it and will not pass without checking anything"
+    );
+    runs
 }
 
 /// Run `git <args>` in `path`, asserting success. Hermetic: see module docs.

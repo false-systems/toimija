@@ -19,27 +19,18 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # The runners' egress is rate-limited for anonymous git-over-HTTPS
-      # ("could not read Username for 'https://github.com'"), which breaks
-      # cargo's fetch of the public git dependencies (the protocol crate).
-      # Present the job's read-only token for the org's
-      # URLs: authenticated reads are never anonymous-limited, and the rewrite
-      # is scoped to this organisation so nothing else changes behavior.
-      - name: Authenticate git dependency fetches
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      # rust-toolchain.toml decides which toolchain cargo runs here, so that
+      # is the one installed: nothing else would be used.
+      - name: Install the pinned toolchain
         run: |
-          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/false-systems/".insteadOf "https://github.com/false-systems/"
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --component rustfmt --component clippy
 
       - name: Install build prerequisites
         run: |
@@ -66,35 +57,33 @@ jobs:
         run: cargo fmt --check
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
-  # The same gate as a sykli execution contract (sykli.json). Advisory while it
-  # proves itself on these runners; the `rust` job above stays the required
-  # gate until branch protection is flipped deliberately.
+  # The same checks as the repository's sykli.json, the contract `sykli run`
+  # runs on a person's machine: one list, run in both places. It also runs
+  # the installer and xtask tests, which the `rust` job does not. A failure
+  # here fails
+  # the run.
   sykli:
     name: Sykli
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 15
+    env:
+      # sykli is built from one exact commit, so every machine that runs this
+      # contract installs the same: main of 2026-12-16.
+      SYKLI_REV: 297a04f6eb664502bf385f3888133b4c21e7359f
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # Same rationale as the rust job: a cold cache on these runners must
-      # still be able to fetch the public git dependencies.
-      - name: Authenticate git dependency fetches
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Install the pinned toolchain
         run: |
-          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/false-systems/".insteadOf "https://github.com/false-systems/"
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --component rustfmt --component clippy
 
       - name: Install build prerequisites
         run: |
@@ -117,15 +106,18 @@ jobs:
           $sudo_cmd apt-get update
           $sudo_cmd apt-get install -y --no-install-recommends build-essential ca-certificates
 
-      # sykli's Action can
-      # only install a release, or build the sykli repo itself (`version:
-      # source` builds the *caller's* checkout), and there is no release yet.
-      # So install it the way its README documents, pinned to one exact
-      # commit: main of 2026-12-07, which reads `land` (sykli#125) and whose
-      # receipts name their platform; move to the Action once a release
-      # exists.
+      # Building sykli takes longer than the contract it runs, so the binary
+      # is kept between runs, under the commit it was built from.
+      - name: Restore sykli
+        id: sykli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sykli
+          key: sykli-${{ runner.os }}-${{ runner.arch }}-${{ env.SYKLI_REV }}
+
       - name: Install sykli
-        run: cargo install --locked --git https://github.com/false-systems/sykli --rev 75b2150cfb85c252cdeb453ecc9d0ce48d1e048f sykli
+        if: steps.sykli.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/false-systems/sykli --rev "$SYKLI_REV" sykli
 
       - name: Run the sykli contract
         run: sykli run

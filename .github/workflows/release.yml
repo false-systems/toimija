@@ -12,17 +12,22 @@ permissions:
 
 jobs:
   # Before any hosted minute is spent: the tag names the crate's version, and
-  # the release build passes on the organisation's own runner.
+  # the release build passes on a hosted runner.
   guard:
     name: Guard
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml decides which toolchain cargo runs here, so that
+      # is the one installed: nothing else would be used.
+      - name: Install the pinned toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --component rustfmt --component clippy
 
       - name: Install build prerequisites
         run: |
@@ -89,14 +94,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - if: matrix.platform == 'linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential file musl-tools
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          # Keep aligned with rust-toolchain.toml.
-          toolchain: "1.98"
-          targets: ${{ matrix.target }}
+      # rust-toolchain.toml decides which toolchain cargo runs here, so the
+      # target is added to that one: the binary is built with what CI tests.
+      - name: Install the pinned toolchain and the target
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Verify and package
         run: |
@@ -117,7 +124,7 @@ jobs:
           mkdir package
           cp "$binary" LICENSE README.md package/
           tar -czf "$name.tar.gz" -C package toimija LICENSE README.md
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: toimija-${{ matrix.platform }}-${{ matrix.arch }}
           path: toimija-*.tar.gz
@@ -129,7 +136,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: toimija-*
           merge-multiple: true
