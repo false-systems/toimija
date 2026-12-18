@@ -68,7 +68,7 @@ fn a_launch_emits_one_work_started_occurrence() {
         .assert()
         .code(0);
 
-    let dir = temp.path().join(".toimija/occurrences");
+    let dir = temp.path().join(".git/false/occurrences");
     let occurrences: Vec<serde_json::Value> = fs::read_dir(&dir)
         .unwrap()
         .flatten()

@@ -33,7 +33,7 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
-false-protocol = { version = "0.2.0", git = "https://github.com/false-systems/false-protocol.git", tag = "v0.2.0" }
+false-protocol = { version = "0.2.1", git = "https://github.com/false-systems/false-protocol.git", tag = "v0.2.1" }
 
 [dev-dependencies]
 assert_cmd = "2"

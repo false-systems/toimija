@@ -2,52 +2,11 @@
 //! and nothing else.
 //!
 //! This is the return of `occurrences` under Leon: toimija writes one
-//! occurrence when it starts an agent, under the repository's `.toimija/`,
-//! local-only — a file, no server, no network, no new route out. It is
-//! bounded: the directory holds the newest `BUDGET` occurrences. A failed
-//! write never stops the launch.
-
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+//! occurrence when it starts an agent, under the common git dir, local-only —
+//! a file, no server, no network, no new route out. The timestamp and the
+//! bounded write come from the protocol.
 
 use false_protocol::occurrence::{Occurrence, Outcome, Severity};
-
-/// How many occurrences to keep before evicting the oldest.
-const BUDGET: usize = 200;
-
-/// The proleptic Gregorian date for days since 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        if month <= 2 { year + 1 } else { year },
-        month as u32,
-        day as u32,
-    )
-}
-
-/// The current UTC time as an RFC 3339 string, second precision. std only.
-fn rfc3339_now() -> Result<String, String> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?;
-    let secs = now.as_secs() as i64;
-    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
-    let tod = secs.rem_euclid(86_400);
-    Ok(format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        tod / 3600,
-        (tod % 3600) / 60,
-        tod % 60
-    ))
-}
 
 /// Build the `work.started` occurrence for one agent launch. The session is
 /// the correlation key; the id is the session and program together.
@@ -58,7 +17,7 @@ pub(crate) fn work_started(
 ) -> Result<Occurrence, String> {
     Occurrence::new("toimija", "work.started")
         .with_id(format!("{session}-{program}"))
-        .with_timestamp(rfc3339_now()?)
+        .with_timestamp(false_protocol::occurrence::timestamp_now())
         .with_schema("sdlc.work.started", "1")
         .severity(Severity::Info)
         .outcome(Outcome::InProgress)
@@ -70,34 +29,6 @@ pub(crate) fn work_started(
         }))
         .build()
         .map_err(|error| error.to_string())
-}
-
-/// Write the occurrence under `dir`, evicting the oldest over the budget.
-/// Best-effort: a failed write must never stop a launch.
-pub(crate) fn write(dir: &Path, occurrence: &Occurrence) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(occurrence).map_err(|error| error.to_string())?;
-    std::fs::write(dir.join(format!("{}.json", occurrence.id)), bytes)
-        .map_err(|error| error.to_string())?;
-    prune(dir);
-    Ok(())
-}
-
-fn prune(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
-            Some((modified, entry.path()))
-        })
-        .collect();
-    files.sort_by_key(|(modified, _)| *modified);
-    for (_, path) in files.iter().take(files.len().saturating_sub(BUDGET)) {
-        let _ = std::fs::remove_file(path);
-    }
 }
 
 #[cfg(test)]

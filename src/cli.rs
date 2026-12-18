@@ -894,13 +894,18 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         "toimija run: launching `{program}` (session {})",
         session.id
     );
-    // Emit the work.started occurrence. Best-effort: a failed write never
-    // stops the launch.
+    // Emit the work.started occurrence, under the common git dir — never part
+    // of the worktree. Best-effort: a failed write never stops the launch.
     let occurrence =
         crate::occurrence::work_started(&session.id, program, &repo_root.to_string_lossy());
-    if let Err(error) = occurrence.and_then(|occurrence| {
-        crate::occurrence::write(&repo_root.join(".toimija/occurrences"), &occurrence)
-    }) {
+    let occurrences = worktree
+        .common_dir
+        .clone()
+        .unwrap_or_else(|| repo_root.join(".git"))
+        .join("false/occurrences");
+    if let Err(error) = occurrence
+        .and_then(|occurrence| false_protocol::occurrence::save(&occurrences, &occurrence))
+    {
         eprintln!("toimija: occurrence write failed: {error}");
     }
     let mut child = std::process::Command::new(program);
