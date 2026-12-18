@@ -53,6 +53,40 @@ fn run_exits_with_the_wrapped_command_status() {
         .code(0);
 }
 
+#[test]
+fn a_launch_emits_one_work_started_occurrence() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--intent", "test", "--", "sh", "-c", "exit 0"])
+        .assert()
+        .code(0);
+
+    let dir = temp.path().join(".toimija/occurrences");
+    let occurrences: Vec<serde_json::Value> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(occurrences.len(), 1, "{occurrences:?}");
+    let occurrence = &occurrences[0];
+    assert_eq!(occurrence["source"], "toimija");
+    assert_eq!(occurrence["type"], "work.started");
+    assert_eq!(occurrence["schema_id"], "sdlc.work.started");
+    assert_eq!(occurrence["outcome"], "in_progress");
+    assert_eq!(occurrence["data"]["program"], "sh");
+    assert_eq!(
+        occurrence["correlation_keys"][0],
+        occurrence["data"]["session"]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn run_preserves_signal_termination_as_128_plus_signal() {

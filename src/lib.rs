@@ -11,6 +11,7 @@ mod graph;
 mod hook;
 mod land;
 pub mod logging;
+mod occurrence;
 mod owned;
 mod path_codec;
 mod pending;
