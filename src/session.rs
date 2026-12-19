@@ -22,7 +22,7 @@ pub const SESSIONS_SUBDIR: &str = ".toimija/sessions";
 /// Handshake variables that only mean something inside a repository. A
 /// session outside one clears them for the child, so a value inherited from
 /// an outer session cannot point it at another session's repository.
-pub const REPO_ONLY_ENV: &[&str] = &["TOIMIJA_REPO_ROOT"];
+pub const REPO_ONLY_ENV: &[&str] = &["TOIMIJA_REPO_ROOT", "TOIMIJA_WORK_STARTED_ID"];
 
 /// Overrides where sessions opened outside any Git repository live.
 pub const STATE_DIR_ENV: &str = "TOIMIJA_STATE_DIR";
@@ -244,6 +244,10 @@ impl Session {
             ("TOIMIJA_SESSION", OsString::from(&self.id)),
             ("TOIMIJA_RUN_ID", OsString::from(&self.id)),
             ("TOIMIJA_REPO_ROOT", self.root.as_os_str().to_os_string()),
+            (
+                "TOIMIJA_WORK_STARTED_ID",
+                crate::occurrence::start_id(&self.id).into(),
+            ),
         ]
     }
 
@@ -631,6 +635,10 @@ mod tests {
             get("TOIMIJA_REPO_ROOT"),
             Some(temp.path().display().to_string())
         );
-        assert_eq!(env.len(), 4, "{env:?}");
+        assert_eq!(
+            get("TOIMIJA_WORK_STARTED_ID"),
+            Some(format!("work-{}", session.id))
+        );
+        assert_eq!(env.len(), 5, "{env:?}");
     }
 }

@@ -54,6 +54,59 @@ fn run_exits_with_the_wrapped_command_status() {
 }
 
 #[test]
+fn failed_spawn_leaves_no_start() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--intent", "test", "--", "toimija-no-such-agent"])
+        .assert()
+        .failure();
+    assert!(!temp.path().join(".git/false/occurrences").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn absolute_program_gets_the_start_id_even_if_it_exits_nonzero() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args([
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf '%s\n%s\n' "$TOIMIJA_SESSION" "$TOIMIJA_WORK_STARTED_ID" > ids; exit 7"#,
+        ])
+        .assert()
+        .code(7);
+    let ids = fs::read_to_string(temp.path().join("ids")).unwrap();
+    let mut ids = ids.lines();
+    let operation = ids.next().unwrap();
+    let start = ids.next().unwrap();
+    assert_eq!(start, format!("work-{operation}"));
+    let bytes = fs::read(
+        temp.path()
+            .join(".git/false/occurrences")
+            .join(format!("{start}.json")),
+    )
+    .unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(event["id"], start);
+    assert_eq!(event["correlation_keys"], serde_json::json!([operation]));
+    assert_eq!(event["data"]["program"], "sh");
+}
+
+#[test]
 fn a_launch_emits_one_work_started_occurrence() {
     if !git_available() {
         return;
@@ -845,6 +898,7 @@ fn codex_receives_the_same_handshake_in_argv_inside_and_outside_repositories() {
         let mut cleared: Vec<&str> = Vec::new();
         if !in_repo {
             cleared.push("TOIMIJA_REPO_ROOT");
+            cleared.push("TOIMIJA_WORK_STARTED_ID");
         }
         for key in cleared {
             let line = format!("shell_environment_policy.set.{key}=\"\"");

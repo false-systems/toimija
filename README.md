@@ -161,6 +161,8 @@ toimija hook remind BRANCH COMMIT  # advisory handover and learning prompt
 
 `toimija run` takes any agent command: `toimija run codex`, or
 `toimija run --intent "fix the login redirect" claude --model opus`.
+In a repository, a successful launch records a local `work.started` event.
+The child receives the session key and the start event ID for its checks.
 
 A session that declared a name and a role is shown with them: `toimija sessions` lists a `name:` and a `role:` line,
 and `toimija graph` and the side pane put both beside the agent (`codex salmon (reviewer)`). They are the session's
