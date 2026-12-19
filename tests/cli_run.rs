@@ -65,12 +65,13 @@ fn retention_leaves_other_files_alone() {
     fs::write(dir.join("notes.json"), "{}").unwrap();
     for i in 0..200 {
         let id = format!("work-{i}");
-        let event = false_protocol::occurrence::Occurrence::new("toimija", "work.started")
-            .with_id(&id)
-            .with_timestamp("2026-01-01T00:00:00Z")
-            .with_schema("sdlc.work.started", "1")
-            .build()
-            .unwrap();
+        let event = serde_json::json!({
+            "id": id, "source": "toimija", "type": "work.started",
+            "timestamp": "2026-01-01T00:00:00Z", "severity": "info",
+            "schema_id": "sdlc.work.started", "schema_version": "1",
+            "enrichment_state": "raw", "outcome": "in_progress",
+            "data": {"session": i.to_string()}
+        });
         fs::write(
             dir.join(format!("{id}.json")),
             serde_json::to_vec(&event).unwrap(),
@@ -80,9 +81,20 @@ fn retention_leaves_other_files_alone() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
-        .args(["run", "--", "sh", "-c", "exit 0"])
+        .args([
+            "run",
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$TOIMIJA_WORK_STARTED_ID" > new-id"#,
+        ])
         .assert()
         .success();
+    let new_id = fs::read_to_string(temp.path().join("new-id")).unwrap();
+    let new_event: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(format!("{new_id}.json"))).unwrap()).unwrap();
+    assert_eq!(new_event["id"], new_id);
+    assert_eq!(new_event["data"]["program"], "sh");
     assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "{}");
     assert_eq!(fs::read_dir(dir).unwrap().count(), 201);
 }

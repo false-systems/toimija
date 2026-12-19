@@ -912,9 +912,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
             .common_dir
             .clone()
             .unwrap_or_else(|| repo_root.join(".git"));
-        if let Err(error) =
-            occurrence.and_then(|event| crate::occurrence::store::save(&common, &event))
-        {
+        if let Err(error) = crate::occurrence::store::save(&common, &occurrence) {
             eprintln!("toimija: occurrence write failed: {error}");
         }
     };

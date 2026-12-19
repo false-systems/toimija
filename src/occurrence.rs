@@ -3,12 +3,12 @@
 //!
 //! This is the return of `occurrences` under Leon: toimija writes one
 //! occurrence when it starts an agent, under the common git dir, local-only —
-//! a file, no server, no network, no new route out. The timestamp and the
-//! bounded write come from the protocol.
+//! a file, no server, no network, no new route out.
 
+mod protocol;
 pub(crate) mod store;
 
-use false_protocol::occurrence::{Occurrence, Outcome, Severity};
+use protocol::{Occurrence, Outcome, Severity};
 
 /// One agent per session. Never use an executable path as a storage key.
 pub(crate) fn start_id(session: &str) -> String {
@@ -16,25 +16,21 @@ pub(crate) fn start_id(session: &str) -> String {
 }
 
 /// Build the start event only once the agent has actually launched.
-pub(crate) fn work_started(
-    session: &str,
-    program: &str,
-    repository: &str,
-) -> Result<Occurrence, String> {
-    Occurrence::new("toimija", "work.started")
-        .with_id(start_id(session))
-        .with_timestamp(false_protocol::occurrence::timestamp_now())
-        .with_schema("sdlc.work.started", "1")
-        .severity(Severity::Info)
-        .outcome(Outcome::InProgress)
-        .with_correlation_key(session)
-        .with_data(serde_json::json!({
+pub(crate) fn work_started(session: &str, program: &str, repository: &str) -> Occurrence {
+    let mut event = Occurrence::raw(
+        "toimija",
+        "work.started",
+        &start_id(session),
+        Severity::Info,
+        Outcome::InProgress,
+        serde_json::json!({
             "session": session,
             "program": std::path::Path::new(program).file_name().and_then(|name| name.to_str()),
             "repository": repository,
-        }))
-        .build()
-        .map_err(|error| error.to_string())
+        }),
+    );
+    event.correlation_keys.push(session.into());
+    event
 }
 
 #[cfg(test)]
@@ -43,7 +39,7 @@ mod tests {
 
     #[test]
     fn names_its_session_and_program() {
-        let occurrence = work_started("sess-1", "claude", "/repo").unwrap();
+        let occurrence = work_started("sess-1", "claude", "/repo");
         assert_eq!(occurrence.source, "toimija");
         assert_eq!(occurrence.occurrence_type.as_str(), "work.started");
         assert_eq!(occurrence.id, "work-sess-1");
