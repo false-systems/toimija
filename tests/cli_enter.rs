@@ -274,7 +274,7 @@ fn quick_pending_reports_partial_without_starting_vessa() {
             .assert()
             .code(4)
     };
-    pending(&["--quick"]).stdout(predicate::str::contains("vessa: usage skipped"));
+    pending(&["--quick"]).stdout(predicate::str::contains("vessa: trace skipped"));
     assert!(!marker.exists());
     pending(&[]);
     assert!(marker.exists());
@@ -366,6 +366,30 @@ fn a_handover_is_shown_to_the_next_agent_on_entering() {
         entered.contains("- surprised by: builds go elsewhere\n")
             && !entered.contains("the parser's error tests"),
         "{entered}"
+    );
+}
+
+#[test]
+fn leon_reports_json_usage_without_polluting_stdout() {
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_toimija"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["not-a-command", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["code"], 2);
+    assert_eq!(error["message"], "wrong usage");
+    assert!(error["cause"].as_str().unwrap().contains("not-a-command"));
+    assert_eq!(error.as_object().unwrap().len(), 3);
+    let help = run(&["--help"]);
+    assert!(
+        String::from_utf8(help.stdout).unwrap().contains(
+            "Exit codes: 0 done; 1 failed; 2 wrong usage; 3 refused; 4 partial; 75 busy."
+        )
     );
 }
 

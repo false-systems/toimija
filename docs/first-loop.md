@@ -224,22 +224,10 @@ receipt: /work/demo/.sykli/receipts/rcpt_8ddc0447….json
 The receipt says the deploy contract passed for that commit, here, at that
 time. It does not say what is running anywhere now.
 
-## See what it used
+## Trace a session
 
-`vessa usage --by-agent` sums the tokens each agent used, from the agents' own
-session files. This output is from the sample sessions in vessa's `examples/`
-folder, not from real work:
-
-```console
-$ vessa usage --by-agent
-Deduplicated agent totals
-claude
-  anthropic/demo-model in=1206 out=1675 cache-read=3300 cache-write=180
-codex
-  openai/demo-codex in=800 out=200 cache-read=700 cache-write=0
-```
-
-Vessa counts tokens. It shows no prices.
+`vessa digest --since 24h --no-collect` shows session activity and proof
+from a saved snapshot. A partial check covers selected tasks only.
 
 To keep the thread from main back to what was asked, run `vessa hook install`
 once per clone. Every commit an agent makes then carries an `Agent-Session`

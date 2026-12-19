@@ -375,7 +375,7 @@ pub fn header(
 }
 
 /// Three numbers in a band under the views: the agent sessions running
-/// now, what the agents wrote over the last day, and the knowledge that
+/// now, the sessions over the last day, and the knowledge that
 /// waits for a person. A number that is not known is `?`, and a sum that
 /// leaves an agent out says so.
 pub fn tiles(facts: Option<&Facts>, pulse: u8, width: usize) -> Vec<Text> {
@@ -396,22 +396,11 @@ pub fn tiles(facts: Option<&Facts>, pulse: u8, width: usize) -> Vec<Text> {
         _ => Tone::Dim,
     };
 
-    let known: Vec<u64> = agents
-        .map(|agents| {
-            agents
-                .digest
-                .by_agent
-                .iter()
-                .filter_map(|by| by.output_tokens)
-                .collect()
-        })
-        .unwrap_or_default();
-    let left_out =
-        agents.is_some_and(|agents| agents.partial || known.len() < agents.digest.by_agent.len());
-    let written = match agents {
-        Some(_) if !known.is_empty() => tools::tokens(Some(known.iter().sum())),
-        _ => unknown.to_string(),
-    };
+    let left_out = agents.is_some_and(|agents| agents.partial);
+    let sessions = agents.map_or_else(
+        || unknown.to_string(),
+        |agents| agents.digest.sessions.len().to_string(),
+    );
 
     let waiting_text = waiting.map_or_else(|| unknown.to_string(), |count| count.to_string());
     let waiting_tone = match waiting {
@@ -425,13 +414,13 @@ pub fn tiles(facts: Option<&Facts>, pulse: u8, width: usize) -> Vec<Text> {
     };
     vec![
         cell(live_tone, &format!("● {live_text}"), each)
-            .then(cell(Tone::Big, &written, each))
+            .then(cell(Tone::Big, &sessions, each))
             .then(cell(waiting_tone, &waiting_text, last))
             .lit(),
         cell(Tone::Dim, "live", each)
             .then(cell(
                 Tone::Dim,
-                if left_out { "written +?" } else { "written" },
+                if left_out { "sessions +?" } else { "sessions" },
                 each,
             ))
             .then(cell(Tone::Dim, "to decide", last))
@@ -648,8 +637,8 @@ pub fn agents(
     let mut sessions: Vec<&tools::Session> = digest.sessions.iter().collect();
     sessions.sort_by(|a, b| b.last_at.cmp(&a.last_at));
     let mut rows = Vec::new();
-    // mark(2) agent(8) folder(rest) age(4) tokens(6)
-    let folder = inner.saturating_sub(2 + 8 + 1 + 1 + 4 + 1 + 6).max(4);
+    // mark(2) agent(8) folder(rest) age(4)
+    let folder = inner.saturating_sub(2 + 8 + 1 + 1 + 4).max(4);
     for session in sessions.iter().take(limit) {
         let age = tools::age(session.last_at.as_deref(), now);
         let fresh = age == "now";
@@ -669,11 +658,7 @@ pub fn agents(
                 )
                 .add(
                     if fresh { Tone::Good } else { Tone::Dim },
-                    format!("{age:>4} "),
-                )
-                .add(
-                    Tone::Plain,
-                    format!("{:>6}", tools::tokens(session.output_tokens)),
+                    format!("{age:>4}"),
                 ),
         );
     }
@@ -684,7 +669,7 @@ pub fn agents(
         ));
     }
     if bars {
-        rows.extend(written(digest, inner));
+        rows.extend(activity(digest, inner));
     }
     if agents.partial {
         rows.push(Text::of(Tone::Warn, "partial: vessa could not read it all"));
@@ -707,30 +692,34 @@ pub fn agents(
     card("AGENTS", note, rows, width)
 }
 
-/// What each agent wrote over the last day, as bars against the most.
-fn written(digest: &tools::Digest, width: usize) -> Vec<Text> {
+/// Session families by agent over the last day.
+fn activity(digest: &tools::Digest, width: usize) -> Vec<Text> {
     if digest.by_agent.is_empty() {
         return Vec::new();
     }
     let most = digest
         .by_agent
         .iter()
-        .filter_map(|by| by.output_tokens)
+        .filter_map(|by| by.sessions)
         .max()
         .unwrap_or(0);
     let cells = width.saturating_sub(8 + 1 + 1 + 6).max(4);
-    let mut rows = vec![Text::of(Tone::Dim, "tokens written, last day")];
+    let mut rows = vec![Text::of(Tone::Dim, "sessions, last day")];
     let mut by_agent: Vec<&tools::ByAgent> = digest.by_agent.iter().collect();
-    by_agent.sort_by_key(|by| std::cmp::Reverse(by.output_tokens));
+    by_agent.sort_by_key(|by| std::cmp::Reverse(by.sessions));
     for by in by_agent {
         let label = Text::of(Tone::Plain, format!("{:<8} ", cut(&by.agent, 8)));
         let amount = Text::of(
             Tone::Plain,
-            format!(" {:>6}", tools::tokens(by.output_tokens)),
+            format!(
+                " {:>6}",
+                by.sessions
+                    .map_or_else(|| "?".to_string(), |n| n.to_string())
+            ),
         );
-        rows.push(match by.output_tokens {
-            Some(count) if most > 0 => label
-                .then(bar(count as f64 / most as f64, cells))
+        rows.push(match by.sessions {
+            Some(count) => label
+                .then(bar(count as f64 / most.max(1) as f64, cells))
                 .then(amount),
             // Not recorded is not nothing: no bar, and a `?`.
             _ => label
@@ -741,28 +730,13 @@ fn written(digest: &tools::Digest, width: usize) -> Vec<Text> {
     rows
 }
 
-/// What each agent read and wrote over the last day, for the agents view.
+/// Sessions over the last day.
 pub fn totals(facts: Option<&Facts>, width: usize) -> Vec<Text> {
     let inner = width.saturating_sub(4);
     let Some(Ok(agents)) = facts.map(|facts| &facts.agents) else {
         return Vec::new();
     };
-    let mut rows = written(&agents.digest, inner);
-    for by in &agents.digest.by_agent {
-        let sessions = match by.sessions {
-            Some(1) => "1 session".to_string(),
-            Some(count) => format!("{count} sessions"),
-            None => "? sessions".to_string(),
-        };
-        rows.push(Text::of(
-            Tone::Dim,
-            format!(
-                "{:<8} {sessions}, read {}",
-                cut(&by.agent, 8),
-                tools::tokens(by.input_tokens),
-            ),
-        ));
-    }
+    let rows = activity(&agents.digest, inner);
     card("LAST DAY", Text::new(), rows, width)
 }
 
@@ -986,8 +960,6 @@ pub struct OnBranch {
     pub agent: String,
     /// How long ago it last wrote, short.
     pub age: String,
-    /// What it wrote, in tokens, short.
-    pub written: String,
 }
 
 /// What the other tools know about the branches of a graph.
@@ -1213,8 +1185,7 @@ pub fn graph(
                             .add(
                                 if fresh { Tone::Good } else { Tone::Dim },
                                 format!("{} ", agent.age),
-                            )
-                            .add(Tone::Dim, format!("wrote {}", agent.written)),
+                            ),
                     );
                 }
                 for left in copies
@@ -1828,15 +1799,11 @@ mod tests {
                     by_agent: vec![
                         ByAgent {
                             agent: "claude".to_string(),
-                            input_tokens: Some(1_200),
-                            output_tokens: Some(2_500_000),
                             sessions: Some(2),
                         },
                         ByAgent {
                             agent: "opencode".to_string(),
-                            input_tokens: None,
-                            output_tokens: None,
-                            sessions: Some(1),
+                            sessions: None,
                         },
                     ],
                     sessions: vec![
@@ -1844,14 +1811,12 @@ mod tests {
                             agent: "opencode".to_string(),
                             cwd: Some("/work/alpha".to_string()),
                             last_at: Some("2026-01-02T00:00:00Z".to_string()),
-                            output_tokens: None,
                             subagents: None,
                         },
                         Session {
                             agent: "claude".to_string(),
                             cwd: Some("/work/beta".to_string()),
                             last_at: Some("2026-01-02T11:59:30Z".to_string()),
-                            output_tokens: Some(2_500_000),
                             subagents: None,
                         },
                     ],
@@ -1873,14 +1838,14 @@ mod tests {
     const NOON: u64 = 1_767_355_200;
 
     #[test]
-    fn agents_show_who_is_live_what_was_written_and_what_is_not_known() {
+    fn agents_show_who_is_live_recent_sessions_and_what_is_not_known() {
         let lines = plain(&agents(Some(&facts()), NOON, 4, true, 7, 38));
         assert_eq!(lines[0], "╭─ AGENTS ──────── 1 live · 2 today ─╮");
-        assert_eq!(lines[1], "│ ● claude   beta         now   2.5M │");
-        assert_eq!(lines[2], "│   opencode alpha        12h      ? │");
-        assert_eq!(lines[3], "│ tokens written, last day           │");
+        assert_eq!(lines[1], "│ ● claude   beta                now │");
+        assert_eq!(lines[2], "│   opencode alpha               12h │");
+        assert_eq!(lines[3], "│ sessions, last day                 │");
         assert!(lines[4].starts_with("│ claude   ━━━━"), "{lines:?}");
-        assert!(lines[4].ends_with("   2.5M │"), "{lines:?}");
+        assert!(lines[4].ends_with("      2 │"), "{lines:?}");
         assert!(lines[5].starts_with("│ opencode not recorded"), "{lines:?}");
         assert!(lines[5].ends_with("      ? │"), "{lines:?}");
         assert_eq!(lines[6], "│ partial: vessa could not read it a │");
@@ -2265,7 +2230,6 @@ mod tests {
             branch: "feat/two".to_string(),
             agent: "claude".to_string(),
             age: "now".to_string(),
-            written: "2.5M".to_string(),
         }];
         let cards = graph(
             "alpha",
@@ -2283,7 +2247,7 @@ mod tests {
                 "│ │ aaaaaaa                          │",
                 "│ │ ● feat/two             ⌂ +4 1h ○ │",
                 "│ │ │ bbbbbbb second thing           │",
-                "│ │ │ ● claude now wrote 2.5M        │",
+                "│ │ │ ● claude now                   │",
                 "│ │ │ ↳ handover 2h: the gate is red │",
                 "│ │ │   on the last commit and       │",
                 "│ │ │   nobody looked                │",
@@ -2748,8 +2712,8 @@ mod tests {
         assert_eq!(
             plain(&lines),
             [
-                " ● 1         2.5M        11           ",
-                " live        written +?  to decide    ",
+                " ● 1         2           11           ",
+                " live        sessions +? to decide    ",
             ]
         );
         assert!(lines.iter().all(|line| line.width() == 38));

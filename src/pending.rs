@@ -21,7 +21,7 @@ pub const SCHEMA: &str = "toimija-pending.v1";
 pub struct PendingItem {
     /// Which tool said it: `toimija`, `ohjaa`, `sykli`, `vessa`.
     pub source: String,
-    /// What kind of thing it is: `handover`, `proposal`, `proof`, `usage`.
+    /// What kind of thing it is: `handover`, `proposal`, `proof`, `trace`.
     pub kind: String,
     /// What it says, one line.
     pub what: String,
@@ -98,23 +98,23 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool)
 
     // Vessa scans history; never start it in the checkout hook.
     std::thread::scope(|scope| {
-        let usage = (!quick)
+        let trace = (!quick)
             .then(|| scope.spawn(|| run_tool("vessa", &["share", "--dry-run", "--json"], root)));
         read_ohjaa(root, &mut items, &mut gaps);
         read_sykli(root, &mut items, &mut gaps);
-        let Some(usage) = usage else {
+        let Some(trace) = trace else {
             gaps.push(
-                "vessa: usage skipped for speed; run `toimija pending` for the full check".into(),
+                "vessa: trace skipped for speed; run `toimija pending` for the full check".into(),
             );
             return;
         };
-        match usage.join() {
+        match trace.join() {
             Ok(Ok((code @ (0 | 4), out))) => vessa_from(code, &out, &mut items, &mut gaps),
             Ok(Ok((code, _))) => {
                 gaps.push(format!("vessa share --dry-run --json failed (exit {code})"))
             }
             Ok(Err(reason)) => gaps.push(format!("vessa: {reason}")),
-            Err(_) => gaps.push("vessa: could not read usage".into()),
+            Err(_) => gaps.push("vessa: could not read trace".into()),
         }
     });
 
@@ -128,38 +128,38 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool)
 // Only counts belong in the pending report. Never forward a person's
 // identity, session identifiers or token records.
 #[derive(Deserialize)]
-struct Usage {
+struct Trace {
     schema: String,
     source_warnings: usize,
-    sessions: Vec<UsageSession>,
+    sessions: Vec<TraceSession>,
 }
 
 #[derive(Deserialize)]
-struct UsageSession {
+struct TraceSession {
     partial: bool,
 }
 
 fn vessa_from(code: i32, out: &str, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
-    let Some(usage) = serde_json::from_str::<Usage>(out)
+    let Some(trace) = serde_json::from_str::<Trace>(out)
         .ok()
-        .filter(|u| u.schema == "vessa-team-usage.v1")
+        .filter(|u| u.schema == "vessa-team-trace.v1")
     else {
-        gaps.push("vessa: expected vessa-team-usage.v1 from vessa share --dry-run --json".into());
+        gaps.push("vessa: expected vessa-team-trace.v1 from vessa share --dry-run --json".into());
         return;
     };
-    let count = usage.sessions.len();
-    let partial = usage.sessions.iter().filter(|s| s.partial).count();
-    let warnings = usage.source_warnings;
+    let count = trace.sessions.len();
+    let partial = trace.sessions.iter().filter(|s| s.partial).count();
+    let warnings = trace.source_warnings;
     if code == 4 || warnings > 0 || partial > 0 {
         let noun = if warnings == 1 { "warning" } else { "warnings" };
-        gaps.push(format!("vessa: partial usage ({warnings} source {noun}, {partial} incomplete in this list); see vessa share --dry-run"));
+        gaps.push(format!("vessa: partial trace ({warnings} source {noun}, {partial} incomplete in this list); see vessa share --dry-run"));
     }
     if count > 0 {
         let noun = if count == 1 { "session" } else { "sessions" };
         items.push(PendingItem {
             source: "vessa".into(),
-            kind: "usage".into(),
-            what: format!("{count} {noun} with new or changed usage to share"),
+            kind: "trace".into(),
+            what: format!("{count} {noun} with new or changed trace to share"),
             where_: "vessa share --dry-run".into(),
         });
     }
@@ -271,6 +271,12 @@ fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<
             continue;
         }
         match branch.proof.as_deref() {
+            Some("partial") => items.push(PendingItem {
+                source: "sykli".into(),
+                kind: "proof".into(),
+                what: "only selected tasks ran".into(),
+                where_: branch.branch,
+            }),
             Some("failed") => items.push(PendingItem {
                 source: "sykli".to_string(),
                 kind: "proof".to_string(),
@@ -296,11 +302,11 @@ fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<
                 where_: branch.branch,
             }),
             // Cannot tell whether it is proven: a gap, never a quiet "none".
-            Some("unknown") => gaps.push(format!(
+            Some("proven" | "pending") => {}
+            Some(_) => gaps.push(format!(
                 "sykli: cannot tell whether {} is proven",
                 branch.branch
             )),
-            Some(_) => {}
         }
     }
 }
@@ -417,13 +423,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usage_pending_counts_only_changed_sessions_and_retains_gaps() {
+    fn trace_pending_counts_only_changed_sessions_and_retains_gaps() {
         let report = |code, text: &str| {
             let (mut items, mut gaps) = (Vec::new(), Vec::new());
             vessa_from(code, text, &mut items, &mut gaps);
             (items, gaps)
         };
-        let empty = r#"{"schema":"vessa-team-usage.v1","source_warnings":0,"sessions":[]}"#;
+        let empty = r#"{"schema":"vessa-team-trace.v1","source_warnings":0,"sessions":[]}"#;
         assert_eq!(report(0, empty), (vec![], vec![]));
         assert!(!report(4, empty).1.is_empty());
         for invalid in [
@@ -435,7 +441,7 @@ mod tests {
         }
         let (items, gaps) = report(
             4,
-            r#"{"schema":"vessa-team-usage.v1","source_warnings":2,"sessions":[{"id":"private","partial":false},{"partial":true}]}"#,
+            r#"{"schema":"vessa-team-trace.v1","source_warnings":2,"sessions":[{"id":"private","partial":false},{"partial":true}]}"#,
         );
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].source, "vessa");
@@ -554,7 +560,15 @@ mod tests {
                 },
                 SykliBranch {
                     branch: "feat/e".to_string(),
-                    proof: Some("rcpt_abc123".to_string()),
+                    proof: Some("proven".to_string()),
+                },
+                SykliBranch {
+                    branch: "feat/f".into(),
+                    proof: Some("partial".into()),
+                },
+                SykliBranch {
+                    branch: "feat/g".into(),
+                    proof: Some("new-verdict".into()),
                 },
             ],
             warnings: vec!["feat/d: cannot say".to_string()],
@@ -572,6 +586,7 @@ mod tests {
                 ("feat/a", "no proof"),
                 ("feat/b", "the gate failed"),
                 ("feat/c", "the receipts conflict"),
+                ("feat/f", "only selected tasks ran"),
             ]
         );
         // main is left out, a proven branch is left out, and `unknown` is a
@@ -581,6 +596,7 @@ mod tests {
             vec![
                 "sykli: feat/d: cannot say".to_string(),
                 "sykli: cannot tell whether feat/d is proven".to_string(),
+                "sykli: cannot tell whether feat/g is proven".to_string(),
             ]
         );
     }

@@ -34,11 +34,6 @@ pub struct Digest {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ByAgent {
     pub agent: String,
-    /// Unknown where the agent records none.
-    #[serde(default)]
-    pub input_tokens: Option<u64>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
     #[serde(default)]
     pub sessions: Option<u64>,
 }
@@ -50,8 +45,6 @@ pub struct Session {
     pub cwd: Option<String>,
     #[serde(default)]
     pub last_at: Option<String>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
     #[serde(default)]
     pub subagents: Option<u64>,
 }
@@ -155,16 +148,6 @@ fn knowledge_from(out: &str) -> Option<Knowledge> {
     })
 }
 
-/// A token count short enough for a column. Unknown stays unknown.
-pub fn tokens(count: Option<u64>) -> String {
-    match count {
-        None => "?".to_string(),
-        Some(n) if n < 1_000 => n.to_string(),
-        Some(n) if n < 1_000_000 => format!("{}k", n / 1_000),
-        Some(n) => format!("{:.1}M", n as f64 / 1_000_000.0),
-    }
-}
-
 /// Unix seconds of a UTC time as vessa writes it (`2026-11-26T12:50:25…Z`
 /// or `…+00:00`). Any other offset is not guessed at.
 fn unix_seconds(stamp: &str) -> Option<u64> {
@@ -226,16 +209,16 @@ mod tests {
     const DIGEST: &str = r#"{
         "live": ["claude"],
         "by_agent": [
-            {"agent": "claude", "input_tokens": 1200, "output_tokens": 2500000, "sessions": 2},
-            {"agent": "opencode", "input_tokens": null, "output_tokens": null, "sessions": 1}
+            {"agent": "claude", "sessions": 2},
+            {"agent": "opencode", "sessions": 1}
         ],
         "sessions": [
             {"agent": "opencode", "cwd": "/work/alpha", "last_at": "2026-01-02T00:00:00Z",
-             "output_tokens": null, "subagents": 0},
+             "subagents": 0},
             {"agent": "claude", "cwd": "/work/a-very-long-folder-name", "last_at": "2026-01-02T11:59:30.250+00:00",
-             "output_tokens": 2500000, "subagents": 3},
+             "subagents": 3},
             {"agent": "claude", "cwd": "/work/beta", "last_at": "2026-01-02T11:00:00Z",
-             "output_tokens": 900, "subagents": 0}
+             "subagents": 0}
         ],
         "warnings": [],
         "collected_at": "2026-01-02T11:30:00+00:00"
@@ -263,20 +246,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_tokens_stay_unknown_and_never_become_zero() {
-        assert_eq!(tokens(None), "?");
-        assert_eq!(tokens(Some(0)), "0");
-        assert_eq!(tokens(Some(999)), "999");
-        assert_eq!(tokens(Some(17_256)), "17k");
-        assert_eq!(tokens(Some(7_856_574)), "7.9M");
-    }
-
-    #[test]
     fn a_partial_read_is_marked_and_a_failure_is_not_an_empty_day() {
         let whole = agents_from(0, DIGEST).expect("the digest is read");
         assert!(!whole.partial);
         assert_eq!(whole.digest.sessions.len(), 3);
-        assert_eq!(whole.digest.by_agent[1].output_tokens, None);
+        assert_eq!(whole.digest.by_agent[1].sessions, Some(1));
         assert!(
             agents_from(4, DIGEST)
                 .expect("partial numbers are kept")

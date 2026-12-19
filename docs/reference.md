@@ -1,5 +1,10 @@
 # Toimija reference
 
+Exit codes: 0 done; 1 failed; 2 wrong usage; 3 refused; 4 partial; 75 busy.
+With `--json`, command errors on stderr have `code`, `message` and `cause`.
+A report on stdout can still carry warnings. A partial report is not complete.
+
+
 This is the manual: every command, the packet, sessions, configuration and
 the guarantees behind them. For a first look, read the [README](../README.md).
 
@@ -888,7 +893,7 @@ Reports, in one place, what is waiting on a human across the SDLC tools: the
 open handovers in this clone, the knowledge proposals ohjaa has not accepted,
 branches sykli has not proven and new or changed sessions for this clone
 from `vessa share --dry-run --json`. Only the count is reported
-(`source: vessa`, `kind: usage`). Nothing is shared. A partial list keeps
+(`source: vessa`, `kind: trace`). Nothing is shared. A partial list keeps
 its count and flags the gap, including the number of source warnings.
 It reads each tool through its own
 command and reports facts; it decides nothing and asks no network. A tool that
@@ -919,7 +924,7 @@ checked-out branch) compares that local branch's
 handover with the full commit ID being pushed, not with the checkout.
 It suggests a handover if no matching note is available and asks whether
 anything is worth proposing to ohjaa. It never writes a handover, proposes
-or accepts a lesson, reads usage, or decides whether a push may proceed.
+or accepts a lesson, reads session traces, or decides whether a push may proceed.
 Use a reminder-enabled Sykli pre-push hook to call it automatically.
 
 ## The branches in progress: `graph`
@@ -1215,7 +1220,7 @@ workspace folder or any of its repositories:
   picked, which has the rest of the pane. `2` gives the graph the whole
   pane and everything known of each tip, `3` shows the declared relations
   between the repositories, `4` what needs you in full, every agent
-  session of the last day, what each agent read and wrote, and the
+  session of the last day, sessions by agent, and the
   knowledge with what ohjaa flagged. The view on screen is lit in the row
   under the name. The pane opens on `1` and leaves the keyboard in your
   terminal, so it is there without a key.
@@ -1268,8 +1273,7 @@ workspace folder or any of its repositories:
   shell: it reads the focused terminal's directory once, each time it
   opens.
 - A band at the top of view `4` gives three numbers: agent sessions running now,
-  tokens written over the last day (`written +?` when an agent's count is
-  not known and so left out), and knowledge waiting for a person.
+  sessions in the last day (`sessions +?` for incomplete coverage), and knowledge waiting for a person.
 - The frame is drawn at once and filled as answers come: a mark turns by
   the clock while git, sykli, vessa or ohjaa is being asked, on threads of
   their own, so keys are taken meanwhile. The pane redraws six times a

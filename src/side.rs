@@ -1056,7 +1056,6 @@ impl Scene<'_> {
                     branch,
                     agent: session.agent.clone(),
                     age: tools::age(session.last_at.as_deref(), self.now),
-                    written: tools::tokens(session.output_tokens),
                 })
             })
             .collect()
