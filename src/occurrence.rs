@@ -6,7 +6,16 @@
 //! a file, no server, no network, no new route out.
 
 mod protocol;
+mod sdlc;
 pub(crate) mod store;
+
+fn product() -> protocol::Product {
+    protocol::Product::new("toimija").expect("fixed product name")
+}
+
+fn authority() -> [protocol::Relation; 1] {
+    ["bound_to"].map(|r| protocol::Relation::new("sdlc.v1", r).expect("fixed relation"))
+}
 
 use protocol::{Occurrence, Outcome, Severity};
 

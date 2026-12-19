@@ -65,9 +65,11 @@ fn retention_leaves_other_files_alone() {
     fs::write(dir.join("notes.json"), "{}").unwrap();
     for i in 0..200 {
         let id = format!("work-{i}");
-        let (source, kind, parent) = match i % 3 {
+        let (source, kind, parent) = match i % 5 {
             0 => ("toimija", "work.started", None),
             1 => ("sykli", "check.finished", Some("work-0")),
+            2 => ("sykli", "review.verdict", None),
+            3 => ("sykli", "land.merged", None),
             _ => ("vessa", "session.traced", Some("work-1")),
         };
         let event = serde_json::json!({

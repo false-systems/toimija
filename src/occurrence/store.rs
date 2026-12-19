@@ -27,6 +27,9 @@ pub(crate) fn directory(common: &Path, create: bool) -> io::Result<PathBuf> {
 }
 
 pub(crate) fn save(common: &Path, event: &Occurrence) -> Result<(), String> {
+    if !super::sdlc::writer(&event.source, &event.occurrence_type) {
+        return Err("unrecognized local event producer or type".into());
+    }
     publish(common, event).map_err(|error| error.to_string())
 }
 
