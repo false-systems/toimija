@@ -53,6 +53,166 @@ fn run_exits_with_the_wrapped_command_status() {
         .code(0);
 }
 
+#[test]
+fn retention_leaves_other_files_alone() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let dir = temp.path().join(".git/false/occurrences");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("notes.json"), "{}").unwrap();
+    for i in 0..200 {
+        let id = format!("work-{i}");
+        let (source, kind, parent) = match i % 5 {
+            0 => ("toimija", "work.started", None),
+            1 => ("sykli", "check.finished", Some("work-0")),
+            2 => ("sykli", "review.verdict", None),
+            3 => ("sykli", "land.merged", None),
+            _ => ("vessa", "session.traced", Some("work-1")),
+        };
+        let event = serde_json::json!({
+            "id": id, "source": source, "type": kind, "causation_id": parent,
+            "correlation_keys": ["100-42"],
+            "timestamp": "2026-01-01T00:00:00Z", "severity": "info",
+            "schema_id": format!("sdlc.{kind}"), "schema_version": "1",
+            "enrichment_state": "raw", "outcome": "in_progress",
+            "data": {"session": if i == 0 { "x".repeat(65536) } else { i.to_string() }}
+        });
+        fs::write(
+            dir.join(format!("{id}.json")),
+            serde_json::to_vec(&event).unwrap(),
+        )
+        .unwrap();
+    }
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args([
+            "run",
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$TOIMIJA_WORK_STARTED_ID" > new-id"#,
+        ])
+        .assert()
+        .success();
+    let new_id = fs::read_to_string(temp.path().join("new-id")).unwrap();
+    let new_event: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(format!("{new_id}.json"))).unwrap()).unwrap();
+    assert_eq!(new_event["id"], new_id);
+    assert_eq!(new_event["data"]["program"], "sh");
+    assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "{}");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 201);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_event_directory_does_not_stop_the_agent_or_receive_records() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    std::os::unix::fs::symlink(other.path(), temp.path().join(".git/false")).unwrap();
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--", "sh", "-c", "exit 7"])
+        .assert()
+        .code(7);
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn failed_spawn_leaves_no_start() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--intent", "test", "--", "toimija-no-such-agent"])
+        .assert()
+        .failure();
+    assert!(!temp.path().join(".git/false/occurrences").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn absolute_program_gets_the_start_id_even_if_it_exits_nonzero() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args([
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf '%s\n%s\n' "$TOIMIJA_SESSION" "$TOIMIJA_WORK_STARTED_ID" > ids; exit 7"#,
+        ])
+        .assert()
+        .code(7);
+    let ids = fs::read_to_string(temp.path().join("ids")).unwrap();
+    let mut ids = ids.lines();
+    let operation = ids.next().unwrap();
+    let start = ids.next().unwrap();
+    assert_eq!(start, format!("work-{operation}"));
+    let bytes = fs::read(
+        temp.path()
+            .join(".git/false/occurrences")
+            .join(format!("{start}.json")),
+    )
+    .unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(event["id"], start);
+    assert_eq!(event["correlation_keys"], serde_json::json!([operation]));
+    assert_eq!(event["data"]["program"], "sh");
+}
+
+#[test]
+fn a_launch_emits_one_work_started_occurrence() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--intent", "test", "--", "sh", "-c", "exit 0"])
+        .assert()
+        .code(0);
+
+    let dir = temp.path().join(".git/false/occurrences");
+    let occurrences: Vec<serde_json::Value> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(occurrences.len(), 1, "{occurrences:?}");
+    let occurrence = &occurrences[0];
+    assert_eq!(occurrence["source"], "toimija");
+    assert_eq!(occurrence["type"], "work.started");
+    assert_eq!(occurrence["schema_id"], "sdlc.work.started");
+    assert_eq!(occurrence["outcome"], "in_progress");
+    assert_eq!(occurrence["data"]["program"], "sh");
+    assert_eq!(
+        occurrence["correlation_keys"][0],
+        occurrence["data"]["session"]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn run_preserves_signal_termination_as_128_plus_signal() {
@@ -811,6 +971,7 @@ fn codex_receives_the_same_handshake_in_argv_inside_and_outside_repositories() {
         let mut cleared: Vec<&str> = Vec::new();
         if !in_repo {
             cleared.push("TOIMIJA_REPO_ROOT");
+            cleared.push("TOIMIJA_WORK_STARTED_ID");
         }
         for key in cleared {
             let line = format!("shell_environment_policy.set.{key}=\"\"");

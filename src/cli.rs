@@ -905,13 +905,24 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         "toimija run: launching `{program}` (session {})",
         session.id
     );
+    let started = || {
+        let occurrence =
+            crate::occurrence::work_started(&session.id, program, &repo_root.to_string_lossy());
+        let common = worktree
+            .common_dir
+            .clone()
+            .unwrap_or_else(|| repo_root.join(".git"));
+        if let Err(error) = crate::occurrence::store::save(&common, &occurrence) {
+            eprintln!("toimija: occurrence write failed: {error}");
+        }
+    };
     let mut child = std::process::Command::new(program);
     child
         .args(&child_args)
         .current_dir(&repo_root)
         .envs(handshake);
     let mut heartbeat = Heartbeat::new(&repo_root, &session.id);
-    let launched = supervise_agent(&mut child, &termination, || heartbeat.beat());
+    let launched = supervise_agent(&mut child, &termination, started, || heartbeat.beat());
     heartbeat.report();
 
     // The agent is gone: so is its session. What it declared while it ran
@@ -1096,7 +1107,7 @@ fn run_outside_repo(
         child.env_remove(key);
     }
     let mut heartbeat = Heartbeat::new(&state_root, &session.id);
-    let launched = supervise_agent(&mut child, termination, || heartbeat.beat());
+    let launched = supervise_agent(&mut child, termination, || {}, || heartbeat.beat());
     heartbeat.report();
     end_session(session);
     let status = launched.with_context(|| format!("failed to launch `{program}`"))?;
@@ -1267,9 +1278,11 @@ impl Drop for TerminationWatch {
 fn supervise_agent(
     command: &mut std::process::Command,
     termination: &TerminationWatch,
+    started: impl FnOnce(),
     mut heartbeat: impl FnMut(),
 ) -> std::io::Result<std::process::ExitStatus> {
     let mut child = command.spawn()?;
+    started();
     let mut forwarded_at: Option<Instant> = None;
     let mut beat_at = Instant::now();
     let status = loop {
@@ -1309,9 +1322,12 @@ fn supervise_agent(
 fn supervise_agent(
     command: &mut std::process::Command,
     _termination: &TerminationWatch,
+    started: impl FnOnce(),
     _heartbeat: impl FnMut(),
 ) -> std::io::Result<std::process::ExitStatus> {
-    command.status()
+    let mut child = command.spawn()?;
+    started();
+    child.wait()
 }
 
 /// Escalation policy after SIGTERM has been forwarded to the agent.

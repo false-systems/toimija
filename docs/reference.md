@@ -24,9 +24,9 @@ Contents:
 
 ## Files
 
-Toimija writes only under `.toimija/` in the working copy and under
-`.toimija/` in the clone's common git dir (`.git/.toimija/` in the main
-working copy), where the handovers are kept. Sessions opened outside any
+Toimija writes under `.toimija/` in the working copy and keeps handovers
+under `.toimija/` in the clone's common git dir. That git dir also holds
+the newest 200 local events shared by the tools. Sessions opened outside any
 repository live in a state directory on the machine.
 
 ```text
@@ -35,6 +35,7 @@ repository live in a state directory on the machine.
 .toimija/sessions/<id>/                Toimija   one running session's marker; removed when the session ends
 .toimija/tmp/                          Toimija   staging for atomic writes; it ignores itself
 .git/.toimija/handovers/<branch>.json  Toimija   the note for the next agent on that branch, for every worktree of the clone
+.git/false/occurrences/<id>.json       shared    local events, including one work.started per launch
 AGENTS.md, CLAUDE.md                   yours     Toimija never writes them
 ```
 
@@ -183,7 +184,13 @@ beside the launch prompt. For any other command they are the only one.
 | `TOIMIJA_RUN=1` | The agent runs under `run`. |
 | `TOIMIJA_SESSION` | The session's id, `<unix-seconds>-<pid>`. `intent`, `enter` and `handover` use it to find the session. |
 | `TOIMIJA_RUN_ID` | The same as `TOIMIJA_SESSION`. |
+| `TOIMIJA_WORK_STARTED_ID` | The start event ID, `work-<session>`. Use `TOIMIJA_SESSION` as the operation key. |
 | `TOIMIJA_REPO_ROOT` | Absolute path of the repository root. |
+
+After the child starts, `run` records `work.started` in the clone's common
+Git directory under `false/occurrences/` (the newest 200 events). A failed
+spawn records nothing. A write failure warns without stopping the child:
+the ID alone is not evidence that the start was recorded.
 
 ### The session marker
 
@@ -232,7 +239,7 @@ session visible:
   folder. Nothing is written in the folder itself.
 - The same stamp once a minute, and the marker removed when the agent exits.
 - `TOIMIJA_RUN`, `TOIMIJA_SESSION`, `TOIMIJA_RUN_ID` and `TOIMIJA_STATE_DIR`.
-  `TOIMIJA_REPO_ROOT` is cleared, so a value from an outer session cannot leak
+  `TOIMIJA_REPO_ROOT` and `TOIMIJA_WORK_STARTED_ID` are cleared, so a value from an outer session cannot leak
   in.
 - For a known agent, a launch prompt that says there is no packet, then the
   task. A session with no task waits for work and spends no model calls on
@@ -1526,7 +1533,7 @@ generated-state folders at the root.
   Files are replaced by rename, which replaces a symlink instead of writing
   through it. A `.toimija` that is a symlink makes `run` fail, and one in the
   common git dir makes `handover` fail, and neither writes anything.
-- Besides its own, `run` removes only session directories that are real
+- Besides its own files and expired events, `run` removes only session directories that are real
   directories under `.toimija/sessions/`, and only when the process their
   marker names is provably gone.
 - Bytes are staged in `.toimija/tmp/` beside what is written, which Git

@@ -1,4 +1,4 @@
-//! The one guard for what Toimija writes, appends, and deletes.
+//! The guard for Toimija's own session and handover files.
 //!
 //! A repository can commit `.toimija`, any directory under it, or any file
 //! Toimija writes there, as a symlink. Following one would let whoever
@@ -19,7 +19,7 @@
 //!
 //! The root these checks start from is the working copy, or for the
 //! handovers the clone's common git dir, which has a `.toimija/` of its own.
-//! Toimija writes no file outside a `.toimija/`: the human-owned files at the
+//! Shared events use the separate occurrence store. Human-owned files at the
 //! repository root (AGENTS.md, CLAUDE.md, hooks, settings) are never touched.
 
 use std::ffi::OsStr;
