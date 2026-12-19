@@ -902,7 +902,8 @@ command and reports facts; it decides nothing and asks no network. A tool that
 is not installed, fails, or reads only part is a gap, never a quiet "none".
 
 Exits `4` when a tool could not be read, `0` for a complete report. Inspect
-`items` to see what needs you. `--json` emits the report as `toimija-pending.v1`.
+`items` to see what needs you. Scripts previously using exit 1 for pending work
+must check `items` instead; 1 now indicates a command failure. `--json` emits the report as `toimija-pending.v1`.
 
 ## The checkout hook: `hook install`
 

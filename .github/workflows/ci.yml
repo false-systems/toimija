@@ -63,3 +63,22 @@ jobs:
           version: source
           contract: sykli.json
           upload-receipt: "false"
+
+      # If the branch is behind, preserve the integration test as well.
+      # Never substitute a receipt for the synthetic merge for the head's.
+      - name: Check whether the head includes the PR base
+        id: integration
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: git merge-base --is-ancestor "$BASE" HEAD || echo "needed=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.integration.outputs.needed == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Test the merged tree
+        if: steps.integration.outputs.needed == 'true'
+        run: cargo test --workspace --locked

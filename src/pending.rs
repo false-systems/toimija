@@ -387,8 +387,8 @@ const MAX_REPORT: u64 = 16 * 1024 * 1024;
 /// The report for a person: one line per item, and a line per gap.
 pub fn render_text(report: &PendingReport) -> String {
     let mut out = String::new();
-    if report.items.is_empty() {
-        if report.gaps.is_empty() {
+    if !report.pending() {
+        if !report.partial() {
             out.push_str("Nothing is waiting on you.\n");
         } else {
             out.push_str("Nothing readable is waiting; some sources could not be read.\n");
