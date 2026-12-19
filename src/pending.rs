@@ -19,9 +19,9 @@ pub const SCHEMA: &str = "toimija-pending.v1";
 /// One thing that needs a human.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingItem {
-    /// Which tool said it: `toimija`, `ohjaa`, `sykli`.
+    /// Which tool said it: `toimija`, `ohjaa`, `sykli`, `vessa`.
     pub source: String,
-    /// What kind of thing it is: `handover`, `proposal`, `proof`.
+    /// What kind of thing it is: `handover`, `proposal`, `proof`, `usage`.
     pub kind: String,
     /// What it says, one line.
     pub what: String,
@@ -52,7 +52,7 @@ impl PendingReport {
 
 /// Read everything waiting on a human, from the clone whose common git dir is
 /// `common`, working from `root`. Read-only; the caller names the clone.
-pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path) -> PendingReport {
+pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool) -> PendingReport {
     let mut items = Vec::new();
     let mut gaps = Vec::new();
 
@@ -96,13 +96,72 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path) -> PendingRe
         });
     }
 
-    read_ohjaa(root, &mut items, &mut gaps);
-    read_sykli(root, &mut items, &mut gaps);
+    // Vessa scans history; never start it in the checkout hook.
+    std::thread::scope(|scope| {
+        let usage = (!quick)
+            .then(|| scope.spawn(|| run_tool("vessa", &["share", "--dry-run", "--json"], root)));
+        read_ohjaa(root, &mut items, &mut gaps);
+        read_sykli(root, &mut items, &mut gaps);
+        let Some(usage) = usage else {
+            gaps.push(
+                "vessa: usage skipped for speed; run `toimija pending` for the full check".into(),
+            );
+            return;
+        };
+        match usage.join() {
+            Ok(Ok((code @ (0 | 4), out))) => vessa_from(code, &out, &mut items, &mut gaps),
+            Ok(Ok((code, _))) => {
+                gaps.push(format!("vessa share --dry-run --json failed (exit {code})"))
+            }
+            Ok(Err(reason)) => gaps.push(format!("vessa: {reason}")),
+            Err(_) => gaps.push("vessa: could not read usage".into()),
+        }
+    });
 
     PendingReport {
         schema: SCHEMA,
         items,
         gaps,
+    }
+}
+
+// Only counts belong in the pending report. Never forward a person's
+// identity, session identifiers or token records.
+#[derive(Deserialize)]
+struct Usage {
+    schema: String,
+    source_warnings: usize,
+    sessions: Vec<UsageSession>,
+}
+
+#[derive(Deserialize)]
+struct UsageSession {
+    partial: bool,
+}
+
+fn vessa_from(code: i32, out: &str, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
+    let Some(usage) = serde_json::from_str::<Usage>(out)
+        .ok()
+        .filter(|u| u.schema == "vessa-team-usage.v1")
+    else {
+        gaps.push("vessa: expected vessa-team-usage.v1 from vessa share --dry-run --json".into());
+        return;
+    };
+    let count = usage.sessions.len();
+    let partial = usage.sessions.iter().filter(|s| s.partial).count();
+    let warnings = usage.source_warnings;
+    if code == 4 || warnings > 0 || partial > 0 {
+        let noun = if warnings == 1 { "warning" } else { "warnings" };
+        gaps.push(format!("vessa: partial usage ({warnings} source {noun}, {partial} incomplete in this list); see vessa share --dry-run"));
+    }
+    if count > 0 {
+        let noun = if count == 1 { "session" } else { "sessions" };
+        items.push(PendingItem {
+            source: "vessa".into(),
+            kind: "usage".into(),
+            what: format!("{count} {noun} with new or changed usage to share"),
+            where_: "vessa share --dry-run".into(),
+        });
     }
 }
 
@@ -257,13 +316,9 @@ fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
     }
 }
 
-/// How long a tool may take before it is a gap. A stalled ohjaa or sykli is
-/// never a hang, in `pending` or in the checkout hook that runs it.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Ask a tool, as a program, and return its exit code and stdout. Nothing
 /// reads a conversation: what comes back is numbers and lines only. A tool
-/// that has not answered within [`TOOL_TIMEOUT`] is killed and said so.
+/// that has not answered within its time bound is killed and said so.
 fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), String> {
     let mut child = Command::new(tool)
         .args(args)
@@ -284,11 +339,11 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
     std::thread::spawn(move || {
         use std::io::Read as _;
         let mut buf = Vec::new();
-        let mut stdout = stdout;
-        let _ = stdout.read_to_end(&mut buf);
-        let _ = sent.send(buf);
+        let mut reader = stdout.take(MAX_REPORT + 1);
+        let _ = sent.send(reader.read_to_end(&mut buf).map(|_| buf));
     });
-    let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
+    let timeout = Duration::from_secs(if tool == "vessa" { 60 } else { 5 });
+    let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -297,7 +352,7 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
                 let _ = child.wait();
                 return Err(format!(
                     "{tool} did not answer within {}s",
-                    TOOL_TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
@@ -306,12 +361,22 @@ fn run_tool(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), Str
     };
     // The child is gone; a descendant may still hold its stdout pipe, so the
     // reader is bounded too, never a hang.
-    let out = match received.recv_timeout(TOOL_TIMEOUT) {
-        Ok(buf) => String::from_utf8_lossy(&buf).into_owned(),
+    let out = match received
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        Ok(Ok(buf)) if buf.len() as u64 > MAX_REPORT => {
+            return Err(format!("{tool} report exceeded 16 MiB"));
+        }
+        Ok(Ok(buf)) => {
+            String::from_utf8(buf).map_err(|_| format!("{tool} report was not UTF-8"))?
+        }
+        Ok(Err(e)) => return Err(format!("{tool} report could not be read: {e}")),
         Err(_) => return Err(format!("{tool} kept its output open after it ended")),
     };
     Ok((status.code().unwrap_or(-1), out))
 }
+
+const MAX_REPORT: u64 = 16 * 1024 * 1024;
 
 /// The report for a person: one line per item, and a line per gap.
 pub fn render_text(report: &PendingReport) -> String {
@@ -350,6 +415,34 @@ pub fn render_text(report: &PendingReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_pending_counts_only_changed_sessions_and_retains_gaps() {
+        let report = |code, text: &str| {
+            let (mut items, mut gaps) = (Vec::new(), Vec::new());
+            vessa_from(code, text, &mut items, &mut gaps);
+            (items, gaps)
+        };
+        let empty = r#"{"schema":"vessa-team-usage.v1","source_warnings":0,"sessions":[]}"#;
+        assert_eq!(report(0, empty), (vec![], vec![]));
+        assert!(!report(4, empty).1.is_empty());
+        for invalid in [
+            "",
+            "{}",
+            r#"{"schema":"other","sessions":[],"source_warnings":0}"#,
+        ] {
+            assert!(!report(0, invalid).1.is_empty());
+        }
+        let (items, gaps) = report(
+            4,
+            r#"{"schema":"vessa-team-usage.v1","source_warnings":2,"sessions":[{"id":"private","partial":false},{"partial":true}]}"#,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source, "vessa");
+        assert!(items[0].what.contains("2 sessions"));
+        assert!(!items[0].what.contains("private"));
+        assert!(gaps.join(" ").contains("2 source"));
+    }
 
     #[test]
     fn the_report_knows_whether_anything_is_pending_or_partial() {

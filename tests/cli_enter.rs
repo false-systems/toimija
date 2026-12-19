@@ -187,6 +187,99 @@ fn toimija_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+#[test]
+fn advisory_reminder_checks_the_exact_handover_and_never_accepts_a_lesson() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let first = git_out(repo, &["rev-parse", "HEAD"]);
+    let remind = |head: &str| {
+        let (ok, out, err) = toimija_in(repo, &["hook", "remind", "main", head]);
+        assert!(ok, "{err}");
+        out
+    };
+    let missing = remind(&first);
+    assert!(
+        missing.contains("toimija handover") && missing.contains("ohjaa propose"),
+        "{missing}"
+    );
+    assert!(toimija_in(repo, &["handover", "--next", "continue"]).0);
+    let (ok, out, err) = toimija_in(repo, &["hook", "remind", "--", "HEAD", &first]);
+    assert!(ok && !out.contains("toimija handover"), "{out} {err}");
+    assert!(!remind(&first).contains("toimija handover"));
+    run_git(repo, &["commit", "--allow-empty", "-m", "next"]);
+    assert!(remind(&git_out(repo, &["rev-parse", "HEAD"])).contains("toimija handover"));
+    assert!(!remind(&first).contains("toimija handover"));
+}
+
+#[test]
+fn reinstall_only_upgrades_the_exact_original_checkout_hook() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let path = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = "#!/bin/sh\n# Installed by `toimija hook install`: surface what needs a human on checkout.\ntoimija pending || true\n";
+    let install = || toimija_in(repo, &["hook", "install"]);
+    let custom = format!("{old}echo mine\n");
+    fs::write(&path, &custom).unwrap();
+    assert!(!install().0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    fs::write(&path, old).unwrap();
+    let (ok, _, err) = install();
+    assert!(ok, "{err}");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("pending --quick")
+    );
+    assert!(install().0);
+}
+
+#[cfg(unix)]
+#[test]
+fn quick_pending_reports_partial_without_starting_vessa() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let marker = repo.join("invoked");
+    let tool = repo.join("vessa");
+    fs::write(&tool, "#!/bin/sh\n: > invoked\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    // Keep the other tools out of the user's real state as well.
+    for name in ["ohjaa", "sykli"] {
+        std::os::unix::fs::symlink("/usr/bin/false", repo.join(name)).unwrap();
+    }
+    let old = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(repo.to_owned()).chain(std::env::split_paths(&old)))
+            .unwrap();
+    let pending = |args: &[&str]| {
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(repo)
+            .env("PATH", &path)
+            .args(["pending", "--json"])
+            .args(args)
+            .assert()
+            .code(4)
+    };
+    pending(&["--quick"]).stdout(predicate::str::contains("vessa: usage skipped"));
+    assert!(!marker.exists());
+    pending(&[]);
+    assert!(marker.exists());
+}
+
 /// Fixture git's trimmed stdout in `dir`.
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let output = common::git_at(dir).args(args).output().unwrap();
