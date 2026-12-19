@@ -33,6 +33,7 @@ const INTENT_WIDTH: usize = 60;
 #[serde(rename_all = "snake_case", tag = "state", content = "detail")]
 pub enum Proof {
     Passed,
+    Partial,
     Failed,
     /// sykli holds no receipt of the commit's tree.
     NotRun,
@@ -680,6 +681,7 @@ fn proof_of(status: &serde_json::Value) -> Proof {
         Some(_) if unread > 0 => {
             Proof::Unknown(format!("sykli could not read {unread} of its runs"))
         }
+        Some("partial") => Proof::Partial,
         Some("failed") => Proof::Failed,
         Some("none") => Proof::NotRun,
         Some(other) => Proof::Other(other.to_string()),
@@ -957,6 +959,7 @@ pub fn render_text(graph: &Graph) -> String {
 fn proof_word(proof: &Proof) -> &str {
     match proof {
         Proof::Passed => "proven",
+        Proof::Partial => "partial",
         Proof::Failed => "FAILED",
         Proof::NotRun => "not run",
         Proof::Other(word) => word,
@@ -1584,7 +1587,11 @@ mod tests {
         assert_eq!(proof_of(&answer("passed", 2)), Proof::Passed);
         assert_eq!(proof_of(&answer("none", 0)), Proof::NotRun);
         assert_eq!(proof_of(&answer("failed", 0)), Proof::Failed);
-        for verdict in ["none", "failed"] {
+        assert_eq!(
+            serde_json::to_value(proof_of(&answer("partial", 0))).unwrap()["state"],
+            "partial"
+        );
+        for verdict in ["none", "failed", "partial"] {
             assert_eq!(
                 proof_of(&answer(verdict, 2)),
                 Proof::Unknown("sykli could not read 2 of its runs".to_string())

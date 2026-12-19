@@ -113,6 +113,23 @@ pub fn validation_plan(repo_root: &Path, config: &RepoConfig, kind: RepoKind) ->
     plan
 }
 
+/// A preview only. Never display a lossy or truncated list of shell arguments.
+pub(crate) fn selection(paths: &[std::path::PathBuf]) -> Option<String> {
+    let mut command = String::from("sykli plan sykli.json");
+    let mut seen = std::collections::HashSet::new();
+    for path in paths {
+        let path = path.to_str()?;
+        if path.chars().any(char::is_control) {
+            return None;
+        }
+        if seen.insert(path) {
+            command.push_str(" --changed=");
+            command.push_str(&crate::side::shell_quote(path));
+        }
+    }
+    (!seen.is_empty()).then_some(command)
+}
+
 fn gate_only_plan() -> ValidationPlan {
     ValidationPlan {
         source: ValidationSource::Sykli,
@@ -315,6 +332,17 @@ fn extend_unique(target: &mut Vec<String>, additions: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_the_changed_inputs_without_replacing_the_gate() {
+        let paths = ["a'b", "-flag", "a'b"].map(std::path::PathBuf::from);
+        assert_eq!(
+            selection(&paths).unwrap(),
+            r"sykli plan sykli.json --changed='a'\''b' --changed=-flag"
+        );
+        assert!(selection(&[]).is_none());
+        assert!(selection(&["two\nlines".into()]).is_none());
+    }
 
     #[test]
     fn validation_plan_from_config() {

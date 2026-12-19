@@ -140,6 +140,8 @@ build; native Windows is not supported.
 
 ## Use
 
+With a declared gate, Fast previews changed inputs with `sykli plan`. A `partial` result in the graph covers selected tasks only. Run the full gate for proof.
+
 Toimija needs no setup: it works in any Git repository. Ten commands, in the
 order you meet them:
 

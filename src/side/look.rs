@@ -320,6 +320,7 @@ fn proof_mark(proof: Option<&str>, spin: char) -> Text {
     match proof {
         Some("pending") => Text::of(Tone::Accent, spin.to_string()),
         Some("proven") => Text::of(Tone::Good, "✓"),
+        Some("partial") => Text::of(Tone::Warn, "◐"),
         Some("failed") => Text::of(Tone::Bad, "✗"),
         None | Some("unknown") => Text::of(Tone::Warn, "?"),
         Some(_) => Text::of(Tone::Warn, "○"),
@@ -329,13 +330,15 @@ fn proof_mark(proof: Option<&str>, spin: char) -> Text {
 /// What the marks mean, for the row above the keys.
 pub fn legend() -> Text {
     Text::of(Tone::Good, "✓")
-        .add(Tone::Dim, " proven ")
+        .add(Tone::Dim, "pass ")
         .add(Tone::Bad, "✗")
-        .add(Tone::Dim, " failed ")
+        .add(Tone::Dim, "fail ")
+        .add(Tone::Warn, "◐")
+        .add(Tone::Dim, "partial ")
         .add(Tone::Warn, "○")
-        .add(Tone::Dim, " not run ")
+        .add(Tone::Dim, "none ")
         .add(Tone::Cool, "⌂")
-        .add(Tone::Dim, " worktree")
+        .add(Tone::Dim, "worktree")
 }
 
 /// The top line: the name, what is shown, a mark that turns while
@@ -888,6 +891,7 @@ fn graph_marks(proof: &Proof, review: &Review, running: Option<char>) -> Text {
             Text::of(Tone::Accent, running.map(String::from).unwrap_or_default())
         }
         Proof::Passed => Text::of(Tone::Good, "✓"),
+        Proof::Partial => Text::of(Tone::Warn, "◐"),
         Proof::Failed => Text::of(Tone::Bad, "✗"),
         Proof::NotRun => Text::of(Tone::Warn, "○"),
         Proof::NoGate => Text::of(Tone::Dim, "–"),
@@ -962,6 +966,7 @@ fn gate_said(proof: &Proof, gate: Option<&Gate>, now: u64) -> Option<(Tone, Stri
                 },
             ))
         }
+        Proof::Partial => Some((Tone::Warn, "partial: run the full gate".into())),
         Proof::Unknown(why) => Some((Tone::Warn, format!("? {why}"))),
         Proof::Other(word) => Some((
             Tone::Warn,

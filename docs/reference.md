@@ -494,6 +494,11 @@ are added to the inferred ones, and duplicates are removed without reordering.
 `validation.replace_inferred: true` drops the inferred commands, and the plan
 says so.
 
+With changed paths and a declared gate, Fast adds a preview, for example
+`sykli plan sykli.json --changed=src/main.rs --changed=README.md`. It includes
+both names of a rename. This runs no checks. A `partial` proof in the graph
+or the ◐ mark in the side pane never counts as proven.
+
 **A declared gate.** A repository with a `sykli.json` at its root has declared
 its checks, so the plan is that gate and nothing is inferred beside it:
 

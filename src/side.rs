@@ -2051,7 +2051,7 @@ pub fn own_tty() -> Option<String> {
 }
 
 /// `word` as one word of a POSIX shell line.
-fn shell_quote(word: &str) -> String {
+pub(crate) fn shell_quote(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
