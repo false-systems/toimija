@@ -54,6 +54,59 @@ fn run_exits_with_the_wrapped_command_status() {
 }
 
 #[test]
+fn retention_leaves_other_files_alone() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let dir = temp.path().join(".git/false/occurrences");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("notes.json"), "{}").unwrap();
+    for i in 0..200 {
+        let id = format!("work-{i}");
+        let event = false_protocol::occurrence::Occurrence::new("toimija", "work.started")
+            .with_id(&id)
+            .with_timestamp("2026-01-01T00:00:00Z")
+            .with_schema("sdlc.work.started", "1")
+            .build()
+            .unwrap();
+        fs::write(
+            dir.join(format!("{id}.json")),
+            serde_json::to_vec(&event).unwrap(),
+        )
+        .unwrap();
+    }
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--", "sh", "-c", "exit 0"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "{}");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 201);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_event_directory_does_not_stop_the_agent_or_receive_records() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    std::os::unix::fs::symlink(other.path(), temp.path().join(".git/false")).unwrap();
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["run", "--", "sh", "-c", "exit 7"])
+        .assert()
+        .code(7);
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn failed_spawn_leaves_no_start() {
     if !git_available() {
         return;

@@ -908,13 +908,12 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
     let started = || {
         let occurrence =
             crate::occurrence::work_started(&session.id, program, &repo_root.to_string_lossy());
-        let occurrences = worktree
+        let common = worktree
             .common_dir
             .clone()
-            .unwrap_or_else(|| repo_root.join(".git"))
-            .join("false/occurrences");
+            .unwrap_or_else(|| repo_root.join(".git"));
         if let Err(error) =
-            occurrence.and_then(|event| false_protocol::occurrence::save(&occurrences, &event))
+            occurrence.and_then(|event| crate::occurrence::store::save(&common, &event))
         {
             eprintln!("toimija: occurrence write failed: {error}");
         }

@@ -6,6 +6,8 @@
 //! a file, no server, no network, no new route out. The timestamp and the
 //! bounded write come from the protocol.
 
+pub(crate) mod store;
+
 use false_protocol::occurrence::{Occurrence, Outcome, Severity};
 
 /// One agent per session. Never use an executable path as a storage key.

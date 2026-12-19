@@ -24,9 +24,9 @@ Contents:
 
 ## Files
 
-Toimija writes only under `.toimija/` in the working copy and under
-`.toimija/` in the clone's common git dir (`.git/.toimija/` in the main
-working copy), where the handovers are kept. Sessions opened outside any
+Toimija writes under `.toimija/` in the working copy and keeps handovers
+under `.toimija/` in the clone's common git dir. That git dir also holds
+the newest 200 local events shared by the tools. Sessions opened outside any
 repository live in a state directory on the machine.
 
 ```text
@@ -35,6 +35,7 @@ repository live in a state directory on the machine.
 .toimija/sessions/<id>/                Toimija   one running session's marker; removed when the session ends
 .toimija/tmp/                          Toimija   staging for atomic writes; it ignores itself
 .git/.toimija/handovers/<branch>.json  Toimija   the note for the next agent on that branch, for every worktree of the clone
+.git/false/occurrences/<id>.json       shared    local events, including one work.started per launch
 AGENTS.md, CLAUDE.md                   yours     Toimija never writes them
 ```
 
@@ -1532,7 +1533,7 @@ generated-state folders at the root.
   Files are replaced by rename, which replaces a symlink instead of writing
   through it. A `.toimija` that is a symlink makes `run` fail, and one in the
   common git dir makes `handover` fail, and neither writes anything.
-- Besides its own, `run` removes only session directories that are real
+- Besides its own files and expired events, `run` removes only session directories that are real
   directories under `.toimija/sessions/`, and only when the process their
   marker names is provably gone.
 - Bytes are staged in `.toimija/tmp/` beside what is written, which Git
