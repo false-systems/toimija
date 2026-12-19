@@ -1795,6 +1795,7 @@ mod tests {
         Facts {
             agents: Ok(Agents {
                 digest: Digest {
+                    schema: "vessa-digest.v2".into(),
                     live: vec!["claude".to_string()],
                     by_agent: vec![
                         ByAgent {

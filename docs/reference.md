@@ -1,6 +1,7 @@
 # Toimija reference
 
 Exit codes: 0 done; 1 failed; 2 wrong usage; 3 refused; 4 partial; 75 busy.
+Busy is reserved. `run` returns the wrapped program’s status. A conflicting hook exits 3.
 With `--json`, command errors on stderr have `code`, `message` and `cause`.
 A report on stdout can still carry warnings. A partial report is not complete.
 
@@ -501,7 +502,8 @@ says so.
 
 With changed paths and a declared gate, Fast adds a preview, for example
 `sykli plan sykli.json --changed=src/main.rs --changed=README.md`. It includes
-both names of a rename. This runs no checks. A `partial` proof in the graph
+both names of a rename. If coverage is unknown, paths are excluded or unsafe,
+or the command exceeds 2 KiB, use the full gate instead. This runs no checks. A `partial` proof in the graph
 or the ◐ mark in the side pane never counts as proven.
 
 **A declared gate.** A repository with a `sykli.json` at its root has declared
@@ -899,8 +901,8 @@ It reads each tool through its own
 command and reports facts; it decides nothing and asks no network. A tool that
 is not installed, fails, or reads only part is a gap, never a quiet "none".
 
-Exits `1` when something needs you, `4` when a tool could not be read, and `0`
-otherwise. `--json` emits the report as `toimija-pending.v1`.
+Exits `4` when a tool could not be read, `0` for a complete report. Inspect
+`items` to see what needs you. `--json` emits the report as `toimija-pending.v1`.
 
 ## The checkout hook: `hook install`
 

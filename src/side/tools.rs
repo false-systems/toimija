@@ -13,6 +13,7 @@ use serde::Deserialize;
 /// The part of `vessa digest --json` the pane shows.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Digest {
+    pub schema: String,
     /// One entry for each agent session running now.
     #[serde(default)]
     pub live: Vec<String>,
@@ -121,6 +122,9 @@ fn agents_from(code: i32, out: &str) -> Result<Agents, String> {
     }
     let digest: Digest = serde_json::from_str(out)
         .map_err(|error| format!("vessa digest was not understood: {error}"))?;
+    if digest.schema != "vessa-digest.v2" {
+        return Err("unsupported vessa digest schema; expected vessa-digest.v2".into());
+    }
     if digest.collected == Some(false) {
         return Err("vessa has collected nothing yet: run vessa collect".to_string());
     }
@@ -207,6 +211,7 @@ mod tests {
     use super::*;
 
     const DIGEST: &str = r#"{
+        "schema": "vessa-digest.v2",
         "live": ["claude"],
         "by_agent": [
             {"agent": "claude", "sessions": 2},
@@ -261,9 +266,10 @@ mod tests {
             "vessa digest failed (exit 1)"
         );
         assert!(agents_from(0, "not json").is_err());
+        assert!(agents_from(0, &DIGEST.replace("vessa-digest.v2", "vessa-digest.v1")).is_err());
         // A vessa that has collected nothing has no numbers: not a quiet day.
         assert_eq!(
-            agents_from(4, r#"{"schema": "vessa-digest.v1", "collected": false}"#).unwrap_err(),
+            agents_from(4, r#"{"schema": "vessa-digest.v2", "collected": false}"#).unwrap_err(),
             "vessa has collected nothing yet: run vessa collect"
         );
         assert_eq!(

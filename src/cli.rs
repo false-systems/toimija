@@ -39,7 +39,7 @@ const VERSION: &str = concat!(
         touches the repository: what changed, what to read first, who else is \
         working on it and why, and the last handover on the branch. A work is \
         its branch.",
-    after_help = "Exit codes: 0 done; 1 failed; 2 wrong usage; 3 refused; 4 partial; 75 busy.\n\nTypical agent workflow:\n  \
+    after_help = "Exit codes: 0 done; 1 failed; 2 wrong usage; 3 refused; 4 partial; 75 busy.\nBusy is reserved. run passes through the agent’s exit status.\n\nTypical agent workflow:\n  \
         toimija run claude                         # start an agent with the packet in its prompt\n  \
         toimija enter --for-diff --budget 4000     # an agent started another way: the packet\n  \
         toimija sessions                           # who is working on this repository, by branch, and why\n  \
@@ -234,8 +234,8 @@ pub enum Command {
     /// branches sykli has not proven and new or changed traces from vessa.
     /// Read-only: it reads the tools through
     /// their own commands and reports facts; it decides nothing and asks no
-    /// network. Exits 1 when something needs you, 4 when a tool could not be
-    /// read, and 0 otherwise.
+    /// network. Exits 4 when a tool could not be read, 0 for a complete report.
+    /// Check the items in the report to see what needs you.
     #[command(
         after_help = "Examples:\n  toimija pending            # one line per thing that needs you\n  \
         toimija pending --json     # machine-readable report"
@@ -563,10 +563,19 @@ pub struct SessionsArgs {
 
 /// Keep diagnostics off stdout: it may already hold a receipt or a partial report.
 fn json_requested() -> bool {
-    std::env::args_os()
-        .skip(1)
-        .take_while(|arg| arg != "--")
-        .any(|arg| arg == "--json")
+    // `run` owns no JSON flag. Even without a separator, the agent may
+    // have one; skip global options when identifying the subcommand.
+    let mut args = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--log-format" {
+            args.next();
+        } else if arg == "--json" {
+            return true;
+        } else if !arg.as_encoded_bytes().starts_with(b"-") {
+            return arg != "run" && args.any(|value| value == "--json");
+        }
+    }
+    false
 }
 
 pub fn diagnostic(code: i32, message: &str, cause: Option<&str>) {
@@ -1947,13 +1956,7 @@ fn run_pending(args: PendingArgs) -> Result<i32> {
     } else {
         print!("{}", pending::render_text(&report));
     }
-    Ok(if report.partial() {
-        4
-    } else if report.pending() {
-        1
-    } else {
-        0
-    })
+    Ok(if report.partial() { 4 } else { 0 })
 }
 
 fn run_hook(args: HookArgs) -> Result<i32> {

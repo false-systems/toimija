@@ -426,14 +426,16 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
     // person waits wherever it is.
     let (changed_here, missing) = landing_paths(&git);
     if validation_plan.gate.is_some() {
-        let paths = changed_here
-            .iter()
-            .filter(|p| !matches_safe_to_ignore(p, &ignore_rules))
-            .cloned()
-            .collect::<Vec<_>>();
-        if let Some(cmd) = crate::validate::selection(&paths) {
+        let complete = missing.is_none()
+            && !changed_here
+                .iter()
+                .any(|p| matches_safe_to_ignore(p, &ignore_rules));
+        if let Some(cmd) = complete
+            .then(|| crate::validate::selection(&changed_here))
+            .flatten()
+        {
             validation_plan.fast.insert(0, cmd);
-        } else if !paths.is_empty() {
+        } else if !changed_here.is_empty() {
             validation_plan
                 .notes
                 .push("Cannot display every changed path safely; use the full gate.".into());

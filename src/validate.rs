@@ -125,6 +125,11 @@ pub(crate) fn selection(paths: &[std::path::PathBuf]) -> Option<String> {
         if seen.insert(path) {
             command.push_str(" --changed=");
             command.push_str(&crate::side::shell_quote(path));
+            // The packet travels as a single process argument. Never
+            // truncate a command into a different selection.
+            if command.len() > 2048 {
+                return None;
+            }
         }
     }
     (!seen.is_empty()).then_some(command)
@@ -341,6 +346,8 @@ mod tests {
             r"sykli plan sykli.json --changed='a'\''b' --changed=-flag"
         );
         assert!(selection(&[]).is_none());
+        let many: Vec<_> = (0..10000).map(|i| format!("dir/file-{i}").into()).collect();
+        assert!(selection(&many).is_none());
         assert!(selection(&["two\nlines".into()]).is_none());
     }
 

@@ -229,7 +229,12 @@ fn reinstall_only_upgrades_the_exact_original_checkout_hook() {
     let install = || toimija_in(repo, &["hook", "install"]);
     let custom = format!("{old}echo mine\n");
     fs::write(&path, &custom).unwrap();
-    assert!(!install().0);
+    let refused = std::process::Command::new(env!("CARGO_BIN_EXE_toimija"))
+        .current_dir(repo)
+        .args(["hook", "install"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(3));
     assert_eq!(fs::read_to_string(&path).unwrap(), custom);
     fs::write(&path, old).unwrap();
     let (ok, _, err) = install();
@@ -385,6 +390,9 @@ fn leon_reports_json_usage_without_polluting_stdout() {
     assert_eq!(error["message"], "wrong usage");
     assert!(error["cause"].as_str().unwrap().contains("not-a-command"));
     assert_eq!(error.as_object().unwrap().len(), 3);
+    let wrapped = run(&["run", "--intent", "--name", "agent", "--json"]);
+    assert!(!wrapped.status.success());
+    assert!(String::from_utf8_lossy(&wrapped.stderr).starts_with("error:"));
     let help = run(&["--help"]);
     assert!(
         String::from_utf8(help.stdout).unwrap().contains(
@@ -808,6 +816,8 @@ fn the_plan_says_what_a_push_needs_as_the_contract_declares_it() {
     fs::write(repo.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
     let (text, land) = packet(&repo);
     assert!(text.contains(review), "{text}");
+    assert!(!text.contains("--changed="), "{text}");
+    assert!(text.contains("use the full gate"), "{text}");
     assert!(
         text.contains("- waits for a person: .github/workflows/ci.yml, AGENTS.md, src/old.rs\n"),
         "{text}"

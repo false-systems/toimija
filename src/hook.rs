@@ -51,7 +51,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
             "toimija hook install: refusing: core.hooksPath sends git to {active}, so a hook in {} would never run; unset it, or run `toimija pending --quick || true` from the post-checkout hook there",
             folder.display()
         );
-        return Ok(1);
+        return Ok(3);
     }
     let path = folder.join("post-checkout");
     let wanted = script();
@@ -60,7 +60,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
             "toimija hook install: refusing a symlink at {}",
             path.display()
         );
-        return Ok(1);
+        return Ok(3);
     }
     match std::fs::read(&path) {
         Ok(existing) if existing == wanted.as_bytes() => {
@@ -99,7 +99,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
                 "toimija hook install: refusing: {} {why}; toimija leaves it as it is. Run `toimija pending --quick || true` from it to surface what needs a human",
                 path.display()
             );
-            return Ok(1);
+            return Ok(3);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => bail!("cannot read {}: {error}", path.display()),
@@ -116,7 +116,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
                 "toimija hook install: refusing: {} appeared while installing; toimija leaves it as it is",
                 path.display()
             );
-            return Ok(1);
+            return Ok(3);
         }
         Err(error) => bail!("cannot write {}: {error}", path.display()),
     };
