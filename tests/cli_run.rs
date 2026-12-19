@@ -65,12 +65,18 @@ fn retention_leaves_other_files_alone() {
     fs::write(dir.join("notes.json"), "{}").unwrap();
     for i in 0..200 {
         let id = format!("work-{i}");
+        let (source, kind, parent) = match i % 3 {
+            0 => ("toimija", "work.started", None),
+            1 => ("sykli", "check.finished", Some("work-0")),
+            _ => ("vessa", "session.traced", Some("work-1")),
+        };
         let event = serde_json::json!({
-            "id": id, "source": "toimija", "type": "work.started",
+            "id": id, "source": source, "type": kind, "causation_id": parent,
+            "correlation_keys": ["100-42"],
             "timestamp": "2026-01-01T00:00:00Z", "severity": "info",
-            "schema_id": "sdlc.work.started", "schema_version": "1",
+            "schema_id": format!("sdlc.{kind}"), "schema_version": "1",
             "enrichment_state": "raw", "outcome": "in_progress",
-            "data": {"session": i.to_string()}
+            "data": {"session": if i == 0 { "x".repeat(65536) } else { i.to_string() }}
         });
         fs::write(
             dir.join(format!("{id}.json")),

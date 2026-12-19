@@ -33,7 +33,7 @@ enum EnrichmentState {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Occurrence {
+pub struct Occurrence<D = serde_json::Value> {
     pub id: String,
     timestamp: String,
     pub source: String,
@@ -46,7 +46,7 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub causation_id: Option<String>,
     enrichment_state: EnrichmentState,
-    pub data: serde_json::Value,
+    pub data: D,
     pub schema_id: String,
     schema_version: String,
 }
@@ -75,7 +75,9 @@ impl Occurrence {
             schema_version: "1".into(),
         }
     }
+}
 
+impl<D> Occurrence<D> {
     pub fn valid(&self) -> bool {
         !self.id.trim().is_empty()
             && rfc3339(&self.timestamp).is_some()

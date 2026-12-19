@@ -59,8 +59,7 @@ fn prune(dir: &Path) -> io::Result<()> {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "json") && entry.file_type()?.is_file() {
             match entry.metadata() {
-                Ok(meta) if meta.len() <= 65536 => files.push((meta.modified()?, path)),
-                Ok(_) => continue,
+                Ok(meta) => files.push((meta.modified()?, path)),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             }
@@ -73,12 +72,15 @@ fn prune(dir: &Path) -> io::Result<()> {
     let mut kept = 0;
     for (_, path) in files.into_iter().rev() {
         // A concurrent producer may already have evicted this record.
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        let Ok(event) = serde_json::from_slice::<Occurrence>(&bytes) else {
+        // Retention needs the envelope, never a copy of the payload.
+        let Ok(event) = serde_json::from_reader::<_, Occurrence<serde::de::IgnoredAny>>(
+            io::BufReader::new(file),
+        ) else {
             continue;
         };
         if !event.valid() || path.file_stem().and_then(|s| s.to_str()) != Some(event.id.as_str()) {
