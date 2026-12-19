@@ -84,7 +84,7 @@
     },
     {
       "name": "clippy",
-      "run": "cargo clippy --all-targets -- -D warnings",
+      "run": "cargo clippy --all-targets --locked -- -D warnings",
       "after": [
         "fmt"
       ],
@@ -175,7 +175,7 @@
     },
     {
       "name": "test",
-      "run": "cargo test",
+      "run": "cargo test --locked",
       "after": [
         "fmt"
       ],
@@ -280,7 +280,7 @@
     },
     {
       "name": "xtask-test",
-      "run": "cargo test -p xtask",
+      "run": "cargo test -p xtask --locked",
       "after": [
         "fmt"
       ],

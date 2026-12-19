@@ -13,6 +13,7 @@ use serde::Deserialize;
 /// The part of `vessa digest --json` the pane shows.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Digest {
+    pub schema: String,
     /// One entry for each agent session running now.
     #[serde(default)]
     pub live: Vec<String>,
@@ -34,11 +35,6 @@ pub struct Digest {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ByAgent {
     pub agent: String,
-    /// Unknown where the agent records none.
-    #[serde(default)]
-    pub input_tokens: Option<u64>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
     #[serde(default)]
     pub sessions: Option<u64>,
 }
@@ -50,8 +46,6 @@ pub struct Session {
     pub cwd: Option<String>,
     #[serde(default)]
     pub last_at: Option<String>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
     #[serde(default)]
     pub subagents: Option<u64>,
 }
@@ -128,6 +122,9 @@ fn agents_from(code: i32, out: &str) -> Result<Agents, String> {
     }
     let digest: Digest = serde_json::from_str(out)
         .map_err(|error| format!("vessa digest was not understood: {error}"))?;
+    if digest.schema != "vessa-digest.v2" {
+        return Err("unsupported vessa digest schema; expected vessa-digest.v2".into());
+    }
     if digest.collected == Some(false) {
         return Err("vessa has collected nothing yet: run vessa collect".to_string());
     }
@@ -153,16 +150,6 @@ fn knowledge_from(out: &str) -> Option<Knowledge> {
         summary: labelled("summary").next()?,
         flags: labelled("flag").collect(),
     })
-}
-
-/// A token count short enough for a column. Unknown stays unknown.
-pub fn tokens(count: Option<u64>) -> String {
-    match count {
-        None => "?".to_string(),
-        Some(n) if n < 1_000 => n.to_string(),
-        Some(n) if n < 1_000_000 => format!("{}k", n / 1_000),
-        Some(n) => format!("{:.1}M", n as f64 / 1_000_000.0),
-    }
 }
 
 /// Unix seconds of a UTC time as vessa writes it (`2026-11-26T12:50:25…Z`
@@ -224,18 +211,19 @@ mod tests {
     use super::*;
 
     const DIGEST: &str = r#"{
+        "schema": "vessa-digest.v2",
         "live": ["claude"],
         "by_agent": [
-            {"agent": "claude", "input_tokens": 1200, "output_tokens": 2500000, "sessions": 2},
-            {"agent": "opencode", "input_tokens": null, "output_tokens": null, "sessions": 1}
+            {"agent": "claude", "sessions": 2},
+            {"agent": "opencode", "sessions": 1}
         ],
         "sessions": [
             {"agent": "opencode", "cwd": "/work/alpha", "last_at": "2026-01-02T00:00:00Z",
-             "output_tokens": null, "subagents": 0},
+             "subagents": 0},
             {"agent": "claude", "cwd": "/work/a-very-long-folder-name", "last_at": "2026-01-02T11:59:30.250+00:00",
-             "output_tokens": 2500000, "subagents": 3},
+             "subagents": 3},
             {"agent": "claude", "cwd": "/work/beta", "last_at": "2026-01-02T11:00:00Z",
-             "output_tokens": 900, "subagents": 0}
+             "subagents": 0}
         ],
         "warnings": [],
         "collected_at": "2026-01-02T11:30:00+00:00"
@@ -263,20 +251,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_tokens_stay_unknown_and_never_become_zero() {
-        assert_eq!(tokens(None), "?");
-        assert_eq!(tokens(Some(0)), "0");
-        assert_eq!(tokens(Some(999)), "999");
-        assert_eq!(tokens(Some(17_256)), "17k");
-        assert_eq!(tokens(Some(7_856_574)), "7.9M");
-    }
-
-    #[test]
     fn a_partial_read_is_marked_and_a_failure_is_not_an_empty_day() {
         let whole = agents_from(0, DIGEST).expect("the digest is read");
         assert!(!whole.partial);
         assert_eq!(whole.digest.sessions.len(), 3);
-        assert_eq!(whole.digest.by_agent[1].output_tokens, None);
+        assert_eq!(whole.digest.by_agent[1].sessions, Some(1));
         assert!(
             agents_from(4, DIGEST)
                 .expect("partial numbers are kept")
@@ -287,9 +266,10 @@ mod tests {
             "vessa digest failed (exit 1)"
         );
         assert!(agents_from(0, "not json").is_err());
+        assert!(agents_from(0, &DIGEST.replace("vessa-digest.v2", "vessa-digest.v1")).is_err());
         // A vessa that has collected nothing has no numbers: not a quiet day.
         assert_eq!(
-            agents_from(4, r#"{"schema": "vessa-digest.v1", "collected": false}"#).unwrap_err(),
+            agents_from(4, r#"{"schema": "vessa-digest.v2", "collected": false}"#).unwrap_err(),
             "vessa has collected nothing yet: run vessa collect"
         );
         assert_eq!(

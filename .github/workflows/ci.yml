@@ -22,23 +22,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-
-      # The runners' egress is rate-limited for anonymous git-over-HTTPS
-      # ("could not read Username for 'https://github.com'"), which breaks
-      # cargo's fetch of the public git dependencies (the protocol crate).
-      # Present the job's read-only token for the org's
-      # URLs: authenticated reads are never anonymous-limited, and the rewrite
-      # is scoped to this organisation so nothing else changes behavior.
-      - name: Authenticate git dependency fetches
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/false-systems/".insteadOf "https://github.com/false-systems/"
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.98"
           components: clippy, rustfmt
 
       - name: Install build prerequisites
@@ -62,70 +55,30 @@ jobs:
           $sudo_cmd apt-get update
           $sudo_cmd apt-get install -y --no-install-recommends build-essential ca-certificates
 
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Test
-        run: cargo test
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-  # The same gate as a sykli execution contract (sykli.json). Advisory while it
-  # proves itself on these runners; the `rust` job above stays the required
-  # gate until branch protection is flipped deliberately.
-  sykli:
-    name: Sykli
-    runs-on: ubuntu-latest
-    continue-on-error: true
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      # Same rationale as the rust job: a cold cache on these runners must
-      # still be able to fetch the public git dependencies.
-      - name: Authenticate git dependency fetches
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/false-systems/".insteadOf "https://github.com/false-systems/"
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      # Build the pinned Action outside the checkout. The repository's own
+      # full gate must pass and its receipt must verify against this head.
+      - name: Run and verify the Sykli contract
+        uses: false-systems/sykli@c89817d257c8649285700279421c7e3cd2fa03a5
         with:
-          components: clippy, rustfmt
+          version: source
+          contract: sykli.json
+          upload-receipt: "false"
 
-      - name: Install build prerequisites
-        run: |
-          set -euo pipefail
-          if command -v cc >/dev/null 2>&1; then
-            exit 0
-          fi
-          if ! command -v apt-get >/dev/null 2>&1; then
-            echo "::error::runner is missing cc and apt-get; install a C toolchain on the runner image"
-            exit 1
-          fi
-          sudo_cmd=""
-          if [ "$(id -u)" -ne 0 ]; then
-            if ! command -v sudo >/dev/null 2>&1; then
-              echo "::error::runner is missing cc and needs sudo or root to install build-essential"
-              exit 1
-            fi
-            sudo_cmd="sudo"
-          fi
-          $sudo_cmd apt-get update
-          $sudo_cmd apt-get install -y --no-install-recommends build-essential ca-certificates
+      # If the branch is behind, preserve the integration test as well.
+      # Never substitute a receipt for the synthetic merge for the head's.
+      - name: Check whether the head includes the PR base
+        id: integration
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: git merge-base --is-ancestor "$BASE" HEAD || echo "needed=true" >> "$GITHUB_OUTPUT"
 
-      # sykli's Action can
-      # only install a release, or build the sykli repo itself (`version:
-      # source` builds the *caller's* checkout), and there is no release yet.
-      # So install it the way its README documents, pinned to one exact
-      # commit: main of 2026-12-07, which reads `land` (sykli#125) and whose
-      # receipts name their platform; move to the Action once a release
-      # exists.
-      - name: Install sykli
-        run: cargo install --locked --git https://github.com/false-systems/sykli --rev 75b2150cfb85c252cdeb453ecc9d0ce48d1e048f sykli
+      - uses: actions/checkout@v7
+        if: steps.integration.outputs.needed == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Run the sykli contract
-        run: sykli run
+      - name: Test the merged tree
+        if: steps.integration.outputs.needed == 'true'
+        run: cargo test --workspace --locked

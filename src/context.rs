@@ -417,8 +417,7 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
     // Enrich the plan with a focused tier now that the changed surface is known.
     // The base plan (config- or kind-derived) is whole-repo; this adds advisory
     // commands scoped to what actually changed, rendered above the Fast tier.
-    // A declared gate stands alone: it is what to run, and nothing guessed is
-    // put beside it.
+    // A declared gate owns its selection. Never infer a replacement.
     if validation_plan.gate.is_none() {
         validation_plan.focused = adapter.focused_validation(&git.repo_root, &changed_surface);
     }
@@ -426,6 +425,22 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
     // lists, before any exclusion: a path the contract says waits for a
     // person waits wherever it is.
     let (changed_here, missing) = landing_paths(&git);
+    if validation_plan.gate.is_some() {
+        let complete = missing.is_none()
+            && !changed_here
+                .iter()
+                .any(|p| matches_safe_to_ignore(p, &ignore_rules));
+        if let Some(cmd) = complete
+            .then(|| crate::validate::selection(&changed_here))
+            .flatten()
+        {
+            validation_plan.fast.insert(0, cmd);
+        } else if !changed_here.is_empty() {
+            validation_plan
+                .notes
+                .push("Cannot display every changed path safely; use the full gate.".into());
+        }
+    }
     if let Some(land) = validation_plan
         .gate
         .as_mut()

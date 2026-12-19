@@ -20,7 +20,7 @@ fn main() -> ExitCode {
             std::process::exit(code);
         }
         Err(error) => {
-            eprintln!("{error:#}");
+            cli::diagnostic(1, &format!("{error:#}"), None);
             ExitCode::FAILURE
         }
     }

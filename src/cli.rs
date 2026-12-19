@@ -39,7 +39,7 @@ const VERSION: &str = concat!(
         touches the repository: what changed, what to read first, who else is \
         working on it and why, and the last handover on the branch. A work is \
         its branch.",
-    after_help = "Typical agent workflow:\n  \
+    after_help = "Exit codes: 0 done; 1 failed; 2 wrong usage; 3 refused; 4 partial; 75 busy.\nBusy is reserved. run passes through the agent’s exit status.\n\nTypical agent workflow:\n  \
         toimija run claude                         # start an agent with the packet in its prompt\n  \
         toimija enter --for-diff --budget 4000     # an agent started another way: the packet\n  \
         toimija sessions                           # who is working on this repository, by branch, and why\n  \
@@ -231,11 +231,11 @@ pub enum Command {
     ///
     /// Use this to see, in one place, what needs you: the open handovers in
     /// this clone, the knowledge proposals ohjaa has not accepted, and the
-    /// branches sykli has not proven and new or changed usage from vessa.
+    /// branches sykli has not proven and new or changed traces from vessa.
     /// Read-only: it reads the tools through
     /// their own commands and reports facts; it decides nothing and asks no
-    /// network. Exits 1 when something needs you, 4 when a tool could not be
-    /// read, and 0 otherwise.
+    /// network. Exits 4 when a tool could not be read, 0 for a complete report.
+    /// Check the items in the report to see what needs you.
     #[command(
         after_help = "Examples:\n  toimija pending            # one line per thing that needs you\n  \
         toimija pending --json     # machine-readable report"
@@ -246,7 +246,7 @@ pub enum Command {
     ///
     /// Use this once per clone: the hook runs `toimija pending --quick` after each
     /// checkout, so the queue of what needs a person is in view without
-    /// asking. It skips usage and bounds each tool it asks (ohjaa and sykli), so
+    /// asking. It skips traces and bounds each tool it asks (ohjaa and sykli), so
     /// a stalled tool is a gap, never a hang. It refuses to replace a
     /// post-checkout hook something else wrote; run `toimija pending --quick || true` from
     /// that one to add the surfacing.
@@ -561,13 +561,51 @@ pub struct SessionsArgs {
     pub outside_repos: bool,
 }
 
+/// Keep diagnostics off stdout: it may already hold a receipt or a partial report.
+fn json_requested() -> bool {
+    // `run` owns no JSON flag. Even without a separator, the agent may
+    // have one; skip global options when identifying the subcommand.
+    let mut args = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--log-format" {
+            args.next();
+        } else if arg == "--json" {
+            return true;
+        } else if !arg.as_encoded_bytes().starts_with(b"-") {
+            return arg != "run" && args.any(|value| value == "--json");
+        }
+    }
+    false
+}
+
+pub fn diagnostic(code: i32, message: &str, cause: Option<&str>) {
+    if json_requested() {
+        eprintln!(
+            "{}",
+            serde_json::json!({"code":code,"message":message,"cause":cause})
+        );
+    } else if let Some(why) = cause {
+        eprintln!("{message}: {why}");
+    } else {
+        eprintln!("{message}");
+    }
+}
+
+fn usage(error: clap::Error) -> ! {
+    if error.use_stderr() && json_requested() {
+        diagnostic(2, "wrong usage", Some(error.to_string().trim()));
+        std::process::exit(2);
+    }
+    error.exit()
+}
+
 impl Cli {
     pub fn parse_args() -> Self {
         let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
         if let Some(refusal) = missing_run_text(&args) {
-            refusal.exit();
+            usage(refusal);
         }
-        Self::parse_from(args)
+        Self::try_parse_from(args).unwrap_or_else(|e| usage(e))
     }
 }
 
@@ -1918,13 +1956,7 @@ fn run_pending(args: PendingArgs) -> Result<i32> {
     } else {
         print!("{}", pending::render_text(&report));
     }
-    Ok(if report.partial() {
-        4
-    } else if report.pending() {
-        1
-    } else {
-        0
-    })
+    Ok(if report.partial() { 4 } else { 0 })
 }
 
 fn run_hook(args: HookArgs) -> Result<i32> {

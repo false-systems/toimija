@@ -25,7 +25,7 @@ Four tools, each the authority over its own state, each read through its CLI:
 | toimija | session markers, handovers, intent | `.toimija/`, `.toimija/` in the git dir |
 | sykli | receipts | `.sykli/receipts/` |
 | ohjaa | knowledge, proposals | `~/.config/ohjaa/`, per-repo `## Lessons` |
-| vessa | shared usage | `refs/vessa/usage/` |
+| vessa | shared traces | `refs/vessa/traces/` |
 
 Already in place:
 
@@ -43,7 +43,7 @@ Already in place:
                                     │  invoke CLIs
                  SURFACE    `toimija pending`  (read-only aggregation; reports, never decides)
                              │ reads --json    │ reads --json
-                  ohjaa proposals             sykli receipts · vessa usage
+                  ohjaa proposals             sykli receipts · vessa traces
                              │                 │
                              └── toimija: open handovers, live sibling sessions
 ```
@@ -90,7 +90,7 @@ What counts as "waiting on a human":
 | Gap | Trigger |
 |---|---|
 | Entering a repo | post-checkout hook + shell `cd` hook: `toimija enter` + `ohjaa check` + `toimija pending` |
-| Finishing work | pre-push hook (non-blocking): warn "no handover / no lesson / usage unshared"; sykli stays the *only* blocking gate |
+| Finishing work | pre-push hook (non-blocking): warn "no handover / no lesson / traces unshared"; sykli stays the *only* blocking gate |
 | Launch prompt | `toimija run` already carries the packet; append the pending view as a "before you start" block |
 | Periodic | `side` already polls; promote the pending view into what `side` surfaces |
 
