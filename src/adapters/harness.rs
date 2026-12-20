@@ -390,9 +390,12 @@ fn report_unhonoured(profile: &HarnessProfile, origin: Origin) {
 /// A repository-declared opencode profile keeps its declared prompt style
 /// against the subcommand reading, so `launch.headless` naming `run`
 /// together with a flag `prompt` produces `opencode run --prompt …`, which
-/// `opencode run` (2.2.5) does not accept — its message is positional.
-/// Report the combination at load; the profile author declares the fix
-/// (`prompt: positional`, or no `run` headless flag).
+/// `opencode run` (2.2.5) does not accept — its message is positional,
+/// while its one positional argument in the TUI is the folder. Report the
+/// combination at load; no single prompt value serves both modes, so the
+/// profile author drops the `run` headless flag (nested launches then open
+/// the TUI with the declared flag) or keeps the built-in profile, whose
+/// subcommand reading serves both.
 fn report_broken_opencode_argv(profile: &HarnessProfile, origin: Origin) {
     if origin != Origin::Repository || profile.name != "opencode" {
         return;
@@ -410,7 +413,9 @@ fn report_broken_opencode_argv(profile: &HarnessProfile, origin: Origin) {
             event = "toimija.harness.opencode_run_flag_prompt",
             "a repository opencode profile with a flag launch.prompt and a `run` \
              launch.headless flag produces `opencode run --prompt …`, which opencode run \
-             does not accept; declare prompt: positional or drop the run headless flag"
+             does not accept; no single prompt value serves both the TUI (--prompt) and \
+             run (positional message), so drop the run headless flag or keep the \
+             built-in profile"
         );
     }
 }
