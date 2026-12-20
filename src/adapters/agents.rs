@@ -195,10 +195,12 @@ pub fn launch_rest(
 
 /// Whether a built-in opencode launch is `opencode run`: the first argument
 /// that is neither a flag nor a flag's value names the subcommand, as
-/// opencode reads it (2.2.5). A harness declared over the built-in profile
-/// keeps its own style.
+/// opencode reads it (2.2.5). This is an argv fact, not a preference: it
+/// applies unless a repository declaration explicitly keeps its own style,
+/// so a global copy of the shipped profile still produces argv `opencode
+/// run` accepts (a positional message, not `--prompt`).
 fn opencode_run(program: &str, rest: &[String], harnesses: &Harnesses) -> bool {
-    if basename(program) != "opencode" || harnesses.declared_over_builtin("opencode") {
+    if basename(program) != "opencode" || harnesses.declared_at_repository("opencode") {
         return false;
     }
     let mut args = rest.iter();
@@ -837,6 +839,24 @@ mod tests {
         assert_eq!(
             launch_args("codex", &[], "packet".into(), false, &harnesses).unwrap(),
             vec!["--message".to_string(), "packet".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_global_copy_of_the_opencode_profile_keeps_run_positional() {
+        use crate::adapters::harness::Origin;
+        // A global copy of the shipped profile: prompt --prompt, headless run.
+        let harnesses = Harnesses::with_profile(
+            "schema: harness.v1\nname: opencode\nlaunch:\n  prompt: --prompt\n  headless: [run]\n",
+            Origin::Global,
+        );
+        let rest = launch_rest(true, "opencode", &[], &harnesses);
+        assert_eq!(rest, vec!["run".to_string()]);
+        // `opencode run` takes its message positionally, whatever declared
+        // the profile: the subcommand reading is an argv fact.
+        assert_eq!(
+            launch_args("opencode", &rest, "packet".into(), false, &harnesses).unwrap(),
+            vec!["packet".to_string()]
         );
     }
 }

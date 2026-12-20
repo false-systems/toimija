@@ -290,3 +290,36 @@ fn in_a_deleted_folder_every_command_says_so_once_and_starts_nothing() {
         "a session was recorded"
     );
 }
+
+#[test]
+fn an_invalid_global_profile_stops_the_launch_before_any_marker_exists() {
+    if !git_available() {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let harnesses = config.path().join("toimija").join("harnesses");
+    fs::create_dir_all(&harnesses).unwrap();
+    fs::write(
+        harnesses.join("vibe.yaml"),
+        "schema: harness.v1\nname: vibe\nlaunch:\n  prompt: message\n",
+    )
+    .unwrap();
+
+    toimija_outside(folder.path(), state.path())
+        .env("XDG_CONFIG_HOME", config.path())
+        .env_remove("TOIMIJA_RUN")
+        .args(["run", "--intent", "test", "--", "sh", "-c", "exit 0"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid harness profile"));
+
+    // Profiles are read before the session opens: no marker is left for an
+    // agent that never launched.
+    let sessions = outside_sessions(folder.path(), state.path());
+    assert!(
+        sessions["sessions"].as_array().unwrap().is_empty(),
+        "{sessions}"
+    );
+}

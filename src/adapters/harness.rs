@@ -211,6 +211,18 @@ impl Harnesses {
         Some(PromptStyle::from_config(&launch.prompt).unwrap_or(PromptStyle::Positional))
     }
 
+    /// Whether a repository-level declaration names this harness (a
+    /// `.toimija/harnesses/` profile or a legacy `agents:` entry). The
+    /// opencode subcommand reading keeps a repository declaration's style,
+    /// as a configured `agents:` entry does today; a global declaration does
+    /// not override it, so a global copy of the shipped profile still
+    /// produces argv `opencode run` accepts.
+    pub fn declared_at_repository(&self, program: &str) -> bool {
+        self.by_name
+            .get(basename(program))
+            .is_some_and(|sourced| sourced.origin == Origin::Repository)
+    }
+
     /// Whether any non-builtin profile (global or repository) names this
     /// harness. An explicit declaration disables the built-in launch-shape
     /// special cases, as a configured `agents:` entry does today: the
