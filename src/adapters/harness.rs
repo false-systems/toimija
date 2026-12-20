@@ -38,10 +38,12 @@ use crate::error::ToimijaError;
 pub const SCHEMA: &str = "harness.v1";
 
 /// Where a profile came from; the merge order is Builtin < Global <
-/// Repository. Any non-builtin declaration disables the built-in
-/// launch-shape special cases (the codex idle delivery, the opencode
-/// subcommand reading), as a configured `agents:` entry does today; a
-/// repository declaration additionally outranks a global one.
+/// Repository. Any non-builtin declaration disables the built-in codex idle
+/// delivery (it can replace the user's own developer_instructions). A
+/// repository declaration additionally keeps its declared style against the
+/// opencode subcommand reading, as a configured `agents:` entry does today;
+/// a global declaration does not, so a global copy of the shipped opencode
+/// profile still produces argv `opencode run` accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
     Builtin,
@@ -195,6 +197,7 @@ impl Harnesses {
 
     fn insert(&mut self, profile: HarnessProfile, origin: Origin) -> Result<(), ToimijaError> {
         report_unhonoured(&profile, origin);
+        report_broken_opencode_argv(&profile, origin);
         self.by_name
             .insert(profile.name.clone(), SourcedProfile { profile, origin });
         Ok(())
@@ -382,6 +385,34 @@ fn report_unhonoured(profile: &HarnessProfile, origin: Origin) {
         "launch.idle is honoured only as the built-in codex profile's \
          developer_instructions delivery; this declaration does not change delivery"
     );
+}
+
+/// A repository-declared opencode profile keeps its declared prompt style
+/// against the subcommand reading, so `launch.headless` naming `run`
+/// together with a flag `prompt` produces `opencode run --prompt …`, which
+/// `opencode run` (2.2.5) does not accept — its message is positional.
+/// Report the combination at load; the profile author declares the fix
+/// (`prompt: positional`, or no `run` headless flag).
+fn report_broken_opencode_argv(profile: &HarnessProfile, origin: Origin) {
+    if origin != Origin::Repository || profile.name != "opencode" {
+        return;
+    }
+    let Some(launch) = &profile.launch else {
+        return;
+    };
+    let flag_prompt = launch.prompt.starts_with('-');
+    let run_headless = launch
+        .headless
+        .as_ref()
+        .is_some_and(|flags| flags.iter().any(|flag| flag == "run"));
+    if flag_prompt && run_headless {
+        tracing::warn!(
+            event = "toimija.harness.opencode_run_flag_prompt",
+            "a repository opencode profile with a flag launch.prompt and a `run` \
+             launch.headless flag produces `opencode run --prompt …`, which opencode run \
+             does not accept; declare prompt: positional or drop the run headless flag"
+        );
+    }
 }
 
 #[cfg(test)]
