@@ -1,0 +1,34 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "1939af98c055eabcf2530730c3f8b9d786c6fdea",
+  "head": "1ed1107d9b34cd34320f5803baebf0450f7d0d6d",
+  "base": "a3df9bb34753880e5128dac95d33e310313d00c7",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/adapters/agents.rs:203 A repository copy of the shipped OpenCode profile still produces `opencode run --prompt <packet>` on nested launches, although `opencode run` requires a positional message."
+    },
+    {
+      "level": "look",
+      "text": "src/adapters/harness.rs:40 The `Origin` documentation still says global declarations disable OpenCode subcommand handling, contradicting the revised implementation."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797760444,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  },
+  "follows": "1c29cee54c861920da6e88abb1d223c7afe21af2"
+}
