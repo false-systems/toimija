@@ -38,9 +38,10 @@ use crate::error::ToimijaError;
 pub const SCHEMA: &str = "harness.v1";
 
 /// Where a profile came from; the merge order is Builtin < Global <
-/// Repository, and only a repository declaration disables a built-in
-/// launch-shape special case (the codex idle delivery, the opencode
-/// subcommand reading), exactly as a configured `agents:` entry does today.
+/// Repository. Any non-builtin declaration disables the built-in
+/// launch-shape special cases (the codex idle delivery, the opencode
+/// subcommand reading), as a configured `agents:` entry does today; a
+/// repository declaration additionally outranks a global one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
     Builtin,
@@ -193,7 +194,7 @@ impl Harnesses {
     }
 
     fn insert(&mut self, profile: HarnessProfile, origin: Origin) -> Result<(), ToimijaError> {
-        report_unhonoured(&profile);
+        report_unhonoured(&profile, origin);
         self.by_name
             .insert(profile.name.clone(), SourcedProfile { profile, origin });
         Ok(())
@@ -210,14 +211,15 @@ impl Harnesses {
         Some(PromptStyle::from_config(&launch.prompt).unwrap_or(PromptStyle::Positional))
     }
 
-    /// Whether a repository-level declaration names this harness (a
-    /// `.toimija/harnesses/` profile or a legacy `agents:` entry). Such a
-    /// declaration disables the built-in launch-shape special cases, as a
-    /// configured `agents:` entry does today.
-    pub fn declared_at_repository(&self, program: &str) -> bool {
+    /// Whether any non-builtin profile (global or repository) names this
+    /// harness. An explicit declaration disables the built-in launch-shape
+    /// special cases, as a configured `agents:` entry does today: the
+    /// person or team taught toimija this harness, so the built-in
+    /// assumptions no longer apply.
+    pub fn declared_over_builtin(&self, program: &str) -> bool {
         self.by_name
             .get(basename(program))
-            .is_some_and(|sourced| sourced.origin == Origin::Repository)
+            .is_some_and(|sourced| sourced.origin != Origin::Builtin)
     }
 
     /// The flags a nested (headless) launch adds for this harness, when its
@@ -271,6 +273,15 @@ impl Harnesses {
     fn insert_profile(&mut self, profile: HarnessProfile, origin: Origin) {
         self.insert(profile, origin)
             .expect("fixture profile validates");
+    }
+
+    /// Built-in profiles plus one parsed profile at a given origin.
+    #[cfg(test)]
+    pub fn with_profile(text: &str, origin: Origin) -> Self {
+        let mut harnesses = Self::builtin();
+        let profile = parse_profile(text, Path::new("test profile")).expect("test profile parses");
+        harnesses.insert_profile(profile, origin);
+        harnesses
     }
 }
 
@@ -339,16 +350,17 @@ fn validate(profile: &HarnessProfile, path: &Path) -> Result<(), ToimijaError> {
 
 /// Contract rule: a present facet is honoured or reported, never silently
 /// ignored. Toimija honours `launch.idle` only as the built-in codex
-/// profile's `developer_instructions` delivery; any other declaration is
-/// reported here at load.
-fn report_unhonoured(profile: &HarnessProfile) {
+/// profile's `developer_instructions` delivery — and any non-builtin
+/// declaration of codex disables that built-in path — so every other idle
+/// declaration is reported here at load.
+fn report_unhonoured(profile: &HarnessProfile, origin: Origin) {
     let Some(launch) = &profile.launch else {
         return;
     };
     let Some(idle) = &launch.idle else {
         return;
     };
-    if profile.name == "codex" && idle == "developer_instructions" {
+    if origin == Origin::Builtin && profile.name == "codex" && idle == "developer_instructions" {
         return;
     }
     tracing::warn!(
@@ -421,8 +433,9 @@ mod tests {
             harnesses.prompt_style("claude"),
             Some(PromptStyle::Flag("--print".into()))
         );
-        // Global declarations do not disable built-in launch-shape cases.
-        assert!(!harnesses.declared_at_repository("claude"));
+        // Any non-builtin declaration disables the built-in launch-shape
+        // special cases.
+        assert!(harnesses.declared_over_builtin("claude"));
     }
 
     #[test]
@@ -443,7 +456,7 @@ mod tests {
             harnesses.prompt_style("vibe"),
             Some(PromptStyle::Flag("--message".into()))
         );
-        assert!(harnesses.declared_at_repository("vibe"));
+        assert!(harnesses.declared_over_builtin("vibe"));
     }
 
     #[test]
@@ -466,7 +479,7 @@ mod tests {
             harnesses.prompt_style("vibe"),
             Some(PromptStyle::Positional)
         );
-        assert!(harnesses.declared_at_repository("vibe"));
+        assert!(harnesses.declared_over_builtin("vibe"));
     }
 
     #[test]
@@ -558,6 +571,6 @@ mod tests {
             harnesses.headless_flags("vibe"),
             Some(vec!["-p".to_string()])
         );
-        assert!(harnesses.declared_at_repository("vibe"));
+        assert!(harnesses.declared_over_builtin("vibe"));
     }
 }

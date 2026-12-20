@@ -1013,6 +1013,11 @@ fn run_outside_repo(
         ),
         None => None,
     };
+    // Profiles are read before the session opens, so a profile that does not
+    // parse stops the launch instead of leaving a marker for an agent that
+    // never launched — the same rule the workspace packet above follows.
+    // No repo, so no repository profiles: built-in and global only.
+    let harnesses = crate::adapters::harness::Harnesses::load(None, &Default::default())?;
     let state_root = session::outside_root().with_context(|| {
         format!(
             "not a Git repository, and no state directory for a session outside one: set {} \
@@ -1070,8 +1075,6 @@ fn run_outside_repo(
         .command
         .split_first()
         .expect("clap `required = true` guarantees at least one argument");
-    // No repo, so no repository profiles: built-in and global only.
-    let harnesses = crate::adapters::harness::Harnesses::load(None, &Default::default())?;
     let mut composed = crate::adapters::agents::compose_outside_prompt(
         program,
         folder,

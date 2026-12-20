@@ -17,7 +17,13 @@ out a short packet: the branch, the changed files, what to read first, how to
 validate, and the note the last agent on this branch left. It starts the
 agent with that packet in its prompt, shows which other sessions are working
 on the same repository, in any of its worktrees, and why, and carries a note
-from one agent to the next on the same branch. A work is its branch. The packet
+from one agent to the next on the same branch. A work is its branch. Which
+agents `run` knows, and how each takes the packet, is declared data rather
+than a table in the code: harness.v1 profiles, merged built-in, then
+`$XDG_CONFIG_HOME/toimija/harnesses/`, then `.toimija/harnesses/`, then the
+`agents:` table of `.toimija/repo.yaml` — so a new agent CLI receives the
+packet from a profile file alone, and an unknown one is told honestly that
+delivery is not guaranteed. The packet
 is worked out each time it is asked for and never saved, so it cannot go
 stale. In a folder that holds several repositories, it gives the agent the
 facts of the folder instead: each repository, its branch, and its works: open

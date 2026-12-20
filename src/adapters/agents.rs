@@ -69,7 +69,7 @@ pub fn codex_start(
     has_task: bool,
     harnesses: &Harnesses,
 ) -> Option<CodexStart> {
-    if basename(program) != "codex" || has_task || harnesses.declared_at_repository("codex") {
+    if basename(program) != "codex" || has_task || harnesses.declared_over_builtin("codex") {
         return None;
     }
     // Only interactive launches wait idle. A subcommand such as `codex exec`
@@ -173,11 +173,11 @@ pub fn inside_session() -> bool {
 }
 
 /// The arguments before the prompt for one launch. A nested launch (inside
-/// this session) is made headless where the harness's profile declares
-/// `launch.headless` flags — the built-in opencode profile declares `run`,
-/// so `opencode run` opens no tab in the person's windows. Only the bare
-/// launch changes: flags or a subcommand are the caller's choice, and a
-/// repository-declared harness keeps its own style.
+/// this session) is made headless where the harness's resolved profile
+/// declares `launch.headless` flags — the built-in opencode profile declares
+/// `run`, so `opencode run` opens no tab in the person's windows. Only the
+/// bare launch changes: flags or a subcommand are the caller's choice. A
+/// profile that declares no `headless` adds nothing, whatever its origin.
 pub fn launch_rest(
     nested: bool,
     program: &str,
@@ -186,7 +186,6 @@ pub fn launch_rest(
 ) -> Vec<String> {
     if nested
         && rest.is_empty()
-        && !harnesses.declared_at_repository(program)
         && let Some(flags) = harnesses.headless_flags(program)
     {
         return flags;
@@ -196,10 +195,10 @@ pub fn launch_rest(
 
 /// Whether a built-in opencode launch is `opencode run`: the first argument
 /// that is neither a flag nor a flag's value names the subcommand, as
-/// opencode reads it (2.2.5). A repository-declared opencode keeps its own
-/// style.
+/// opencode reads it (2.2.5). A harness declared over the built-in profile
+/// keeps its own style.
 fn opencode_run(program: &str, rest: &[String], harnesses: &Harnesses) -> bool {
-    if basename(program) != "opencode" || harnesses.declared_at_repository("opencode") {
+    if basename(program) != "opencode" || harnesses.declared_over_builtin("opencode") {
         return false;
     }
     let mut args = rest.iter();
@@ -802,5 +801,42 @@ mod tests {
         assert!(prompt.contains("toimija intent"));
         assert!(prompt.contains("Once a repository is selected"));
         assert!(!prompt.contains("Task:"));
+    }
+
+    #[test]
+    fn a_repository_profiles_headless_flags_are_honoured_when_nested() {
+        use crate::adapters::harness::Origin;
+        let harnesses = Harnesses::with_profile(
+            "schema: harness.v1\nname: vibe\nlaunch:\n  prompt: positional\n  headless: [-p]\n",
+            Origin::Repository,
+        );
+        let rest: Vec<String> = Vec::new();
+        assert_eq!(
+            launch_rest(true, "vibe", &rest, &harnesses),
+            vec!["-p".to_string()]
+        );
+        // A profile that declares no headless adds nothing, at any origin.
+        let plain = Harnesses::with_profile(
+            "schema: harness.v1\nname: vibe\nlaunch:\n  prompt: positional\n",
+            Origin::Repository,
+        );
+        assert!(launch_rest(true, "vibe", &rest, &plain).is_empty());
+    }
+
+    #[test]
+    fn a_global_codex_profile_disables_the_built_in_idle_delivery() {
+        use crate::adapters::harness::Origin;
+        let harnesses = Harnesses::with_profile(
+            "schema: harness.v1\nname: codex\nlaunch:\n  prompt: --message\n",
+            Origin::Global,
+        );
+        // The person taught toimija codex: the built-in idle assumption no
+        // longer applies, and the declared prompt style wins even with no
+        // task, so the user's own developer_instructions is never replaced.
+        assert!(!idle_codex("codex", &[], false, &harnesses));
+        assert_eq!(
+            launch_args("codex", &[], "packet".into(), false, &harnesses).unwrap(),
+            vec!["--message".to_string(), "packet".to_string()]
+        );
     }
 }
