@@ -1,0 +1,8 @@
+# Built-in harness.v1 profile. Shape: false-brain agent-tooling/contracts/harness.v1.md.
+# Toimija reads the launch facet only; other facets are other tools' data.
+schema: harness.v1
+name: gemini
+display: Gemini CLI
+launch:
+  # The composed prompt travels as the final positional argument.
+  prompt: positional

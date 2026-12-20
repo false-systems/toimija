@@ -137,13 +137,24 @@ because its one positional argument is a folder; `opencode run` takes it as
 its message. The others take it as a positional argument. A `run` started
 from inside a session (an agent starting another) launches a bare built-in
 `opencode` as `opencode run`: it prints its result and opens no tab in the
-person's OpenCode windows. Flags, a subcommand or an `agents:` style mean the
-caller chose the mode, and are left as given.
+person's OpenCode windows. Flags, a subcommand or a repository-declared style
+mean the caller chose the mode, and are left as given.
+
+Which agents are known is data, not a table in the code: harness.v1 profiles
+(shape: false-brain `agent-tooling/contracts/harness.v1.md`), merged by name,
+most specific wins — the built-in profiles the crate ships, then
+`$XDG_CONFIG_HOME/toimija/harnesses/*.yaml` (or `~/.config/toimija/harnesses/`),
+then `.toimija/harnesses/*.yaml`, then the `agents:` table below. A profile
+declares `schema: harness.v1`, a `name`, and a `launch` facet whose `prompt`
+is `positional` or a flag; a nested launch adds the profile's `launch.headless`
+flags. A profile that fails validation fails at load, named. A command no
+profile names stays unknown.
 
 An `agents:` entry in `.toimija/repo.yaml` tells `run` how any other command
 takes a prompt: `prompt: positional`, or a flag such as `prompt: --message`.
-Configuration wins over the built-in list. It never supplies an executable
-path: the agent is always the command you name.
+It stays the highest-specificity repository declaration during the transition
+to profile files. It never supplies an executable path: the agent is always
+the command you name.
 
 A command `run` does not know gets only the environment handshake. `run` says
 so (`delivery: env-var only — not guaranteed`) and names what was not

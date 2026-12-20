@@ -2120,7 +2120,7 @@ mod tests {
             "claude",
             &packet,
             None,
-            &Default::default(),
+            &crate::adapters::harness::Harnesses::builtin(),
         )
         .expect("claude takes a launch prompt");
         shown("launch prompt", &prompt);

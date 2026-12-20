@@ -36,4 +36,5 @@ toml = { version = "1.2.1", default-features = false, features = ["parse", "serd
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
+sha2 = "0.10"
 tempfile = "3"

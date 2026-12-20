@@ -4,12 +4,17 @@
 //! the packet is in context by construction. Idle Codex launches carry it in
 //! Codex's `developer_instructions` setting instead, which Codex adds to its
 //! own instructions; no model request, protocol, IPC, or SDK is needed.
+//!
+//! Which harnesses are known, and how each takes the prompt, is data, not a
+//! table here: harness.v1 profiles ([`crate::adapters::harness`]) resolve
+//! delivery, merged built-in < global < repository. The launch-shape special
+//! cases below (Codex's idle start, opencode's subcommand reading) stay named
+//! code, keyed by the profile name.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 
-use crate::config::AgentPromptConfig;
+use crate::adapters::harness::{Harnesses, basename};
 
 /// The literal that selects positional delivery in `agents:` configuration.
 pub const POSITIONAL_PROMPT: &str = "positional";
@@ -39,66 +44,6 @@ impl PromptStyle {
     }
 }
 
-/// Agent CLIs and their delivery style, matched by basename. The built-ins
-/// stay a short explicit table; repository `agents:` configuration extends
-/// and overrides it, so any harness can receive the packet inlined without
-/// patching this crate. Unknown agents keep the env-var handshake behind an
-/// honest banner.
-/// Each with the flag its prompt follows, or `None` for the final positional
-/// argument.
-const KNOWN_AGENTS: &[(&str, Option<&str>)] = &[
-    ("claude", None),
-    ("codex", None),
-    ("gemini", None),
-    // `pi [options] [--] [@files...] [messages...]`: a message argument is
-    // the initial prompt of an interactive session (pi 1.4.0).
-    ("pi", None),
-    // opencode's one positional argument is the folder to start in; the
-    // initial prompt follows `--prompt`, in the TUI and `opencode mini`
-    // (opencode 2.2.5). `opencode run` takes it as its message instead
-    // (`opencode_run`).
-    ("opencode", Some("--prompt")),
-];
-
-/// The built-in agents, in table order: what `toimija run --help` names.
-#[cfg(test)]
-pub fn builtin_agents() -> impl Iterator<Item = &'static str> {
-    KNOWN_AGENTS.iter().map(|(name, _)| *name)
-}
-
-/// Resolve the delivery style for a program: configured entries win over the
-/// built-in table, both matched by basename.
-pub fn prompt_style(
-    program: &str,
-    configured: &BTreeMap<String, AgentPromptConfig>,
-) -> Option<PromptStyle> {
-    if let Some(agent) = configured.get(basename(program)) {
-        // Validated at config load; a direct-parse failure here is a bug, so
-        // fall back to positional rather than aborting a launch over it.
-        return Some(PromptStyle::from_config(&agent.prompt).unwrap_or(PromptStyle::Positional));
-    }
-    KNOWN_AGENTS
-        .iter()
-        .find(|(name, _)| *name == basename(program))
-        .map(|(_, flag)| {
-            flag.map_or(PromptStyle::Positional, |flag| {
-                PromptStyle::Flag(flag.into())
-            })
-        })
-}
-
-#[cfg(test)]
-fn is_known_agent(program: &str, configured: &BTreeMap<String, AgentPromptConfig>) -> bool {
-    prompt_style(program, configured).is_some()
-}
-
-fn basename(program: &str) -> &str {
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program)
-}
-
 /// How an interactive Codex launch with no task starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexStart {
@@ -112,13 +57,8 @@ pub enum CodexStart {
 
 /// An idle Codex TUI needs context, not a user message that starts a model turn.
 /// Other agents retain their configured prompt delivery.
-pub fn idle_codex(
-    program: &str,
-    rest: &[String],
-    has_task: bool,
-    configured: &BTreeMap<String, AgentPromptConfig>,
-) -> bool {
-    codex_start(program, rest, has_task, configured) == Some(CodexStart::Idle)
+pub fn idle_codex(program: &str, rest: &[String], has_task: bool, harnesses: &Harnesses) -> bool {
+    codex_start(program, rest, has_task, harnesses) == Some(CodexStart::Idle)
 }
 
 /// How a built-in Codex launch with no task starts; `None` for anything else,
@@ -127,9 +67,9 @@ pub fn codex_start(
     program: &str,
     rest: &[String],
     has_task: bool,
-    configured: &BTreeMap<String, AgentPromptConfig>,
+    harnesses: &Harnesses,
 ) -> Option<CodexStart> {
-    if basename(program) != "codex" || has_task || configured.contains_key("codex") {
+    if basename(program) != "codex" || has_task || harnesses.declared_at_repository("codex") {
         return None;
     }
     // Only interactive launches wait idle. A subcommand such as `codex exec`
@@ -198,9 +138,9 @@ pub fn launch_args(
     rest: &[String],
     prompt: String,
     has_task: bool,
-    configured: &BTreeMap<String, AgentPromptConfig>,
+    harnesses: &Harnesses,
 ) -> anyhow::Result<Vec<String>> {
-    if idle_codex(program, rest, has_task, configured) {
+    if idle_codex(program, rest, has_task, harnesses) {
         // Codex adds `developer_instructions` to its own developer message
         // (skills, permissions, collaboration mode), checked against the
         // offline `codex debug prompt-input` of 0.161.0: the slot carries only
@@ -212,9 +152,12 @@ pub fn launch_args(
             format!("developer_instructions={}", toml_string(&prompt)?),
         ]);
     }
-    let style = match prompt_style(program, configured).unwrap_or(PromptStyle::Positional) {
+    let style = match harnesses
+        .prompt_style(program)
+        .unwrap_or(PromptStyle::Positional)
+    {
         // `opencode run` has no `--prompt`: it takes its message as arguments.
-        PromptStyle::Flag(_) if opencode_run(program, rest, configured) => PromptStyle::Positional,
+        PromptStyle::Flag(_) if opencode_run(program, rest, harnesses) => PromptStyle::Positional,
         style => style,
     };
     Ok(match style {
@@ -229,37 +172,34 @@ pub fn inside_session() -> bool {
     std::env::var_os("TOIMIJA_RUN").is_some_and(|value| value == "1")
 }
 
-/// The arguments before the prompt for one launch. A nested built-in
-/// `opencode` launch is made headless: the TUI registers a tab in the
-/// person's OpenCode windows, which nobody asked for, while `opencode run`
-/// takes the prompt, prints its result and opens none. Only the bare launch
-/// changes; flags or a subcommand are the caller's choice, and a configured
-/// `opencode` keeps its configured style.
+/// The arguments before the prompt for one launch. A nested launch (inside
+/// this session) is made headless where the harness's profile declares
+/// `launch.headless` flags — the built-in opencode profile declares `run`,
+/// so `opencode run` opens no tab in the person's windows. Only the bare
+/// launch changes: flags or a subcommand are the caller's choice, and a
+/// repository-declared harness keeps its own style.
 pub fn launch_rest(
     nested: bool,
     program: &str,
     rest: &[String],
-    configured: &BTreeMap<String, AgentPromptConfig>,
+    harnesses: &Harnesses,
 ) -> Vec<String> {
     if nested
         && rest.is_empty()
-        && basename(program) == "opencode"
-        && !configured.contains_key("opencode")
+        && !harnesses.declared_at_repository(program)
+        && let Some(flags) = harnesses.headless_flags(program)
     {
-        return vec!["run".to_owned()];
+        return flags;
     }
     rest.to_vec()
 }
 
 /// Whether a built-in opencode launch is `opencode run`: the first argument
 /// that is neither a flag nor a flag's value names the subcommand, as
-/// opencode reads it (2.2.5). A configured `opencode` keeps its own style.
-fn opencode_run(
-    program: &str,
-    rest: &[String],
-    configured: &BTreeMap<String, AgentPromptConfig>,
-) -> bool {
-    if basename(program) != "opencode" || configured.contains_key("opencode") {
+/// opencode reads it (2.2.5). A repository-declared opencode keeps its own
+/// style.
+fn opencode_run(program: &str, rest: &[String], harnesses: &Harnesses) -> bool {
+    if basename(program) != "opencode" || harnesses.declared_at_repository("opencode") {
         return false;
     }
     let mut args = rest.iter();
@@ -381,9 +321,9 @@ pub fn compose_launch_prompt(
     program: &str,
     packet_markdown: &str,
     task: Option<&str>,
-    configured: &BTreeMap<String, AgentPromptConfig>,
+    harnesses: &Harnesses,
 ) -> Option<String> {
-    prompt_style(program, configured)?;
+    harnesses.prompt_style(program)?;
     let mut prompt = String::new();
     prompt.push_str(
         "Your toimija session packet is below. It is your workset contract: work from it, \
@@ -413,9 +353,9 @@ pub fn compose_outside_prompt(
     folder: &Path,
     workspace_packet: Option<&str>,
     task: Option<&str>,
-    configured: &BTreeMap<String, AgentPromptConfig>,
+    harnesses: &Harnesses,
 ) -> Option<String> {
-    prompt_style(program, configured)?;
+    harnesses.prompt_style(program)?;
     if let Some(packet) = workspace_packet {
         // A workspace: the packet stands where a repository's would, and
         // says what it does not hold.
@@ -456,22 +396,19 @@ pub fn compose_outside_prompt(
 mod tests {
     use super::*;
 
-    fn no_config() -> BTreeMap<String, AgentPromptConfig> {
-        BTreeMap::new()
+    /// Built-in profiles only, no discovery: hermetic.
+    fn no_config() -> Harnesses {
+        Harnesses::builtin()
     }
 
-    fn config(entries: &[(&str, &str)]) -> BTreeMap<String, AgentPromptConfig> {
-        entries
-            .iter()
-            .map(|(name, prompt)| {
-                (
-                    (*name).to_string(),
-                    AgentPromptConfig {
-                        prompt: (*prompt).to_string(),
-                    },
-                )
-            })
-            .collect()
+    /// Built-in profiles plus repository-level prompt declarations, as the
+    /// legacy `agents:` table produces them.
+    fn config(entries: &[(&str, &str)]) -> Harnesses {
+        Harnesses::with_repository(entries)
+    }
+
+    fn is_known_agent(program: &str, harnesses: &Harnesses) -> bool {
+        harnesses.prompt_style(program).is_some()
     }
 
     #[test]
@@ -480,11 +417,11 @@ mod tests {
         assert!(is_known_agent("/usr/local/bin/codex", &no_config()));
         assert!(is_known_agent("gemini", &no_config()));
         assert_eq!(
-            prompt_style("/opt/homebrew/bin/pi", &no_config()),
+            no_config().prompt_style("/opt/homebrew/bin/pi"),
             Some(PromptStyle::Positional)
         );
         assert_eq!(
-            prompt_style("opencode", &no_config()),
+            no_config().prompt_style("opencode"),
             Some(PromptStyle::Flag("--prompt".into()))
         );
         assert!(!is_known_agent("pip", &no_config()));
@@ -752,21 +689,21 @@ mod tests {
     fn configured_agents_extend_and_override_the_builtin_table() {
         let configured = config(&[("aider", "--message"), ("opencode", "positional")]);
         assert_eq!(
-            prompt_style("aider", &configured),
+            configured.prompt_style("aider"),
             Some(PromptStyle::Flag("--message".into()))
         );
         assert_eq!(
-            prompt_style("/opt/opencode/bin/opencode", &configured),
+            configured.prompt_style("/opt/opencode/bin/opencode"),
             Some(PromptStyle::Positional)
         );
         // Configuration wins over a built-in, by basename.
         let overridden = config(&[("claude", "--print")]);
         assert_eq!(
-            prompt_style("claude", &overridden),
+            overridden.prompt_style("claude"),
             Some(PromptStyle::Flag("--print".into()))
         );
         // Unconfigured programs are still unknown.
-        assert_eq!(prompt_style("aider", &no_config()), None);
+        assert_eq!(no_config().prompt_style("aider"), None);
     }
 
     #[test]

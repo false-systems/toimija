@@ -823,6 +823,11 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
     let mut packet = context::work_out(&runner, &worktree, args.for_diff)?;
     let repo_config = RepoConfig::load_optional(&repo_root)?
         .unwrap_or_else(|| RepoConfig::default_for(&repo_root));
+    // Which harnesses are known and how each takes the prompt: harness.v1
+    // profiles, merged built-in < global < repository, with the legacy
+    // `agents:` table last at the repository level.
+    let harnesses =
+        crate::adapters::harness::Harnesses::load(Some(&repo_root), &repo_config.agents)?;
     // Asked to stop before any marker exists: leave without creating one.
     if let Some(number) = termination.requested() {
         eprintln!("toimija run: termination requested before the session opened");
@@ -874,7 +879,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         program,
         &markdown,
         args.task.as_deref(),
-        &repo_config.agents,
+        &harnesses,
     );
     finish_prompt(&mut composed, &args);
     match &composed {
@@ -883,7 +888,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
                 program,
                 rest,
                 args.task.is_some(),
-                &repo_config.agents,
+                &harnesses,
             ) =>
         {
             eprintln!(
@@ -894,7 +899,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
             eprintln!(
                 "toimija run: delivery: launch prompt with the packet inlined for `{program}`"
             );
-            say_own_codex_instructions_kept(program, rest, &args, &repo_config.agents);
+            say_own_codex_instructions_kept(program, rest, &args, &harnesses);
         }
         None => {
             eprintln!("toimija run: delivery: env-var only — not guaranteed for `{program}`");
@@ -917,7 +922,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         crate::adapters::agents::inside_session(),
         program,
         rest,
-        &repo_config.agents,
+        &harnesses,
     );
     let child_args = match crate::adapters::agents::shell_env_args(program, &handshake, &[])
         .and_then(|mut child_args| {
@@ -928,7 +933,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
                     &launch_rest,
                     prompt,
                     args.task.is_some(),
-                    &repo_config.agents,
+                    &harnesses,
                 )?);
             }
             Ok(child_args)
@@ -1065,19 +1070,24 @@ fn run_outside_repo(
         .command
         .split_first()
         .expect("clap `required = true` guarantees at least one argument");
-    // No repo, so no repo.yaml `agents:` table: only the built-in agents.
-    let agents = std::collections::BTreeMap::new();
+    // No repo, so no repository profiles: built-in and global only.
+    let harnesses = crate::adapters::harness::Harnesses::load(None, &Default::default())?;
     let mut composed = crate::adapters::agents::compose_outside_prompt(
         program,
         folder,
         workspace_packet.as_deref(),
         args.task.as_deref(),
-        &agents,
+        &harnesses,
     );
     finish_prompt(&mut composed, &args);
     match &composed {
         Some(_)
-            if crate::adapters::agents::idle_codex(program, rest, args.task.is_some(), &agents) =>
+            if crate::adapters::agents::idle_codex(
+                program,
+                rest,
+                args.task.is_some(),
+                &harnesses,
+            ) =>
         {
             eprintln!(
                 "toimija run: delivery: Codex session instructions; waiting for your first task"
@@ -1091,7 +1101,7 @@ fn run_outside_repo(
             } else {
                 eprintln!("toimija run: delivery: launch prompt (no packet) for `{program}`");
             }
-            say_own_codex_instructions_kept(program, rest, &args, &agents);
+            say_own_codex_instructions_kept(program, rest, &args, &harnesses);
         }
         None => {
             eprintln!("toimija run: delivery: env-var only — not guaranteed for `{program}`");
@@ -1113,7 +1123,7 @@ fn run_outside_repo(
         crate::adapters::agents::inside_session(),
         program,
         rest,
-        &agents,
+        &harnesses,
     );
     let child_args = match crate::adapters::agents::shell_env_args(program, &handshake, &cleared)
         .and_then(|mut child_args| {
@@ -1124,7 +1134,7 @@ fn run_outside_repo(
                     &launch_rest,
                     prompt,
                     args.task.is_some(),
-                    &agents,
+                    &harnesses,
                 )?);
             }
             Ok(child_args)
@@ -1390,10 +1400,11 @@ fn say_own_codex_instructions_kept(
     program: &str,
     rest: &[String],
     args: &RunArgs,
-    agents: &std::collections::BTreeMap<String, crate::config::AgentPromptConfig>,
+    harnesses: &crate::adapters::harness::Harnesses,
 ) {
     use crate::adapters::agents::{CodexStart, codex_start};
-    if codex_start(program, rest, args.task.is_some(), agents) == Some(CodexStart::OwnInstructions)
+    if codex_start(program, rest, args.task.is_some(), harnesses)
+        == Some(CodexStart::OwnInstructions)
     {
         eprintln!(
             "toimija run: your own `developer_instructions` is kept; the packet goes in the \
@@ -2165,9 +2176,7 @@ mod tests {
                 .map(|name| name.trim_matches('`').to_owned())
                 .collect()
         };
-        let builtin: Vec<String> = crate::adapters::agents::builtin_agents()
-            .map(str::to_owned)
-            .collect();
+        let builtin: Vec<String> = crate::adapters::harness::Harnesses::builtin_names();
         assert_eq!(listed("Known agents ("), builtin);
         assert_eq!(listed("of a known agent ("), builtin);
     }

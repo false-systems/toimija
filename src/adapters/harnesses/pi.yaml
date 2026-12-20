@@ -1,0 +1,9 @@
+# Built-in harness.v1 profile. Shape: false-brain agent-tooling/contracts/harness.v1.md.
+# Toimija reads the launch facet only; other facets are other tools' data.
+schema: harness.v1
+name: pi
+display: pi
+launch:
+  # `pi [options] [--] [@files...] [messages...]`: a message argument is the
+  # initial prompt of an interactive session (pi 1.4.0).
+  prompt: positional

@@ -1,0 +1,15 @@
+# Built-in harness.v1 profile. Shape: false-brain agent-tooling/contracts/harness.v1.md.
+# Toimija reads the launch facet only; other facets are other tools' data.
+schema: harness.v1
+name: opencode
+display: OpenCode
+launch:
+  # opencode's one positional argument is the folder to start in; the
+  # initial prompt follows --prompt, in the TUI and `opencode mini`
+  # (opencode 2.2.5). `opencode run` takes it as its message instead; that
+  # subcommand reading stays code (src/adapters/agents.rs).
+  prompt: --prompt
+  # A nested launch (an agent starting an agent) is made headless: `opencode
+  # run` opens no tab in the person's windows.
+  headless:
+    - run

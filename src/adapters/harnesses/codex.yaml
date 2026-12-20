@@ -1,0 +1,13 @@
+# Built-in harness.v1 profile. Shape: false-brain agent-tooling/contracts/harness.v1.md.
+# Toimija reads the launch facet only; other facets are other tools' data.
+schema: harness.v1
+name: codex
+display: Codex
+launch:
+  # The composed prompt travels as the final positional argument.
+  prompt: positional
+  # An interactive no-task start carries the packet in Codex's
+  # developer_instructions setting; the argv reading that detects an idle
+  # launch stays code (src/adapters/agents.rs), pinned to this declaration
+  # by test.
+  idle: developer_instructions

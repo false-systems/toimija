@@ -15,6 +15,8 @@ pub enum ToimijaError {
     },
     #[error("invalid agents config at {path}: {message}")]
     InvalidAgents { path: PathBuf, message: String },
+    #[error("invalid harness profile at {path}: {message}")]
+    InvalidHarness { path: PathBuf, message: String },
     #[error("invalid validation config at {path}: {message}")]
     InvalidValidation { path: PathBuf, message: String },
     #[error("failed to read config at {path}: {source}")]
