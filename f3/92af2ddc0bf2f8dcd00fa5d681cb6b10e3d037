@@ -1,0 +1,34 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "f392af2ddc0bf2f8dcd00fa5d681cb6b10e3d037",
+  "head": "1c29cee54c861920da6e88abb1d223c7afe21af2",
+  "base": "a3df9bb34753880e5128dac95d33e310313d00c7",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/adapters/agents.rs:201 A global copy of the shipped OpenCode profile now produces `opencode run --prompt <packet>` on nested launches, although `opencode run` requires a positional message."
+    },
+    {
+      "level": "look",
+      "text": "src/cli.rs:1019 The outside-repository marker leak is fixed, but no regression test verifies that an invalid global profile leaves no session marker."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797759279,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  },
+  "follows": "81c4115ebdec728870b53dceff53bf3e78095298"
+}
