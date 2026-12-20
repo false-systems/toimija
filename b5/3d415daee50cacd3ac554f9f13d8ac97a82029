@@ -1,0 +1,45 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "b53d415daee50cacd3ac554f9f13d8ac97a82029",
+  "head": "81c4115ebdec728870b53dceff53bf3e78095298",
+  "base": "a3df9bb34753880e5128dac95d33e310313d00c7",
+  "level": "blocking",
+  "findings": [
+    {
+      "level": "blocking",
+      "text": "src/cli.rs:1074 An invalid global profile outside a Git repository returns after opening the session without calling `end_after_startup_failure`, leaving an unended marker for an agent that never launched."
+    },
+    {
+      "level": "blocking",
+      "text": "src/adapters/agents.rs:189 The repository-origin guard silently discards `launch.headless` from repository profiles, so the vendored Vibe profile launches interactively when nested instead of adding `-p`."
+    },
+    {
+      "level": "blocking",
+      "text": "src/adapters/agents.rs:72 A global Codex profile without `launch.idle` still triggers built-in idle delivery, bypassing its configured prompt style and potentially replacing the user's developer instructions."
+    },
+    {
+      "level": "look",
+      "text": "src/adapters/harness.rs:351 A repository Codex profile declaring `idle: developer_instructions` receives no warning even though its repository origin disables idle delivery."
+    },
+    {
+      "level": "blocking",
+      "text": "README.md:17 The change introduces global and repository harness discovery without updating README.md as the repository's contributor instructions require for CLI behaviour changes."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797758204,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  }
+}
