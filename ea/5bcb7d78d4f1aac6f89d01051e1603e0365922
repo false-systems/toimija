@@ -1,0 +1,30 @@
+{
+  "schema": "sykli-review.v1",
+  "tree": "ea5bcb7d78d4f1aac6f89d01051e1603e0365922",
+  "head": "784dbad7beb2a687eec7d4b267c582000ab90932",
+  "base": "a3df9bb34753880e5128dac95d33e310313d00c7",
+  "level": "look",
+  "findings": [
+    {
+      "level": "look",
+      "text": "src/adapters/harness.rs:412 The warning recommends `prompt: positional`, which fixes nested `opencode run` launches but breaks interactive OpenCode launches because their positional argument is a folder."
+    }
+  ],
+  "reviewer": "codex",
+  "authors": [],
+  "independent": "unknown",
+  "at": 1797760597,
+  "overruled": null,
+  "prompt": "sykli-review-prompt.v3",
+  "addressed_reviewer": false,
+  "verdict_like_lines": 0,
+  "reviewer_program": {
+    "path": "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "sha256": "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/node/26.14.0_1/bin/node",
+      "sha256": "168019caf1512c841006ba95f2b88e08363719b7f296c9e7a00e6554f7436d9a"
+    }
+  },
+  "follows": "1ed1107d9b34cd34320f5803baebf0450f7d0d6d"
+}
