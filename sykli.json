@@ -194,7 +194,7 @@
     },
     {
       "name": "test",
-      "run": "cargo test --locked",
+      "run": "sh scripts/vendor-sdlc-contract.sh --check && cargo test --locked",
       "after": [
         "fmt"
       ],
