@@ -7,6 +7,10 @@
 
 mod protocol;
 mod sdlc;
+#[cfg(test)]
+#[rustfmt::skip]
+#[path = "../vendor/sdlc.v1/vectors.rs"]
+mod vectors;
 pub(crate) mod store;
 
 fn product() -> protocol::Product {
@@ -59,5 +63,15 @@ mod tests {
             serde_json::json!({"session": "sess-1", "program": "claude"})
         );
         assert!(!occurrence.data.to_string().contains("/private"));
+    }
+
+    #[test]
+    fn work_started_matches_the_canonical_payload() {
+        let occurrence = work_started("100-42", "claude");
+        assert_eq!(
+            occurrence.data,
+            vectors::valid_payload("work.started").unwrap()
+        );
+        vectors::check_payload("work.started", &occurrence.data).unwrap();
     }
 }
