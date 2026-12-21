@@ -4,8 +4,8 @@
 **Date:** 15 December 2026.
 **Scope:** System 2 — the private SDLC tools `toimija`, `sykli`, `ohjaa`, `vessa`.
 
-**Supersession note — 21 December 2026.** [False Brain PR #50](https://github.com/false-systems/false-brain/pull/50)
-proposes a derived Occurrence evidence layer beside the authoritative state below.
+**Supersession note — 21 December 2026.** The SDLC evidence proposal adds
+a derived Occurrence layer beside the authoritative state below.
 The statements in sections 3 and 7 that there is no event stream or there are no
 events are superseded by the existing local `sdlc.v1` Occurrences and this
 [canonical contract](../vendor/sdlc.v1/sdlc.v1.md). The pending/trigger design
