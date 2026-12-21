@@ -1,0 +1,4 @@
+# Vendored source and its pin are exact bytes: the pin is a digest of them.
+/vendor/** -text
+/scripts/vendor-sdlc-contract.sh -text
+/scripts/sdlc-vendor/** -text

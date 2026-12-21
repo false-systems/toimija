@@ -17,7 +17,7 @@ keywords = ["agents", "git", "context", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 # The package is the source, the build script, the README and the licence: no
 # tests, fixtures, CI files, xtask or agent guides.
-include = ["src/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**", "vendor/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 default-run = "toimija"
 
 [dependencies]

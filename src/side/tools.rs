@@ -280,33 +280,20 @@ mod tests {
         assert_eq!(place(None), "?");
     }
 
-    /// A stand-in for vessa that writes the arguments it was given, one a
-    /// line, beside itself and prints `digest`.
-    #[cfg(unix)]
-    fn fake_vessa(dir: &Path, digest: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-        let program = dir.join("vessa");
-        let said = dir.join("args");
-        std::fs::write(dir.join("digest.json"), digest).unwrap();
-        std::fs::write(
-            &program,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}'\n",
-                said.display(),
-                dir.join("digest.json").display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        program
-    }
-
     #[cfg(unix)]
     #[test]
     fn vessa_is_asked_for_what_it_has_and_never_made_to_collect() {
         let dir = tempfile::tempdir().unwrap();
-        let vessa = fake_vessa(dir.path(), DIGEST);
-        let agents = read_agents_with(vessa.to_str().unwrap(), dir.path()).expect("read");
+        // Give the existing shell a script as its first argument ("digest").
+        // Executing a freshly written file can race an inherited write handle
+        // on Linux (ETXTBSY). Here $0 and "$@" record the entire argument list.
+        std::fs::write(dir.path().join("digest.json"), DIGEST).unwrap();
+        std::fs::write(
+            dir.path().join("digest"),
+            "printf '%s\\n' \"$0\" \"$@\" >args\ncat digest.json\n",
+        )
+        .unwrap();
+        let agents = read_agents_with("/bin/sh", dir.path()).expect("read");
         assert_eq!(agents.digest.sessions.len(), 3);
         let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
         let args: Vec<&str> = args.lines().collect();
