@@ -25,7 +25,7 @@ pub(crate) fn start_id(session: &str) -> String {
 }
 
 /// Build the start event only once the agent has actually launched.
-pub(crate) fn work_started(session: &str, program: &str, repository: &str) -> Occurrence {
+pub(crate) fn work_started(session: &str, program: &str) -> Occurrence {
     let mut event = Occurrence::raw(
         "toimija",
         "work.started",
@@ -35,7 +35,6 @@ pub(crate) fn work_started(session: &str, program: &str, repository: &str) -> Oc
         serde_json::json!({
             "session": session,
             "program": std::path::Path::new(program).file_name().and_then(|name| name.to_str()),
-            "repository": repository,
         }),
     );
     event.correlation_keys.push(session.into());
@@ -47,13 +46,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_its_session_and_program() {
-        let occurrence = work_started("sess-1", "claude", "/repo");
+    fn names_its_session_and_program_without_private_paths() {
+        let occurrence = work_started("sess-1", "/private/repo/claude");
         assert_eq!(occurrence.source, "toimija");
         assert_eq!(occurrence.occurrence_type.as_str(), "work.started");
         assert_eq!(occurrence.id, "work-sess-1");
         assert_eq!(occurrence.correlation_keys, vec!["sess-1"]);
         assert_eq!(occurrence.outcome, Some(Outcome::InProgress));
         assert_eq!(occurrence.schema_id, "sdlc.work.started");
+        assert_eq!(
+            occurrence.data,
+            serde_json::json!({"session": "sess-1", "program": "claude"})
+        );
+        assert!(!occurrence.data.to_string().contains("/private"));
     }
 }

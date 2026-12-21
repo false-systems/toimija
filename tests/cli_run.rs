@@ -206,7 +206,17 @@ fn a_launch_emits_one_work_started_occurrence() {
     assert_eq!(occurrence["type"], "work.started");
     assert_eq!(occurrence["schema_id"], "sdlc.work.started");
     assert_eq!(occurrence["outcome"], "in_progress");
-    assert_eq!(occurrence["data"]["program"], "sh");
+    let data = occurrence["data"].as_object().unwrap();
+    assert_eq!(data.len(), 2, "{data:?}");
+    assert_eq!(data["program"], "sh");
+    assert!(data.contains_key("session"));
+    assert!(!data.contains_key("repository"));
+    assert!(!data.contains_key("path"));
+    assert!(
+        !occurrence
+            .to_string()
+            .contains(temp.path().to_str().unwrap())
+    );
     assert_eq!(
         occurrence["correlation_keys"][0],
         occurrence["data"]["session"]

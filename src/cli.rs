@@ -949,8 +949,7 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         session.id
     );
     let started = || {
-        let occurrence =
-            crate::occurrence::work_started(&session.id, program, &repo_root.to_string_lossy());
+        let occurrence = crate::occurrence::work_started(&session.id, program);
         let common = worktree
             .common_dir
             .clone()
