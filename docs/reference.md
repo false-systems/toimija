@@ -145,7 +145,8 @@ Which agents are known is data, not a table in the code: harness.v1 profiles
 most specific wins — the built-in profiles the crate ships, then
 `$XDG_CONFIG_HOME/toimija/harnesses/*.yaml` (or `~/.config/toimija/harnesses/`),
 then `.toimija/harnesses/*.yaml`, then the `agents:` table below. A profile
-declares `schema: harness.v1`, a `name`, and a `launch` facet whose `prompt`
+declares `schema: harness.v1`, a `name` (the executable's basename, never a
+path), and a `launch` facet whose `prompt`
 is `positional` or a flag; a nested launch adds the profile's `launch.headless`
 flags. A profile that fails validation fails at load, named. A command no
 profile names stays unknown.
