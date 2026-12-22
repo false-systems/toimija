@@ -48,7 +48,7 @@ const VERSION: &str = concat!(
         Boundaries: Toimija reports facts and refuses to decide. It is local-only: \
         it writes only under .toimija/ (session markers), under .toimija/ in the \
         clone's common git dir (the handovers, one per branch) and, for sessions \
-        outside any repository, its state directory; it runs no checks, \
+        outside any repository or opted-in work titles, its state directory; it runs no checks, \
         starts no daemons, and makes no network calls of its own."
 )]
 pub struct Cli {
@@ -192,7 +192,7 @@ pub enum Command {
     /// mid-work): the session id comes from the TOIMIJA_SESSION handshake.
     /// Sets the marker's intent and appends any `--scope` paths, so `toimija
     /// sessions` shows the others why this session exists. Advisory — never an
-    /// assignment, never a lock. Writes one marker file; no network.
+    /// assignment, never a lock. Can also keep a private local work title; no network.
     #[command(
         after_help = "Examples:\n  toimija intent \"migrating the auth module\"\n  \
         toimija intent \"fix the redirect\" --scope src/cli.rs --scope tests/cli_run.rs"
@@ -286,6 +286,12 @@ pub struct RunArgs {
     /// sessions by `toimija sessions`. Advisory only — never an assignment.
     #[arg(long)]
     pub intent: Option<String>,
+    /// Continue a work ID from another launch or laptop. Nested launches inherit it.
+    #[arg(long, value_parser = session::parse_work_id)]
+    pub work_id: Option<String>,
+    /// Keep the short intent as a private local work title after exit.
+    #[arg(long, requires = "intent")]
+    pub remember_intent: bool,
     /// What this session calls itself, shown by `toimija sessions`: one short
     /// line. Its own word, checked by nothing.
     #[arg(long, value_name = "NAME", value_parser = session::label)]
@@ -437,6 +443,9 @@ fn names_an_option(cmd: &clap::Command, text: &str) -> bool {
 
 #[derive(Debug, Args)]
 pub struct IntentArgs {
+    /// Save this declaration as the local work title if none exists.
+    #[arg(long)]
+    pub remember_intent: bool,
     /// Free-text declaration of why this session is here, shown to other
     /// sessions by `toimija sessions`.
     pub text: String,
@@ -917,15 +926,28 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
     // positional argument, or after the flag a built-in takes or its `agents:`
     // entry names. A nested launch (inside this session) is made headless
     // where the agent supports it, so no tab opens in the person's windows.
-    let handshake = session.env();
+    let work = session::work_id(args.work_id.as_deref());
+    let mut handshake = session.env();
+    handshake.push(("TOIMIJA_WORK_ID", work.clone().into()));
+    // A daemon may have inherited another launch's state directory. Only
+    // representable paths can go in its text configuration. Never substitute
+    // a lossy spelling or let an optional title prevent a repository launch.
+    let mut shell = handshake.clone();
+    shell.push((
+        session::STATE_DIR_ENV,
+        session::outside_root()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .unwrap_or_default()
+            .into(),
+    ));
     let launch_rest = crate::adapters::agents::launch_rest(
         crate::adapters::agents::inside_session(),
         program,
         rest,
         &harnesses,
     );
-    let child_args = match crate::adapters::agents::shell_env_args(program, &handshake, &[])
-        .and_then(|mut child_args| {
+    let child_args = match crate::adapters::agents::shell_env_args(program, &shell, &[]).and_then(
+        |mut child_args| {
             child_args.extend_from_slice(&launch_rest);
             if let Some(prompt) = composed {
                 child_args.extend(crate::adapters::agents::launch_args(
@@ -937,7 +959,8 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
                 )?);
             }
             Ok(child_args)
-        }) {
+        },
+    ) {
         Ok(child_args) => child_args,
         Err(error) => {
             end_after_startup_failure(session);
@@ -948,8 +971,10 @@ fn run_run(mut args: RunArgs) -> Result<i32> {
         "toimija run: launching `{program}` (session {})",
         session.id
     );
+    declare_work(&args, &work);
     let started = || {
-        let occurrence = crate::occurrence::work_started(&session.id, program);
+        let mut occurrence = crate::occurrence::work_started(&session.id, program);
+        occurrence.correlation_keys.push(work.clone());
         let common = worktree
             .common_dir
             .clone()
@@ -1119,7 +1144,9 @@ fn run_outside_repo(
             record_undelivered(&mut session, items);
         }
     }
-    let handshake = session.env_outside();
+    let work = session::work_id(args.work_id.as_deref());
+    let mut handshake = session.env_outside();
+    handshake.push(("TOIMIJA_WORK_ID", work.clone().into()));
     let cleared: Vec<&str> = session::REPO_ONLY_ENV.to_vec();
     let launch_rest = crate::adapters::agents::launch_rest(
         crate::adapters::agents::inside_session(),
@@ -1156,6 +1183,7 @@ fn run_outside_repo(
     for key in &cleared {
         child.env_remove(key);
     }
+    declare_work(&args, &work);
     let mut heartbeat = Heartbeat::new(&state_root, &session.id);
     let launched = supervise_agent(&mut child, termination, || {}, || heartbeat.beat());
     heartbeat.report();
@@ -1833,6 +1861,16 @@ fn run_sessions(args: SessionsArgs) -> Result<i32> {
     )
 }
 
+fn declare_work(args: &RunArgs, work: &str) {
+    eprintln!("toimija run: work {work}");
+    if (args.remember_intent || session::keep_titles())
+        && let Some(title) = &args.intent
+        && let Err(err) = session::remember(work, title)
+    {
+        eprintln!("toimija: work title not saved: {err:#}");
+    }
+}
+
 fn run_intent(args: IntentArgs) -> Result<()> {
     let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
@@ -1846,8 +1884,18 @@ fn run_intent(args: IntentArgs) -> Result<()> {
                  so run it from inside `toimija run -- <agent>` (the handshake provides the id)"
             )
         })?;
+    let work = session::inherited_work();
+    if args.remember_intent && work.is_none() {
+        anyhow::bail!("no work ID; start with toimija run");
+    }
     let root = session_root(&runner, &cwd, &id)?;
     let marker = session::declare_intent(&root, &id, args.text, args.scope, args.name, args.role)?;
+    if (args.remember_intent || session::keep_titles())
+        && let Some(work) = work
+        && let Err(err) = session::remember(&work, marker.intent.as_deref().unwrap_or_default())
+    {
+        eprintln!("toimija: work title not saved: {err:#}");
+    }
     info!(event = "toimija.session.intent_declared", session = %marker.id);
     println!(
         "session {}: intent — {}",

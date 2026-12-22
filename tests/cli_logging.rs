@@ -69,6 +69,8 @@ fn run_emits_the_command_finish_bookend_with_the_wrapped_exit_code() {
     let assert = Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "-v",
             "--log-format",

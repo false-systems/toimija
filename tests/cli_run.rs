@@ -40,6 +40,8 @@ fn run_exits_with_the_wrapped_command_status() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "sh", "-c", "exit 7"])
         .assert()
         .code(7);
@@ -48,6 +50,8 @@ fn run_exits_with_the_wrapped_command_status() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "sh", "-c", "exit 0"])
         .assert()
         .code(0);
@@ -89,6 +93,8 @@ fn retention_leaves_other_files_alone() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--",
@@ -120,6 +126,8 @@ fn a_redirected_event_directory_does_not_stop_the_agent_or_receive_records() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--", "sh", "-c", "exit 7"])
         .assert()
         .code(7);
@@ -136,6 +144,8 @@ fn failed_spawn_leaves_no_start() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "toimija-no-such-agent"])
         .assert()
         .failure();
@@ -152,13 +162,13 @@ fn absolute_program_gets_the_start_id_even_if_it_exits_nonzero() {
     init_git_repo(temp.path());
     Command::cargo_bin("toimija")
         .unwrap()
-        .current_dir(temp.path())
+        .current_dir(temp.path()).env_remove("TOIMIJA_WORK_ID").env("TOIMIJA_STATE_DIR",temp.path().join("test-state"))
         .args([
             "run",
             "--",
             "/bin/sh",
             "-c",
-            r#"printf '%s\n%s\n' "$TOIMIJA_SESSION" "$TOIMIJA_WORK_STARTED_ID" > ids; exit 7"#,
+            r#"printf '%s\n%s\n%s\n' "$TOIMIJA_SESSION" "$TOIMIJA_WORK_STARTED_ID" "$TOIMIJA_WORK_ID" > ids; exit 7"#,
         ])
         .assert()
         .code(7);
@@ -166,6 +176,8 @@ fn absolute_program_gets_the_start_id_even_if_it_exits_nonzero() {
     let mut ids = ids.lines();
     let operation = ids.next().unwrap();
     let start = ids.next().unwrap();
+    let work = ids.next().unwrap();
+    assert!(work.starts_with("wid.") && work.len() == 36, "{work}");
     assert_eq!(start, format!("work-{operation}"));
     let bytes = fs::read(
         temp.path()
@@ -175,7 +187,10 @@ fn absolute_program_gets_the_start_id_even_if_it_exits_nonzero() {
     .unwrap();
     let event: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(event["id"], start);
-    assert_eq!(event["correlation_keys"], serde_json::json!([operation]));
+    assert_eq!(
+        event["correlation_keys"],
+        serde_json::json!([operation, work])
+    );
     assert_eq!(event["data"]["program"], "sh");
 }
 
@@ -190,6 +205,8 @@ fn a_launch_emits_one_work_started_occurrence() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "sh", "-c", "exit 0"])
         .assert()
         .code(0);
@@ -237,6 +254,8 @@ fn run_preserves_signal_termination_as_128_plus_signal() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "sh", "-c", "kill -TERM $$"])
         .assert()
         .code(143);
@@ -261,6 +280,8 @@ fn interrupted_run_removes_marker(wait_for_agent: bool) {
 
     let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("toimija"))
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -359,6 +380,8 @@ fn run_enters_then_launches_the_command() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -401,6 +424,8 @@ fn run_launches_without_an_intent_and_says_none_was_given() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--", "sh", "-c", "touch RAN"])
         .assert()
         .success()
@@ -431,6 +456,8 @@ fn run_takes_the_agent_and_its_arguments_without_a_separator() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "sh",
@@ -470,6 +497,8 @@ fn run_inlines_the_packet_into_a_known_agents_launch_prompt() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -519,6 +548,8 @@ fn run_inlines_the_packet_for_gemini() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -566,6 +597,8 @@ fn run_inlines_the_packet_for_an_agent_configured_in_repo_yaml() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -622,6 +655,8 @@ fn run_inlines_the_packet_behind_a_configured_flag() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -655,6 +690,8 @@ fn run_banners_env_var_only_delivery_for_unknown_agents() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run", "--intent", "test", "--task", "t", "--", "sh", "-c", "true",
         ])
@@ -677,6 +714,8 @@ fn run_exit_summary_reports_consumption() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "fix the roof", "--", "sh", "-c", "true"])
         .assert()
         .success()
@@ -693,6 +732,8 @@ fn assert_run_launches_and_says(path: &Path, lines: &[&str]) {
     let output = Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(path)
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", path.join("test-state"))
         .args([
             "run",
             "--intent",
@@ -790,6 +831,8 @@ fn run_leaves_no_marker_or_packet_behind() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .env("DURING", &during)
         .args([
             "run",
@@ -832,6 +875,8 @@ fn run_intent_reaches_the_packet_and_ends_with_the_session() {
     let output = Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .env("DURING", &during)
         .args([
             "run",
@@ -865,6 +910,8 @@ fn run_intent_reaches_the_packet_and_ends_with_the_session() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .env("TOIMIJA_SESSION", &id)
         .arg("enter")
         .assert()
@@ -884,7 +931,7 @@ fn run_hands_the_child_a_per_session_handshake() {
     // The child captures the handshake env it inherited.
     Command::cargo_bin("toimija")
         .unwrap()
-        .current_dir(temp.path())
+        .current_dir(temp.path()).env_remove("TOIMIJA_WORK_ID").env("TOIMIJA_STATE_DIR",temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -963,7 +1010,7 @@ fn codex_receives_the_same_handshake_in_argv_inside_and_outside_repositories() {
                 .windows(3)
                 .any(|w| w == ["exec", "--model", "example"])
         );
-        if !in_repo {
+        {
             let encoded = lines
                 .iter()
                 .find_map(|line| {
@@ -1099,6 +1146,8 @@ fn a_users_own_developer_instructions_survive_and_the_packet_goes_first() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "own slot", "--briefing", "Brief.", "--"])
         .arg(&stub)
         .args(["-c", "developer_instructions=\"MINE\""])
@@ -1127,6 +1176,8 @@ fn run_ends_the_session_when_the_child_fails_to_launch() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -1163,6 +1214,8 @@ fn run_does_not_execute_the_validation_plan() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "true"])
         .assert()
         .success()
@@ -1244,6 +1297,8 @@ fn an_unknown_agent_is_told_its_briefing_was_not_delivered_and_the_session_recor
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -1283,6 +1338,8 @@ fn an_unknown_agent_without_task_or_briefing_still_hears_its_packet_was_not_deli
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "test", "--", "sh", "-c", SAVE_MARKER])
         .assert()
         .success()
@@ -1324,6 +1381,8 @@ fn alerts_open_the_prompt_above_the_packet_and_the_briefing_stays_last() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -1395,6 +1454,8 @@ fn alerts_reach_idle_codex_and_sessions_outside_a_repository() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "idle", "--alert", "FLAGGED: x", "--"])
         .arg(&stub)
         .assert()
@@ -1440,6 +1501,8 @@ fn alerts_are_capped_near_a_kilobyte_and_an_unknown_agent_is_told_it_missed_them
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run", "--intent", "cap", "--alert", &long, "--alert", &long, "--",
         ])
@@ -1457,6 +1520,8 @@ fn alerts_are_capped_near_a_kilobyte_and_an_unknown_agent_is_told_it_missed_them
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -1504,6 +1569,8 @@ fn run_takes_the_flags_ohjaa_launches_with_and_sessions_reports_what_it_reads() 
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .env_remove("TOIMIJA_SESSION")
         .args([
             "run",
@@ -1556,6 +1623,8 @@ fn run_takes_the_flags_ohjaa_launches_with_and_sessions_reports_what_it_reads() 
     let after = Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["sessions", "--json"])
         .assert()
         .success();
@@ -1601,6 +1670,8 @@ fn a_flag_where_a_value_belongs_is_a_missing_value_and_nothing_launches() {
         Command::cargo_bin("toimija")
             .unwrap()
             .current_dir(temp.path())
+            .env_remove("TOIMIJA_WORK_ID")
+            .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
             .args(["run", "--intent", "missing values"])
             .args(flag)
             .args(launch)
@@ -1617,6 +1688,8 @@ fn a_flag_where_a_value_belongs_is_a_missing_value_and_nothing_launches() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -1669,6 +1742,8 @@ fn the_exit_summary_does_not_count_toimijas_own_files() {
         Command::cargo_bin("toimija")
             .unwrap()
             .current_dir(temp.path())
+            .env_remove("TOIMIJA_WORK_ID")
+            .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
             .args([
                 "run",
                 "--intent",
@@ -1702,6 +1777,8 @@ fn the_equals_form_passes_any_text_even_a_flags_name() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",
@@ -1759,6 +1836,8 @@ fn pi_and_opencode_get_the_packet_in_their_launch_prompt() {
             .env_remove("TOIMIJA_RUN")
             .env_remove("TOIMIJA_RUN_ID")
             .current_dir(temp.path())
+            .env_remove("TOIMIJA_WORK_ID")
+            .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
             .args([
                 "run",
                 "--intent",
@@ -1809,6 +1888,8 @@ fn a_nested_opencode_launch_is_headless() {
         .unwrap()
         .env("TOIMIJA_RUN", "1")
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args(["run", "--intent", "delivery", "--"])
         .arg(&stub)
         .assert()
@@ -1839,6 +1920,8 @@ fn opencode_run_gets_the_packet_as_its_message() {
     Command::cargo_bin("toimija")
         .unwrap()
         .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
         .args([
             "run",
             "--intent",

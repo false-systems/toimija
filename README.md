@@ -52,6 +52,10 @@ describe how each CLI receives the summary. Name a profile after the command
 (`codex`), even when launching it by path (`/opt/bin/codex`). A successful launch in a
 repository records a local `work.started` event.
 
+Each launch prints a work ID. Nested agents inherit it, even outside a
+repository. Use `toimija run --work-id <ID> -- codex` to continue elsewhere.
+Add `--remember-intent` alongside `--intent` to keep a short local title.
+
 | When | Run |
 | --- | --- |
 | Another agent might be working here | `toimija sessions` in a second terminal |
