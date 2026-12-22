@@ -47,7 +47,7 @@ toimija run \
   -- codex
 ```
 
-You can use Claude Code, pi or opencode instead. [Agent profiles](docs/reference.md#how-the-packet-reaches-the-agent)
+You can use Claude Code, pi, opencode or Mistral Vibe instead. [Agent profiles](docs/reference.md#how-the-packet-reaches-the-agent)
 describe how each CLI receives the summary. Name a profile after the command
 (`codex`), even when launching it by path (`/opt/bin/codex`). A successful launch in a
 repository records a local `work.started` event.

@@ -131,13 +131,15 @@ For a known agent, `run` adds one argument to the agent's command: the launch
 prompt. It holds the alerts, the workset contract, the packet at the session's
 budget, the task and the briefing.
 
-Known agents are `claude`, `codex`, `gemini`, `pi` and `opencode`, matched by
+Known agents are `claude`, `codex`, `gemini`, `pi`, `opencode` and `vibe`
+(Mistral Vibe), matched by
 the base name of the command. `opencode` takes the prompt after `--prompt`,
 because its one positional argument is a folder; `opencode run` takes it as
 its message. The others take it as a positional argument. A `run` started
 from inside a session (an agent starting another) launches a bare built-in
-`opencode` as `opencode run`: it prints its result and opens no tab in the
-person's OpenCode windows. Flags, a subcommand or a repository-declared style
+`opencode` as `opencode run` and a bare built-in `vibe` as `vibe -p`: it
+prints its result and opens no tab in the
+person's windows. Flags, a subcommand or a repository-declared style
 mean the caller chose the mode, and are left as given.
 
 Which agents are known is data, not a table in the code: harness.v1 profiles

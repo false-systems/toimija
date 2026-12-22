@@ -1,0 +1,14 @@
+# Built-in harness.v1 profile. Shape: false-brain agent-tooling/contracts/harness.v1.md.
+# Toimija reads the launch facet only; other facets are other tools' data.
+schema: harness.v1
+name: vibe
+display: Mistral Vibe
+launch:
+  # `vibe [OPTIONS] [INITIAL_PROMPT]`: the composed prompt travels as the
+  # final positional argument of an interactive session (Mistral Vibe 3.2.7).
+  prompt: positional
+  # A nested launch (an agent starting an agent) is made headless: `vibe -p`
+  # sends the prompt, prints the response and exits, opening no tab in the
+  # person's windows.
+  headless:
+    - -p
