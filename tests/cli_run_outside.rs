@@ -37,6 +37,58 @@ fn toimija_outside(folder: &Path, state: &Path) -> Command {
     command
 }
 
+#[cfg(unix)]
+#[test]
+fn workspace_work_survives_nested_and_resumed_sessions_without_saving_task_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let run = || toimija_outside(folder.path(), state.path());
+    fs::create_dir(state.path().join(".toimija")).unwrap();
+    fs::write(state.path().join(".toimija/remember-intent"), "").unwrap();
+    let inner = assert_cmd::cargo::cargo_bin("toimija");
+    let work = "wid.0123456789abcdef0123456789abcdef";
+    run()
+        .env("INNER", inner)
+        .args([
+            "run",
+            "--work-id",
+            work,
+            "--intent",
+            "Repair login",
+            "--task",
+            "private",
+            "--",
+            "sh",
+            "-c",
+            r#""$INNER" run --intent 'nested' -- sh -c 'printf %s "$TOIMIJA_WORK_ID"'"#,
+        ])
+        .assert()
+        .success()
+        .stdout(work);
+    let title = state.path().join(".toimija/work").join(work);
+    assert_eq!(fs::read_to_string(&title).unwrap(), "Repair login");
+    run()
+        .args([
+            "run",
+            "--work-id",
+            work,
+            "--intent",
+            "Another session",
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$TOIMIJA_WORK_ID""#,
+        ])
+        .assert()
+        .success()
+        .stdout(work);
+    assert_eq!(fs::read_to_string(title).unwrap(), "Repair login");
+    run()
+        .args(["run", "--work-id", "../escape", "--", "true"])
+        .assert()
+        .failure();
+}
+
 fn outside_sessions(folder: &Path, state: &Path) -> serde_json::Value {
     let output = toimija_outside(folder, state)
         .args(["sessions", "--json", "--outside-repos"])

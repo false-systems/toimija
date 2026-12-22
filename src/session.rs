@@ -27,6 +27,108 @@ pub const REPO_ONLY_ENV: &[&str] = &["TOIMIJA_REPO_ROOT", "TOIMIJA_WORK_STARTED_
 /// Overrides where sessions opened outside any Git repository live.
 pub const STATE_DIR_ENV: &str = "TOIMIJA_STATE_DIR";
 
+fn valid_work_id(id: &str) -> bool {
+    id.strip_prefix("wid.").is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+pub(crate) fn parse_work_id(raw: &str) -> std::result::Result<String, String> {
+    valid_work_id(raw)
+        .then(|| raw.to_owned())
+        .ok_or_else(|| "expected wid. followed by 32 lowercase hex digits".into())
+}
+
+pub(crate) fn inherited_work() -> Option<String> {
+    std::env::var("TOIMIJA_WORK_ID")
+        .ok()
+        .filter(|id| valid_work_id(id))
+}
+
+pub(crate) fn work_id(explicit: Option<&str>) -> String {
+    use std::hash::{BuildHasher, RandomState};
+    if let Some(id) = explicit.map(str::to_owned).or_else(inherited_work) {
+        return id;
+    }
+    // Randomised across processes and machines, not a credential.
+    let random = RandomState::new();
+    let stamp = (std::time::SystemTime::now(), std::process::id());
+    format!(
+        "wid.{:016x}{:016x}",
+        random.hash_one((stamp, 0)),
+        random.hash_one((stamp, 1))
+    )
+}
+
+/// Machine preference; never read it from the checkout.
+pub(crate) fn keep_titles() -> bool {
+    if std::env::var_os(STATE_DIR_ENV).is_some_and(|s| s.is_empty()) {
+        return false;
+    }
+    outside_root().is_some_and(|root| {
+        let dir = root.join(".toimija");
+        fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir())
+            && fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+            && fs::symlink_metadata(dir.join("remember-intent")).is_ok_and(|m| m.is_file())
+    })
+}
+
+/// Only persist a deliberate short label, never task text or the launch packet.
+/// First writer wins: a nested session cannot rename the whole thread.
+pub(crate) fn remember(work: &str, title: &str) -> Result<()> {
+    use std::io::Write;
+    if std::env::var_os(STATE_DIR_ENV).is_some_and(|s| s.is_empty()) {
+        anyhow::bail!("state directory not available for work titles");
+    }
+    let title = title.trim();
+    if !valid_work_id(work)
+        || title.is_empty()
+        || title.chars().count() > 160
+        || title
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        anyhow::bail!("expected a work ID and a single-line intent of at most 160 characters");
+    }
+    let root = outside_root().context("missing local state directory")?;
+    std::fs::create_dir_all(&root)?;
+    if !std::fs::symlink_metadata(&root)?.is_dir() {
+        anyhow::bail!("expected a real state directory");
+    }
+    let dir = root.join(".toimija/work");
+    crate::owned::ensure_dir(&root, &dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let path = dir.join(work);
+    let temp = dir.join(format!(".{work}.{}", std::process::id()));
+    let mut file = crate::owned::open_nofollow(&temp, &mut options)?;
+    let publish = || -> std::io::Result<()> {
+        file.write_all(title.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        // Link rather than rename: concurrent continuations cannot overwrite.
+        match fs::hard_link(&temp, &path) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    };
+    let result = publish();
+    fs::remove_file(temp)?;
+    Ok(result?)
+}
+
 /// Where sessions opened outside any Git repository live:
 /// machine-local state, never a `.toimija/` folder in the directory the agent
 /// works in. `$TOIMIJA_STATE_DIR`, else `$XDG_STATE_HOME/toimija`, else

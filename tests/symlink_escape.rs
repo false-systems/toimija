@@ -57,6 +57,8 @@ impl Fixture {
         let mut command = Command::cargo_bin("toimija").unwrap();
         command
             .current_dir(&self.repo)
+            .env_remove("TOIMIJA_WORK_ID")
+            .env("TOIMIJA_STATE_DIR", self.repo.join("test-state"))
             .env_remove("TOIMIJA_SESSION")
             .env_remove("TOIMIJA_RUN");
         command

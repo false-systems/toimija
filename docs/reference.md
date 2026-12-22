@@ -105,6 +105,8 @@ to read first.
 | Option | Meaning |
 | --- | --- |
 | `--intent <TEXT>` | Why the session exists. Other sessions see it. Without it they see `unknown` until the agent runs `toimija intent`. |
+| `--work-id <ID>` | Continue work, including on a second laptop. Otherwise inherit a valid ID or start a new one. |
+| `--remember-intent` | With `--intent`, save the declaration locally before launch. Also available on `toimija intent`. |
 | `--scope <PATH>` | A path the session expects to touch. Repeatable. Advisory, never a lock. |
 | `--name <NAME>` | What the session calls itself. One line of at most 40 characters. Other sessions see it. |
 | `--role <ROLE>` | The part the session says it plays, such as `reviewer` or `tester`. One line of at most 40 characters. Advisory, never an assignment; nothing checks it. |
@@ -204,13 +206,25 @@ beside the launch prompt. For any other command they are the only one.
 | `TOIMIJA_RUN=1` | The agent runs under `run`. |
 | `TOIMIJA_SESSION` | The session's id, `<unix-seconds>-<pid>`. `intent`, `enter` and `handover` use it to find the session. |
 | `TOIMIJA_RUN_ID` | The same as `TOIMIJA_SESSION`. |
+| `TOIMIJA_WORK_ID` | Shared work ID (`wid.` plus 32 lowercase hex digits), including outside repositories. |
 | `TOIMIJA_WORK_STARTED_ID` | The start event ID, `work-<session>`. Use `TOIMIJA_SESSION` as the operation key. |
 | `TOIMIJA_REPO_ROOT` | Absolute path of the repository root. |
 
 After the child starts, `run` records `work.started` in the clone's common
 Git directory under `false/occurrences/` (the newest 200 events). A failed
-spawn records nothing. A write failure warns without stopping the child:
+spawn records no event. A declared title precedes spawn so a nested agent
+cannot name its parent’s work first. A write failure warns without stopping the child:
 the ID alone is not evidence that the start was recorded.
+
+The work ID is an additional correlation key, not an operation, parent,
+assignment or proof. Copy it to resume elsewhere; there is no sync. Only
+the ID travels, never the task text. An opted-in title is one line of up to
+160 characters, stored once in the outside state directory under
+`.toimija/work/<ID>`. It stays until you delete that file. A later session
+cannot overwrite the title. No title is retained by default. To opt in on
+this machine for both launch and mid-session declarations, create an empty
+regular file `.toimija/remember-intent` in the outside state directory
+(normally `~/.local/state/toimija`). Remove it to stop keeping new titles.
 
 ### The session marker
 
