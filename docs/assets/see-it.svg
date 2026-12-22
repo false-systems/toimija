@@ -1,18 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" fill="none" role="img" aria-labelledby="t d">
-<title id="t">toimija sessions, then toimija handover</title>
-<desc id="d">One terminal runs an agent as a session with toimija run. In another, toimija sessions lists that session as live, with its branch and intent, and toimija handover leaves a note that the next agent reads first.</desc>
-<rect width="1200" height="480" fill="#f1ebdc"/>
-<g stroke="#171715" stroke-width="2"><path d="M40 40H56M48 32V48M1144 440H1160M1152 432V448"/></g>
-<g stroke="#b9b3a5" stroke-width="1"><path d="M64 96H1136M64 132H1136M64 168H1136M64 204H1136M64 240H1136M64 276H1136M64 312H1136M64 348H1136M64 384H1136M64 420H1136M64 456H1136"/></g>
-<rect x="64" y="386" width="6" height="32" fill="#d4aa4e"/>
-<g font-family="'Geist Mono', ui-monospace, Menlo, Consolas, monospace" font-size="20" xml:space="preserve" style="white-space: pre">
-<text x="84" y="86" fill="#57594f"># one terminal:  toimija run --intent "tidy the README" claude</text>
-<text x="84" y="158" fill="#171715" font-weight="600"><tspan fill="#c75b36">$</tspan> toimija sessions</text>
-<text x="84" y="194" fill="#57594f">LIVE</text>
-<text x="84" y="230" fill="#57594f">  work tidy-readme (here)</text>
-<text x="84" y="266" fill="#57594f">    claude  1794350046-58479</text>
-<text x="84" y="302" fill="#57594f">      intent: tidy the README</text>
-<text x="84" y="374" fill="#171715" font-weight="600"><tspan fill="#c75b36">$</tspan> toimija handover --next "the intro is done; the examples still to check"</text>
-<text x="84" y="410" fill="#171715">Handover written for the next agent on tidy-readme: for the next agent</text>
-</g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 220" role="img" aria-labelledby="title desc" fill="none">
+  <title id="title">Picking up a branch</title>
+  <desc id="desc">On fix/login, Git shows an edit to login.rs. The last handover asks for a retry test. These are separate sources.</desc>
+  <rect width="800" height="220" fill="#171715"/>
+  <path d="M12 20H28M20 12V28M772 200H788M780 192V208" stroke="#66766d" stroke-width="1.5"/>
+  <g font-family="Geist, Helvetica Neue, Arial, sans-serif" fill="#f1ebdc">
+    <path d="M60 129H247M112 129C172 129 148 72 211 72H247" fill="none" stroke="#f1ebdc" stroke-width="3"/>
+    <g fill="#171715" stroke="#f1ebdc" stroke-width="3">
+      <circle cx="112" cy="129" r="10"/><circle cx="204" cy="129" r="10"/>
+    </g>
+    <circle cx="247" cy="72" r="21" fill="#c75b36"/>
+    <circle cx="247" cy="72" r="8" fill="#171715"/>
+    <path d="M327 32V188M365 110H751" stroke="#57594f" stroke-width="2"/>
+    <path d="M365 139h25" stroke="#d4aa4e" stroke-width="7"/>
+    <g fill="#b9b3a5" font-size="21" font-family="Geist Mono, Menlo, monospace" letter-spacing="1">
+      <text x="60" y="61">BRANCH</text>
+      <text x="365" y="56">GIT</text>
+      <text x="404" y="146">HANDOVER</text>
+    </g>
+    <g font-size="30" font-weight="600">
+      <text x="60" y="184">fix/login</text>
+      <text x="365" y="93">login.rs changed</text>
+      <text x="365" y="184">Add a retry test</text>
+    </g>
+  </g>
 </svg>
