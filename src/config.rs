@@ -160,6 +160,12 @@ impl RepoConfig {
     /// the same fail-fast contract as a file that does not parse.
     fn validate_agents(&self, path: &Path) -> Result<(), ToimijaError> {
         for (name, agent) in &self.agents {
+            if let Err(message) = crate::adapters::harness::validate_name(name) {
+                return Err(ToimijaError::InvalidAgents {
+                    path: path.to_path_buf(),
+                    message: format!("agents.{name}: {message}"),
+                });
+            }
             if let Err(message) = crate::adapters::agents::PromptStyle::from_config(&agent.prompt) {
                 return Err(ToimijaError::InvalidAgents {
                     path: path.to_path_buf(),
@@ -275,6 +281,14 @@ mod tests {
         let rendered = error.to_string();
         assert!(rendered.contains("agents.aider"), "{rendered}");
         assert!(rendered.contains("`--message`"), "{rendered}");
+
+        std::fs::write(
+            dir.join("repo.yaml"),
+            "repo:\n  name: demo\nagents:\n  bin/aider:\n    prompt: positional\n",
+        )
+        .unwrap();
+        let error = RepoConfig::load(temp.path()).unwrap_err().to_string();
+        assert!(error.contains("agents.bin/aider"), "{error}");
     }
 
     #[test]

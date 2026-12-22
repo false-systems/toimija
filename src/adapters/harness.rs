@@ -352,18 +352,23 @@ fn validate(profile: &HarnessProfile, path: &Path) -> Result<(), ToimijaError> {
             profile.schema
         )));
     }
-    if profile.name.trim().is_empty() {
-        return Err(invalid("name is blank: profiles merge by name".to_string()));
-    }
-    if matches!(profile.name.as_str(), "." | "..") || profile.name.contains(['/', '\\']) {
-        return Err(invalid(
-            "name must be a program basename, not a path".to_string(),
-        ));
-    }
+    validate_name(&profile.name).map_err(|why| invalid(why.to_string()))?;
     if let Some(launch) = &profile.launch
         && let Err(message) = PromptStyle::from_config(&launch.prompt)
     {
         return Err(invalid(format!("launch.prompt: {message}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_name(name: &str) -> Result<(), &'static str> {
+    if name.trim().is_empty() {
+        return Err("name is blank: profiles merge by name");
+    }
+    // Profiles travel between platforms, including Windows drive-relative paths.
+    let drive = matches!(name.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..]);
+    if drive || matches!(name, "." | "..") || name.contains(['/', '\\']) {
+        return Err("name must be a program basename, not a path");
     }
     Ok(())
 }
@@ -537,7 +542,15 @@ mod tests {
 
     #[test]
     fn profile_names_are_program_basenames() {
-        for name in ["bin/vibe", "/bin/vibe", "vibe/", ".", "..", r"bin\vibe"] {
+        for name in [
+            "bin/vibe",
+            "/bin/vibe",
+            "vibe/",
+            ".",
+            "..",
+            r"bin\vibe",
+            "C:vibe",
+        ] {
             let text = format!("schema: harness.v1\nname: '{name}'\n");
             let error = parse_profile(&text, Path::new("agent.yaml")).unwrap_err();
             assert!(error.to_string().contains("name"), "{error}");
