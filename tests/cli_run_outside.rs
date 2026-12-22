@@ -89,6 +89,51 @@ fn workspace_work_survives_nested_and_resumed_sessions_without_saving_task_text(
         .failure();
 }
 
+#[cfg(unix)]
+#[test]
+fn retaining_a_work_title_requires_a_deliberate_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let run = || toimija_outside(folder.path(), state.path());
+    let work = "wid.0123456789abcdef0123456789abcdef";
+    let path = state.path().join(".toimija/work").join(work);
+    run()
+        .args([
+            "run",
+            "--work-id",
+            work,
+            "--intent",
+            "private",
+            "--",
+            "true",
+        ])
+        .assert()
+        .success();
+    assert!(!path.exists());
+    run()
+        .args([
+            "run",
+            "--work-id",
+            work,
+            "--intent",
+            "first",
+            "--remember-intent",
+            "--",
+            "true",
+        ])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+    fs::remove_file(&path).unwrap();
+    run()
+        .args(["run", "--work-id", work, "--"])
+        .arg(assert_cmd::cargo::cargo_bin("toimija"))
+        .args(["intent", "second", "--remember-intent"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(path).unwrap(), "second");
+}
+
 fn outside_sessions(folder: &Path, state: &Path) -> serde_json::Value {
     let output = toimija_outside(folder, state)
         .args(["sessions", "--json", "--outside-repos"])
