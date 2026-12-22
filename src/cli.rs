@@ -82,7 +82,7 @@ pub enum Command {
     /// running 20 seconds later is killed. While the agent runs, toimija
     /// starts no git process: it stamps the marker once a minute, and removes
     /// it when the agent exits. Known agents (claude, codex, gemini, pi,
-    /// opencode) and those configured under `agents:` in `.toimija/repo.yaml`
+    /// opencode, vibe) and those configured under `agents:` in `.toimija/repo.yaml`
     /// get the packet in their launch prompt — pass the task via `--task`;
     /// other commands get only the TOIMIJA_* environment, and `run` says so.
     /// `--intent` says why the session exists; without it other sessions see
@@ -299,7 +299,7 @@ pub struct RunArgs {
     #[arg(long = "scope", value_name = "PATH")]
     pub scope: Vec<String>,
     /// The task for the agent, delivered inside the composed launch prompt of a
-    /// known agent (`claude`, `codex`, `gemini`, `pi`, `opencode`) or one configured under
+    /// known agent (`claude`, `codex`, `gemini`, `pi`, `opencode`, `vibe`) or one configured under
     /// `agents:` in `.toimija/repo.yaml`. Pass the task here, not as the agent's
     /// own positional argument. May start with `-`; text that is one of `run`'s
     /// own flags is written `--task=<text>`. A blank task is none.

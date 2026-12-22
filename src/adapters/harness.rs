@@ -94,6 +94,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gemini", include_str!("harnesses/gemini.yaml")),
     ("pi", include_str!("harnesses/pi.yaml")),
     ("opencode", include_str!("harnesses/opencode.yaml")),
+    ("vibe", include_str!("harnesses/vibe.yaml")),
 ];
 
 impl Harnesses {
@@ -461,7 +462,8 @@ mod tests {
             Some(PromptStyle::Positional)
         );
         // Unknown harnesses stay unknown, whatever their name resembles.
-        assert_eq!(harnesses.prompt_style("vibe"), None);
+        // (vibe is built in now; the_builtin_vibe_profile_delivers_the_packet
+        // pins its delivery.)
         assert_eq!(harnesses.prompt_style("pip"), None);
         assert_eq!(harnesses.prompt_style("sh"), None);
     }
@@ -646,5 +648,27 @@ mod tests {
             Some(vec!["-p".to_string()])
         );
         assert!(harnesses.declared_over_builtin("vibe"));
+    }
+
+    /// The built-in vibe profile ships the launch facet the fixture pins:
+    /// `toimija run vibe` delivers the packet as a positional argument, by
+    /// basename like every known agent, and a nested launch is headless
+    /// (`vibe -p`), opening no tab.
+    #[test]
+    fn the_builtin_vibe_profile_delivers_the_packet() {
+        let harnesses = Harnesses::builtin();
+        assert_eq!(
+            harnesses.prompt_style("vibe"),
+            Some(PromptStyle::Positional)
+        );
+        assert_eq!(
+            harnesses.prompt_style("/usr/local/bin/vibe"),
+            Some(PromptStyle::Positional)
+        );
+        assert_eq!(
+            harnesses.headless_flags("vibe"),
+            Some(vec!["-p".to_string()])
+        );
+        assert!(!harnesses.declared_over_builtin("vibe"));
     }
 }
