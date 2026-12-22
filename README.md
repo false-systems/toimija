@@ -37,11 +37,14 @@ still needs doing: a test for the retry case. [See a full example](docs/referenc
 
 ## Use
 
-Start your installed agent with the summary and a task:
+Start Codex with the summary and a task. `--intent` tells other sessions
+why you're here. `--task` is the request Codex actually receives.
 
 ```sh
-toimija run --intent \
-  "Fix the login redirect" codex
+toimija run \
+  --intent "Fix login" \
+  --task "Fix the login redirect" \
+  -- codex
 ```
 
 You can use Claude Code, pi or opencode instead. [Agent profiles](docs/reference.md#how-the-packet-reaches-the-agent)
