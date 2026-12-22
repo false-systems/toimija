@@ -226,7 +226,7 @@ this machine for both launch and mid-session declarations, create an empty
 regular file `.toimija/remember-intent` in the outside state directory
 (normally `~/.local/state/toimija`). Remove it to stop keeping new titles.
 If the process was killed during a write, a private staging file named
-`.<ID>.<pid>` can remain in the same folder. When deleting a title, also
+`.toimija/work/.<ID>.<pid>` can remain in the state directory. When deleting a title, also
 remove any such files for that ID after the writer exits.
 
 ### The session marker
