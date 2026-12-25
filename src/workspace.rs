@@ -108,6 +108,16 @@ fn projects(
     found
 }
 
+/// Whether `folder` holds a workspace file entry. Presence is checked without
+/// following symlinks ([`fs::symlink_metadata`]): a linked or otherwise
+/// non-regular `.toimija/workspace.yaml` — including a dangling link — still
+/// makes the folder a workspace, and the bounded no-follow read then reports
+/// it as an explicit gap. A dangling link is never mistaken for no workspace
+/// at all (WP-04 review finding; `is_file()` follows links and misses one).
+pub(crate) fn has_workspace_file(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(WORKSPACE_PATH)).is_ok()
+}
+
 /// The nearest folder at or above `cwd` that holds a workspace file. The
 /// walk starts from the current directory, canonicalized, so a symlinked
 /// path and its target find the same workspace.
@@ -115,18 +125,30 @@ pub fn find(cwd: &Path) -> Option<PathBuf> {
     let start = cwd.canonicalize().ok()?;
     start
         .ancestors()
-        .find(|folder| folder.join(WORKSPACE_PATH).is_file())
+        .find(|folder| has_workspace_file(folder))
         .map(Path::to_path_buf)
 }
 
 /// Read and parse the workspace file of `root`.
 pub fn load(root: &Path) -> Result<WorkspaceFile> {
+    parse(&read(root)?, root)
+}
+
+/// The workspace file of `root`, read bounded and no-follow
+/// ([`crate::bounded`]): a symlink is refused, never followed out of the
+/// folder, and no read is unbounded. The error names the file and why it was
+/// not read.
+fn read(root: &Path) -> Result<String> {
     let path = root.join(WORKSPACE_PATH);
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("failed to read workspace file at {}", path.display()))?;
+    crate::bounded::read(&path)
+        .with_context(|| format!("failed to read workspace file at {}", path.display()))
+}
+
+fn parse(text: &str, root: &Path) -> Result<WorkspaceFile> {
+    let path = root.join(WORKSPACE_PATH);
     // An empty file, or one of comments only, is YAML's null: a workspace
     // with nothing declared.
-    let file: Option<WorkspaceFile> = serde_yaml::from_str(&text)
+    let file: Option<WorkspaceFile> = serde_yaml::from_str(text)
         .with_context(|| format!("invalid workspace file at {}", path.display()))?;
     Ok(file.unwrap_or_default())
 }
@@ -155,6 +177,11 @@ pub struct WorkspaceBlock {
     pub folder: String,
     pub role: Option<String>,
     pub read_first: Vec<ReadFirst>,
+    /// Whether `role` is unknown because the workspace file could not be
+    /// read, as opposed to not set. Rendered, not serialized twice; the JSON
+    /// shape is unchanged (`role` is `null` and `not_read` names the file).
+    #[serde(skip)]
+    role_unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,8 +263,22 @@ pub struct NotRead {
 /// Build the packet for the workspace at `root`. `runner` is used only to
 /// ask whether a session's process is alive; nothing here starts git.
 pub fn build(runner: &dyn CommandRunner, root: &Path) -> Result<WorkspacePacket> {
-    let file = load(root)?;
     let mut not_read = Vec::new();
+    // A workspace file that cannot be read — a link refused, a file over the
+    // size bound, an unreadable file — is an explicit gap, never a silent
+    // default: the packet is still printed from what can be read, the file is
+    // named under Not read with its reason, and the role shows as unknown.
+    // One that reads but does not parse stays an error, as documented.
+    let (file, role_unreadable) = match read(root) {
+        Ok(text) => (parse(&text, root)?, false),
+        Err(error) => {
+            not_read.push(NotRead {
+                what: WORKSPACE_PATH.to_string(),
+                reason: format!("{error:#}"),
+            });
+            (WorkspaceFile::default(), true)
+        }
+    };
 
     let read_first = file
         .read_first
@@ -296,6 +337,7 @@ pub fn build(runner: &dyn CommandRunner, root: &Path) -> Result<WorkspacePacket>
             folder: crate::path_codec::display(root),
             role: file.role.filter(|role| !role.trim().is_empty()),
             read_first,
+            role_unreadable,
         },
         projects,
         repositories,
@@ -555,7 +597,14 @@ pub fn render_markdown(packet: &WorkspacePacket) -> String {
     writeln!(out, "# Toimija Workspace").unwrap();
     writeln!(out, "\n## Workspace").unwrap();
     writeln!(out, "- folder: {}", packet.workspace.folder).unwrap();
-    writeln!(out, "- role: {}", or(&packet.workspace.role, "not set")).unwrap();
+    // A role whose file could not be read shows as unknown, never as a
+    // silent default; the Not read section names the file and its reason.
+    let workspace_role = if packet.workspace.role_unreadable {
+        "unknown".to_string()
+    } else {
+        or(&packet.workspace.role, "not set")
+    };
+    writeln!(out, "- role: {}", text(&workspace_role)).unwrap();
 
     writeln!(out, "\n## Read first").unwrap();
     if packet.workspace.read_first.is_empty() {
@@ -582,14 +631,19 @@ pub fn render_markdown(packet: &WorkspacePacket) -> String {
         writeln!(out, "- none").unwrap();
     }
     for repository in &packet.repositories {
-        writeln!(out, "- {}", repository.name).unwrap();
+        writeln!(out, "- {}", text(&repository.name)).unwrap();
         let no_role = if repository.role_unreadable {
             "unknown"
         } else {
             "not set"
         };
         writeln!(out, "  - role: {}", brief(&or(&repository.role, no_role))).unwrap();
-        writeln!(out, "  - branch: {}", or(&repository.branch, "unknown")).unwrap();
+        writeln!(
+            out,
+            "  - branch: {}",
+            text(&or(&repository.branch, "unknown"))
+        )
+        .unwrap();
         let named: Vec<&OpenSession> = repository
             .sessions
             .iter()
@@ -609,7 +663,7 @@ pub fn render_markdown(packet: &WorkspacePacket) -> String {
             writeln!(
                 out,
                 "  - named in scope from outside any repository: {} ({}), seen {}: {}",
-                session.agent,
+                text(&session.agent),
                 session.liveness,
                 work::utc_minute(session.seen_at),
                 brief(session.intent.as_deref().unwrap_or("unknown"))
@@ -659,9 +713,10 @@ pub fn render_markdown(packet: &WorkspacePacket) -> String {
     out
 }
 
-/// Text a person or an agent wrote, made safe to sit on one packet line.
+/// Text a person or an agent wrote, made safe to sit on one packet line:
+/// control characters stay visible as escapes, nothing is silently dropped.
 fn text(value: &str) -> String {
-    crate::path_codec::display(Path::new(value))
+    crate::path_codec::escape_text(value)
 }
 
 fn project_line(prefix: &str, project: &Project) -> String {
@@ -718,7 +773,7 @@ pub fn membership(main_root: &Path) -> Option<Membership> {
     let main_root = main_root.canonicalize().ok()?;
     let name = main_root.file_name()?.to_str()?.to_owned();
     let root = main_root.parent()?;
-    if !root.join(WORKSPACE_PATH).is_file() {
+    if !has_workspace_file(root) {
         return None;
     }
     let folder = crate::path_codec::display(root);
@@ -836,12 +891,9 @@ pub fn render_membership(out: &mut String, membership: &Membership) {
     }
     for neighbour in &membership.neighbours {
         match &neighbour.role {
-            Some(role) => writeln!(
-                out,
-                "- {} is: {}",
-                text(&neighbour.name),
-                text(&brief(role))
-            ),
+            // `brief` already escapes; wrapping it in `text` would double
+            // the escapes.
+            Some(role) => writeln!(out, "- {} is: {}", text(&neighbour.name), brief(role)),
             None => writeln!(out, "- {} is: role not set", text(&neighbour.name)),
         }
         .unwrap();
@@ -878,18 +930,44 @@ const BRIEF_WIDTH: usize = 100;
 
 /// One line of a repository's entry, short enough that a folder of many
 /// repositories stays a packet an agent reads whole.
+///
+/// The whole text stays visible: newlines and other control characters are
+/// escaped (`\n`, `\u{1b}`) rather than dropped, so a declared multiline
+/// intent or role keeps its later lines instead of silently losing them or
+/// forging new ones. Only the width is capped, and the cap is visible (a
+/// trailing `…`); the JSON packet carries each whole.
 pub(crate) fn brief(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default();
+    let line = crate::path_codec::escape_text(text);
     match line.char_indices().nth(BRIEF_WIDTH) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line.to_string(),
+        Some((at, _)) => format!("{}…", &line[..escape_safe_cut(&line, at)]),
+        None => line,
     }
+}
+
+/// Move a width cap back to the start of an escape sequence it would split,
+/// so a truncated line never shows half of a `\u{1b}`. `at` is the byte index
+/// of the first character past the cap; the escape notation is `escape_text`'s
+/// (`\n`, `\\`, `\u{…}`).
+fn escape_safe_cut(line: &str, at: usize) -> usize {
+    let head = &line[..at];
+    let Some(back) = head.rfind('\\') else {
+        return at;
+    };
+    let rest = &head[back..];
+    // A `\u{…}` escape is complete only when its closing brace is inside the
+    // head; any other escape is two characters.
+    let complete = if rest.starts_with("\\u") {
+        rest.contains('}')
+    } else {
+        rest.chars().count() >= 2
+    };
+    if complete { at } else { back }
 }
 
 fn session_line(session: &OpenSession) -> String {
     format!(
         "{} ({}): {}",
-        session.agent,
+        text(&session.agent),
         session.liveness,
         brief(session.intent.as_deref().unwrap_or("unknown"))
     )
@@ -911,12 +989,36 @@ mod tests {
         let cut = brief(&long);
         assert_eq!(cut.chars().count(), BRIEF_WIDTH + 1);
         assert!(cut.ends_with('…'));
-        assert_eq!(brief("first line\nsecond line"), "first line");
+        // Multiline text keeps every line, visibly escaped — never silently
+        // dropped to its first line (WP-04 T1, decision D-16).
+        assert_eq!(brief("first line\nsecond line"), "first line\\nsecond line");
         assert_eq!(brief("short"), "short");
         assert_eq!(
             brief(&"é".repeat(BRIEF_WIDTH + 5)).chars().count(),
             BRIEF_WIDTH + 1
         );
+    }
+
+    /// WP-04 review finding: the width cap must not split an escape sequence.
+    #[test]
+    fn brief_never_splits_an_escape_sequence_at_the_cap() {
+        // The escape straddles the cap: 98 plain characters, then `\u{1b}`
+        // whose opening lands on the cap boundary.
+        let text = format!("{}\u{1b}tail", "a".repeat(BRIEF_WIDTH - 2));
+        let cut = brief(&text);
+        assert!(cut.ends_with('…'), "{cut:?}");
+        let body = cut.strip_suffix('…').unwrap();
+        // No half-written escape: the body ends at a sequence boundary.
+        assert!(!body.ends_with('\\') && !body.ends_with("\\u"), "{body:?}");
+        assert!(
+            !body.contains("\\u{") || body.contains("\\u{1b}"),
+            "a split escape sequence: {body:?}"
+        );
+        // The cap backed off to the sequence start rather than splitting it.
+        assert_eq!(body, "a".repeat(BRIEF_WIDTH - 2));
+        // A cap that lands between whole escapes is unaffected.
+        let plain = "x".repeat(BRIEF_WIDTH + 10);
+        assert_eq!(brief(&plain), format!("{}…", "x".repeat(BRIEF_WIDTH)));
     }
 
     #[test]

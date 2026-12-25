@@ -13,6 +13,15 @@ use crate::work::utc_minute;
 const UNSET_HINT: &str = "(unset — add to .toimija/repo.yaml)";
 const MAX_LIST_SHOWN: usize = 25;
 
+/// Text a person or an agent declared (a name, role, intent, scope path,
+/// handover field), made safe for one line of this packet: control characters
+/// stay visible as escapes (`\n`, `\u{1b}`) instead of forging lines or
+/// acting on the terminal, and nothing is silently dropped. Legitimate text
+/// passes through unchanged.
+fn escape(text: &str) -> String {
+    crate::path_codec::escape_text(text)
+}
+
 /// A top-level section heading. A blank line precedes every `##` so sections
 /// are visually separated; this is the single place that rule lives.
 fn write_h2(output: &mut String, title: &str) {
@@ -25,15 +34,17 @@ fn write_h2(output: &mut String, title: &str) {
 fn write_handover(output: &mut String, handover: &crate::work::Handover) {
     write_h2(output, "Last handover");
     let at = match (&handover.branch, &handover.head) {
-        (Some(branch), Some(head)) => format!(" on {branch} at {}", short_oid(head)),
-        (Some(branch), None) => format!(" on {branch}"),
-        (None, Some(head)) => format!(" at {}", short_oid(head)),
+        (Some(branch), Some(head)) => {
+            format!(" on {} at {}", escape(branch), escape(short_oid(head)))
+        }
+        (Some(branch), None) => format!(" on {}", escape(branch)),
+        (None, Some(head)) => format!(" at {}", escape(short_oid(head))),
         (None, None) => String::new(),
     };
     let by = handover
         .session
         .as_deref()
-        .map(|id| format!(" by session {id}"))
+        .map(|id| format!(" by session {}", escape(id)))
         .unwrap_or_default();
     writeln!(
         output,
@@ -47,7 +58,9 @@ fn write_handover(output: &mut String, handover: &crate::work::Handover) {
         ("surprised by", &handover.surprised),
     ] {
         if let Some(text) = text {
-            writeln!(output, "- {label}: {text}").unwrap();
+            // The whole field stays visible, escaped: a multiline handover
+            // keeps every line rather than forging new ones.
+            writeln!(output, "- {label}: {}", escape(text)).unwrap();
         }
     }
 }
@@ -311,11 +324,11 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
     }
 
     write_h2(&mut output, "Repo");
-    writeln!(&mut output, "- name: {}", packet.repo.name).unwrap();
+    writeln!(&mut output, "- name: {}", escape(&packet.repo.name)).unwrap();
     writeln!(
         &mut output,
         "- role: {}",
-        packet.repo.role.as_deref().unwrap_or(UNSET_HINT)
+        escape(packet.repo.role.as_deref().unwrap_or(UNSET_HINT))
     )
     .unwrap();
     writeln!(
@@ -324,7 +337,13 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         if packet.repo.not_roles.is_empty() {
             UNSET_HINT.to_string()
         } else {
-            packet.repo.not_roles.join(", ")
+            packet
+                .repo
+                .not_roles
+                .iter()
+                .map(|role| escape(role))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
     )
     .unwrap();
@@ -363,17 +382,17 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
     // own declared identity back.
     if let Some(session) = &packet.session {
         write_h2(&mut output, "Session");
-        writeln!(&mut output, "- id: {}", session.id).unwrap();
+        writeln!(&mut output, "- id: {}", escape(&session.id)).unwrap();
         if let Some(name) = &session.name {
-            writeln!(&mut output, "- name: {name}").unwrap();
+            writeln!(&mut output, "- name: {}", escape(name)).unwrap();
         }
         if let Some(role) = &session.role {
-            writeln!(&mut output, "- role: {role}").unwrap();
+            writeln!(&mut output, "- role: {}", escape(role)).unwrap();
         }
         writeln!(
             &mut output,
             "- intent: {}",
-            session.intent.as_deref().unwrap_or("unknown")
+            escape(session.intent.as_deref().unwrap_or("unknown"))
         )
         .unwrap();
         writeln!(
@@ -382,7 +401,12 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
             if session.scope.is_empty() {
                 "none".to_string()
             } else {
-                session.scope.join(", ")
+                session
+                    .scope
+                    .iter()
+                    .map(|path| escape(path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         )
         .unwrap();
@@ -755,14 +779,20 @@ fn write_session_drift(output: &mut String, packet: &ContextPacket) {
     }
     write_h2(output, "Session drift");
     if let Some((entry, current)) = branch_moved {
-        writeln!(output, "- branch: {entry} → {current} (moved since entry)").unwrap();
+        writeln!(
+            output,
+            "- branch: {} → {} (moved since entry)",
+            escape(entry),
+            escape(current)
+        )
+        .unwrap();
     }
     if let Some((entry, current)) = head_moved {
         writeln!(
             output,
             "- HEAD: {} → {} (moved since entry)",
-            short_oid(entry),
-            short_oid(current)
+            escape(short_oid(entry)),
+            escape(short_oid(current))
         )
         .unwrap();
     }

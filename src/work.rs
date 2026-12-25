@@ -1074,7 +1074,9 @@ pub fn render_works(
     more_in_base: usize,
     indent: &str,
 ) {
-    let brief = |text: &str| crate::path_codec::display(Path::new(&crate::workspace::brief(text)));
+    // `brief` already escapes control characters and keeps every line
+    // visible; wrapping it in another escape would double them.
+    let brief = |text: &str| crate::workspace::brief(text);
     for work in works {
         let name = match &work.branch {
             Some(branch) if work.branch_deleted => format!(

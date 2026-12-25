@@ -186,19 +186,7 @@ pub fn from_git_bytes(bytes: &[u8]) -> PathBuf {
 
 pub fn display(path: &Path) -> String {
     if let Some(text) = path.to_str() {
-        return text.chars().fold(String::new(), |mut output, character| {
-            match character {
-                '\n' => output.push_str("\\n"),
-                '\r' => output.push_str("\\r"),
-                '\t' => output.push_str("\\t"),
-                '\\' => output.push_str("\\\\"),
-                value if value.is_control() => {
-                    let _ = write!(output, "\\u{{{:x}}}", value as u32);
-                }
-                value => output.push(value),
-            }
-            output
-        });
+        return escape_text(text);
     }
     #[cfg(unix)]
     {
@@ -221,6 +209,63 @@ pub fn display(path: &Path) -> String {
     {
         path.to_string_lossy().into_owned()
     }
+}
+
+/// Whether a character must be written as a visible escape in human-facing
+/// output: a control character (Unicode Cc), or a format character whose only
+/// effect on a terminal is to reorder, overlay or conceal display without a
+/// visible glyph of its own.
+///
+/// The set is deliberate and mirrors the test oracle in `tests/common/mod.rs`:
+///
+/// - the Unicode bidi controls (Bidi_Control: U+061C, U+200E–U+200F,
+///   U+202A–U+202E, U+2066–U+2069) — they reorder or overlay displayed text,
+///   the trojan-source vector;
+/// - the invisible spacers U+00AD (SOFT HYPHEN), U+200B (ZERO WIDTH SPACE)
+///   and U+FEFF (ZERO WIDTH NO-BREAK SPACE) — they conceal characters.
+///
+/// Two format characters deliberately pass through, documented as the
+/// exception: U+200C (ZWNJ) and U+200D (ZWJ) carry a legitimate rendered role
+/// in Indic/Persian orthography and emoji ligatures, so escaping them would
+/// visibly break legitimate Unicode. They are invisible in a terminal and
+/// could conceal a character; that residual is recorded for owner review.
+fn concealed_or_display_altering(character: char) -> bool {
+    character.is_control()
+        || matches!(character,
+            '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'
+            | '\u{200E}' | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+        )
+}
+
+/// Text a person or an agent declared, made safe for human output: each
+/// control or display-altering character (see
+/// [`concealed_or_display_altering`]) is written as a visible escape (`\n`,
+/// `\r`, `\t`, `\u{1b}`, `\u{202e}`, …) and a backslash is doubled, so
+/// declared text can neither forge a line, carry a terminal escape, nor
+/// reorder or conceal what a reader sees. Nothing is silently stripped or
+/// dropped — multiline text stays visible as escaped newlines — and the
+/// notation is non-lossy, never the replacement character U+FFFD.
+/// Legitimate text — Unicode, punctuation, spaces, quotes — passes through
+/// unchanged. This is the same notation [`display`] uses for a path's text.
+pub fn escape_text(text: &str) -> String {
+    text.chars().fold(String::new(), |mut output, character| {
+        match character {
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            '\\' => output.push_str("\\\\"),
+            value if concealed_or_display_altering(value) => {
+                let _ = write!(output, "\\u{{{:x}}}", value as u32);
+            }
+            value => output.push(value),
+        }
+        output
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -248,6 +293,86 @@ fn unhex(text: &str) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_text_keeps_legitimate_text_verbatim() {
+        // Unicode, punctuation, spaces, quotes and percents are not controls.
+        let legitimate = "café → ship it: 100% \"done\"";
+        assert_eq!(escape_text(legitimate), legitimate);
+        assert_eq!(
+            escape_text("src/a b.rs, docs/über.md"),
+            "src/a b.rs, docs/über.md"
+        );
+        assert_eq!(escape_text(""), "");
+    }
+
+    #[test]
+    fn escape_text_makes_controls_visible_without_dropping_text() {
+        // Multiline text stays whole, its newlines visible as `\n`.
+        assert_eq!(
+            escape_text("first line\nsecond line"),
+            "first line\\nsecond line"
+        );
+        assert_eq!(escape_text("a\r\nb\tc"), "a\\r\\nb\\tc");
+        // A terminal escape becomes a visible, non-lossy indicator.
+        assert_eq!(escape_text("x\u{1b}[31my"), "x\\u{1b}[31my");
+        assert_eq!(escape_text("\u{7f}"), "\\u{7f}");
+        // A backslash is doubled so an escape cannot be forged by one.
+        assert_eq!(escape_text("a\\nb"), "a\\\\nb");
+        // No control character survives, and no text is lost.
+        let hostile = "legit\nFORGED\u{1b}[31m";
+        let escaped = escape_text(hostile);
+        assert!(!escaped.chars().any(|c| c.is_control()), "{escaped:?}");
+        assert!(escaped.contains("FORGED"), "{escaped:?}");
+    }
+
+    /// WP-04 review finding: `char::is_control` covers only Cc, so bidi
+    /// controls and invisible format characters used to pass through raw and
+    /// could reorder or conceal what a reader sees. They are escaped visibly
+    /// and non-lossily now.
+    #[test]
+    fn escape_text_makes_bidi_and_invisible_format_characters_visible() {
+        // The canonical bidi ranges (Bidi_Control).
+        for c in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            let escaped = escape_text(&format!("safe{c}FORGED{c}END"));
+            assert!(
+                !escaped.contains(c),
+                "U+{:04X} passed through raw: {escaped:?}",
+                c as u32
+            );
+            assert!(
+                escaped.contains("FORGED"),
+                "text lost for U+{:04X}",
+                c as u32
+            );
+            assert!(
+                escaped.contains(&format!("\\u{{{:x}}}", c as u32)),
+                "U+{:04X} not visibly escaped: {escaped:?}",
+                c as u32
+            );
+        }
+        // The invisible spacers assessed in review.
+        for c in ['\u{00AD}', '\u{200B}', '\u{FEFF}'] {
+            let escaped = escape_text(&format!("a{c}b"));
+            assert!(!escaped.contains(c), "U+{:04X} raw: {escaped:?}", c as u32);
+            assert_eq!(escaped, format!("a\\u{{{:x}}}b", c as u32));
+        }
+        // The documented exception: ZWNJ and ZWJ keep their legitimate
+        // rendered role (Indic/Persian orthography, emoji ligatures).
+        assert_eq!(escape_text("a\u{200C}b"), "a\u{200C}b");
+        assert_eq!(
+            escape_text("👨\u{200D}👩\u{200D}👧"),
+            "👨\u{200D}👩\u{200D}👧"
+        );
+        // Legitimate Unicode without format characters is untouched.
+        assert_eq!(
+            escape_text("café → Шифр · 中文 · 🚀"),
+            "café → Шифр · 中文 · 🚀"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

@@ -709,8 +709,10 @@ it), `--identity` prints the packet's `repo` object under the schema
 defaults where it is absent (`role` is `null`). It costs one git process,
 which finds the root, collects no Git state, names no session and writes
 nothing. It needs `--json` and takes neither `--for-diff` nor `--budget`
-(exit 2). Outside a repository, or with a `repo.yaml` that does not parse,
-it fails with exit 1.
+(exit 2). Outside a repository, or with a `repo.yaml` that does not parse or
+cannot be read — on Unix a symlink is not followed and the read is bounded at
+1 MiB —
+it fails with exit 1, naming the file and the reason.
 
 ## Sessions
 
@@ -1068,6 +1070,12 @@ relationships:
 All fields are optional, and an empty file is a workspace. A field Toimija
 does not know is an error that names the field.
 
+The file is read bounded and, on Unix, no-follow: a symlink is refused, never
+followed, and at most 1 MiB is read. A `workspace.yaml` that cannot be read that way is
+an explicit gap, not a silent default — the packet is still printed, the file
+is named under **Not read** with its reason, and the workspace role shows as
+`unknown`. One that reads but does not parse remains an error.
+
 ### Discovery
 
 Inside a Git repository the repository is nearer, so it wins: `enter` prints
@@ -1395,8 +1403,8 @@ workspace folder or any of its repositories:
 
 Inference reads only each listed repository's root `Cargo.toml`, `Cargo.lock`,
 `mix.lock` and `rebar.lock`, at most 1 MiB per file. It never runs Cargo, Mix,
-Rebar, a build script or a network request. Symbolic links in place of those
-files are not followed. Unreadable, oversized and invalid TOML files are
+Rebar, a build script or a network request. On Unix, symbolic links in place of
+those files are not followed. Unreadable, oversized and invalid TOML files are
 reported under **Not read**; other readable evidence remains available.
 
 Cargo path dependencies are resolved against the manifest folder and matched
@@ -1576,6 +1584,44 @@ generated-state folders at the root.
   Files are replaced by rename, which replaces a symlink instead of writing
   through it. A `.toimija` that is a symlink makes `run` fail, and one in the
   common git dir makes `handover` fail, and neither writes anything.
+- Declared files are not read through a symlink at their own last component
+  either, and no read is unbounded: `.toimija/repo.yaml`,
+  `.toimija/workspace.yaml` and the dependency manifests a workspace reads go
+  through one bounded, no-follow read — opened with `O_NOFOLLOW` on Unix so
+  the kernel refuses a last-component link at open time, then validated as a
+  regular file, then capped at 1 MiB. (A symlinked *parent* directory is still
+  followed on the way to the file; hardening that needs dirfd-relative opens
+  and is a separate, recorded decision.) A linked or oversize `repo.yaml`
+  fails the command that needs it, as an unparseable one does (exit 1), naming
+  the file and the reason. A linked — including dangling — or oversize
+  `workspace.yaml` never contributes its target's content and is never
+  mistaken for no workspace: the folder is still discovered, the workspace
+  packet is still printed, the file is named under **Not read** with its
+  reason, and the workspace role shows as `unknown`, never a silent default.
+- Text a person or an agent declared — a session's intent, scope, name and
+  role, a handover's fields, a workspace's or repository's role — is stored
+  whole and shown escaped in human-facing output: control characters and the
+  format characters that reorder, overlay or conceal display (the bidi
+  controls U+061C, U+200E–U+200F, U+202A–U+202E, U+2066–U+2069, and the
+  invisible spacers U+00AD, U+200B, U+FEFF) appear as visible, non-lossy
+  escapes (`\n`, `\u{1b}`, `\u{202e}`, …) rather than forging lines, emitting
+  terminal escapes, or reordering what a reader sees. Two format characters
+  keep their legitimate rendered role and pass through: U+200C (ZWNJ) and
+  U+200D (ZWJ), used in Indic/Persian orthography and emoji ligatures.
+  Full-text renderings — the packet's Session and Last handover sections and
+  the `sessions` listing — keep every line of a multiline declaration as
+  visible escapes. Workspace and repository entries that use `brief()` escape
+  the whole declaration first, then cap its width at 100 characters with a
+  visible `…`; multiline text therefore appears as visible `\n` escapes, not
+  as an unmarked first-line-only drop. Works instead show `brief()`'s capped
+  first line of the handover. The `handovers` listing escapes
+  `Handover::first_line` and prints it in full — no width cap and no `…`; a
+  handover's later lines live in the Last handover section and the JSON, which
+  carries each declaration whole. Whether those brief handover views should
+  carry more than the first line remains an owner decision. Legitimate text,
+  Unicode included, passes through unchanged; the JSON contracts carry the
+  declared text as it is, and the escaping is in the human-facing rendering
+  only.
 - Besides its own files and expired events, `run` removes only session directories that are real
   directories under `.toimija/sessions/`, and only when the process their
   marker names is provably gone.
@@ -1615,6 +1661,26 @@ Known limits of what it does:
 - A handover's file name is its branch, encoded. A branch whose encoded name
   is longer than the file system allows has no handover: `handover` fails
   and leaves none.
+- Some declared or marker-derived text still bypasses the new escaping in
+  workspace/membership read-first entries, validation gate contract, command,
+  tasks, review string and generic string lists, unreadable-handover reasons,
+  sessions WARNINGS, graph `who`/`shorten`/warnings, `pending` item text and
+  gaps, the `side` pane (which does no escaping at all), and name/role label
+  validation or clap refusal echoes. These are pre-existing owner-review
+  surfaces, not claimed fixed by WP-04. The context packet's separate
+  read-first renderer already uses path escaping.
+- The bounded, no-follow reads are a Unix guarantee for the file's final
+  component; parent components remain owner-reviewed hardening, and off Unix
+  the symlink check is best-effort (check-then-open), not race-free.
+- `brief`'s escape-aware cap can leave a lone trailing backslash where the cap
+  falls inside an escape — at a literal-backslash-plus-`u{…}` boundary (several
+  cap alignments) and at a plain literal backslash whose `\\` pair the cap
+  splits. This is cosmetic: escaping still prevents raw controls, and JSON
+  carries the whole declaration. The existing cap test does not cover
+  literal-backslash inputs.
+- The repo.yaml refusal-versus-unknown wording, brief first-line policy,
+  ZWNJ/ZWJ exception, parent-component and off-Unix hardening, and raw surfaces
+  above are tracked in the [WP-04 independent review](https://github.com/false-systems/toimija/issues/319#issuecomment-8067167800).
 - Coverage says what Toimija read, not what is certain.
 
 ## Working on Toimija

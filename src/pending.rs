@@ -600,4 +600,56 @@ mod tests {
             ]
         );
     }
+
+    /// WP-00 finding T3 (desired behavior — expected red on current code):
+    /// `Some("pending")` maps to nothing here, so a branch whose gate is
+    /// still running is invisible and `pending` reports a quiet day. A
+    /// pending proof must surface as an advisory item. The end-to-end shape
+    /// (stubbed tools, exit code, text) is pinned by the WP-00 T3 CLI test
+    /// in tests/cli_enter.rs.
+    #[test]
+    fn a_pending_proof_is_visible_as_an_advisory_item() {
+        let status: SykliStatus = serde_json::from_str(
+            r#"{"base":{"branch":"main"},"branches":[
+                {"branch":"main","proof":"proven"},
+                {"branch":"feat/pending","proof":"pending"}
+            ]}"#,
+        )
+        .unwrap();
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        sykli_from(status, &mut items, &mut gaps);
+        assert!(
+            items
+                .iter()
+                .any(|item| item.source == "sykli" && item.where_ == "feat/pending"),
+            "a pending proof must be visible as an advisory item, got {items:?}"
+        );
+    }
+
+    /// WP-00 finding T4 / decision D-05 (characterization, ignored until the
+    /// owner ratifies the exact schema rollout): today a sykli status whose
+    /// `base` is null fails the whole `SykliStatus` decode, so every
+    /// readable branch and warning is lost behind one gap. What is decided
+    /// (pinned by the WP-00 T4 CLI test in tests/cli_enter.rs): readable
+    /// items and warnings are retained, the gap list is nonempty, exit 4.
+    /// What is not decided (D-05): the exact shape of that report, including
+    /// the gap's wording — the desired-behavior test deliberately pins no
+    /// vocabulary, and this characterization pins today's all-or-nothing
+    /// decode instead. D-05 must also settle the producer proof-token
+    /// enumeration and the consumer mapping across tools, not only this
+    /// consumer: Toimija treats `partial` and `stale` as items while Leon
+    /// maps unrecognized tokens to "proof unavailable", and `pending` is
+    /// dropped by Toimija (finding T3) but shown by Leon. This test must be
+    /// revisited when D-05 lands.
+    #[test]
+    #[ignore = "D-05: exact schema rollout for a null base is an open owner decision"]
+    fn wp00_d05_a_null_base_fails_the_whole_decode_today() {
+        let document = r#"{"schema":"sykli-branch-status.v1","base":null,"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#;
+        let decoded = serde_json::from_str::<SykliStatus>(document);
+        assert!(
+            decoded.is_err(),
+            "today a null base fails the whole decode; D-05 may change this: {decoded:?}"
+        );
+    }
 }

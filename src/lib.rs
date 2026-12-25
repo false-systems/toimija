@@ -1,5 +1,6 @@
 mod adapters;
 mod atomic_write;
+mod bounded;
 pub mod cli;
 mod command;
 mod config;

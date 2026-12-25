@@ -1945,3 +1945,50 @@ fn opencode_run_gets_the_packet_as_its_message() {
         args[3]
     );
 }
+
+/// WP-04 review reproduction: `run --intent <bidi> -- <cmd>` emitted raw
+/// bidi/format bytes on BOTH streams — the packet on stdout and the session
+/// summary on stderr. Both must carry only visible, non-lossy escapes, with
+/// the declared words still readable. The environment is fully isolated
+/// (HOME, XDG and the state directory are fixture folders).
+#[test]
+fn run_never_emits_raw_bidi_or_invisible_format_bytes_on_either_stream() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    for dir in ["home", "config", "xdg-state", "test-state"] {
+        fs::create_dir_all(temp.path().join(dir)).unwrap();
+    }
+    let intent = "safe\u{202E}FORGED\u{2066}END\u{00AD}\u{FEFF}";
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env_remove("TOIMIJA_SESSION")
+        .env_remove("TOIMIJA_RUN")
+        .env("HOME", temp.path().join("home"))
+        .env("XDG_CONFIG_HOME", temp.path().join("config"))
+        .env("XDG_STATE_HOME", temp.path().join("xdg-state"))
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
+        .args(["run", "--intent", intent, "--", "sh", "-c", "exit 0"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Both streams under the shared oracle: no raw control or
+    // display-altering format bytes, and no line forged from the intent.
+    common::assert_safe_output(&output, &["FORGED"]);
+    let escaped = "safe\\u{202e}FORGED\\u{2066}END\\u{ad}\\u{feff}";
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The packet on stdout carries the intent visibly escaped…
+    assert!(stdout.contains(escaped), "packet not escaped: {stdout}");
+    // …and so does the session summary on stderr.
+    assert!(stderr.contains(escaped), "summary not escaped: {stderr}");
+}

@@ -3,11 +3,9 @@ use super::NotRead;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const COVERAGE: &str = "Dependency coverage is partial: root Cargo manifests and lockfiles, plus literal Git sources in mix.lock and rebar.lock. No build files are executed; runtime connections and nested manifests need declarations.";
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,22 +198,11 @@ fn gap(gaps: &mut Vec<NotRead>, source: &str, reason: &str) {
     });
 }
 
+/// One declared file, read through the shared bounded, no-follow read
+/// ([`crate::bounded`]): a link is refused, never followed, and no read is
+/// unbounded. An absent file is quiet; a refused one is named as a gap.
 fn read(path: &Path, source: &str, gaps: &mut Vec<NotRead>) -> Option<String> {
-    let result = (|| -> std::io::Result<String> {
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file() {
-            return Err(std::io::Error::other("not a regular file; not followed"));
-        }
-        let mut text = String::new();
-        fs::File::open(path)?
-            .take(MAX_FILE_BYTES + 1)
-            .read_to_string(&mut text)?;
-        if text.len() as u64 > MAX_FILE_BYTES {
-            return Err(std::io::Error::other("file exceeds the 1 MiB read limit"));
-        }
-        Ok(text)
-    })();
-    match result {
+    match crate::bounded::read(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
