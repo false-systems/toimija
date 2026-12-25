@@ -40,22 +40,37 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// guarantee.
 ///
 /// On Unix, the no-follow guarantee is enforced by the kernel at open time,
-/// not by a metadata check a swap could race: [`crate::owned::open_nofollow`]
-/// opens with `O_NOFOLLOW`, so a symlink at the file's own last component is
-/// refused by the open itself, and the regular-file check below validates the
-/// handle actually opened, never a path re-resolved later. Parent components
-/// are the separate D-15 hardening question; this read does not claim to solve
-/// those. Off-Unix support and any stronger guarantee need owner review.
+/// not by a metadata check a swap could race: the open passes `O_NOFOLLOW`,
+/// so a symlink at the file's own last component is refused by the open
+/// itself, and the regular-file check below validates the handle actually
+/// opened, never a path re-resolved later. The open also passes `O_NONBLOCK`:
+/// a FIFO opened for reading would otherwise wait for a writer forever
+/// (second review finding), while the flag is inert for a regular file — so a
+/// FIFO or any other non-regular file is refused by the handle's own metadata
+/// instead of hanging the read. Parent components are the separate D-15
+/// hardening question; this read does not claim to solve those. Off-Unix
+/// support and any stronger guarantee need owner review.
 pub fn read(path: &Path) -> std::io::Result<String> {
-    let file =
-        crate::owned::open_nofollow(path, fs::OpenOptions::new().read(true)).map_err(|error| {
-            // Keep the established refusal vocabulary whatever the kernel said.
-            if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                std::io::Error::other("not a regular file; not followed")
-            } else {
-                error
-            }
-        })?;
+    let open = |options: &mut fs::OpenOptions| -> std::io::Result<fs::File> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            options.open(path)
+        }
+        #[cfg(not(unix))]
+        {
+            crate::owned::open_nofollow(path, options)
+        }
+    };
+    let file = open(fs::OpenOptions::new().read(true)).map_err(|error| {
+        // Keep the established refusal vocabulary whatever the kernel said.
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            std::io::Error::other("not a regular file; not followed")
+        } else {
+            error
+        }
+    })?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(std::io::Error::other("not a regular file; not followed"));
@@ -85,6 +100,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let error = read(&temp.path().join("repo.yaml")).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_hanging() {
+        // Second review finding: a FIFO opened for reading blocks until a
+        // writer appears, so the read must not hang on one. The read runs on
+        // its own thread with a bounded wait, so a regression fails the test
+        // instead of hanging the suite.
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("repo.yaml");
+        let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(read(&fifo));
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(5));
+        match result {
+            Ok(Err(error)) => {
+                assert!(error.to_string().contains("not a regular file"), "{error}");
+            }
+            Ok(Ok(text)) => panic!("a FIFO was read as a file: {text:?}"),
+            Err(_) => panic!("reading a FIFO hung for 5s"),
+        }
     }
 
     #[cfg(unix)]

@@ -1610,6 +1610,54 @@ fn an_unsupported_sykli_schema_is_a_gap_and_keeps_readable_warnings() {
     );
 }
 
+/// First independent review, blocking finding, fixed in the review-fix
+/// commit: the schema must be checked on the raw document before anything is
+/// decoded as v1. An unsupported version whose `base` and `branches` have
+/// another shape entirely cannot be decoded as v1 at all — its readable
+/// warnings must still survive, and its branches must not be interpreted.
+/// Verified RED against the d51f33d reader, which decoded typed-first and
+/// lost the warnings behind one "not understood" gap.
+#[cfg(unix)]
+#[test]
+fn an_unsupported_schema_with_another_shape_keeps_readable_warnings() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v99","base":{"name":"main"},"branches":{"odd":true},"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "an unsupported schema is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("v99")),
+        "the unsupported schema is named: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning survives the shape change: {report}"
+    );
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items.is_empty(),
+        "branches are not interpreted under an unknown version: {report}"
+    );
+}
+
 /// D-05 revision-2 §2 normative exit rule (ratified 2026-12-25): branch
 /// status exits 0 whenever it emits a document and reserves nonzero exits
 /// for no usable document — but a reader still retains every readable item

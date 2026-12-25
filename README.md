@@ -80,6 +80,14 @@ Toimija lists validation commands but doesn't run them. With Sykli installed,
 `toimija graph` can show check results, reviews and required approvals.
 A partial check covers selected tasks only. It doesn't prove the branch.
 
+`toimija pending` collects what waits on a person — handovers, proposals,
+unproven branches, new sessions — and reports facts, not decisions. A source
+that is missing, unreadable, or speaks a version Toimija does not know is a
+gap (exit 4), never a quiet "none": readable items and warnings survive,
+pending and partial proofs are visible advisories, and an unknown proof is
+never shown as proven. Reads are bounded and no-follow: a link or an
+oversized file is a gap, not followed.
+
 <details>
 <summary>Optional setup for a team or a folder of repositories</summary>
 

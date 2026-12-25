@@ -240,13 +240,10 @@ fn read_ohjaa(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
 
 /// The branches of `sykli status --json` that carry no usable proof, read as
 /// a program. The base branch is left out only when the document names one:
-/// it is landed, and its proof is not pending work.
+/// it is landed, and its proof is not pending work. The document's `schema`
+/// field is checked before this struct is ever decoded, in `sykli_document`.
 #[derive(Debug, Deserialize)]
 struct SykliStatus {
-    /// The document's version. Only `sykli-branch-status.v1` is read; any
-    /// other version, or none, is a gap with the readable warnings kept.
-    #[serde(default)]
-    schema: Option<String>,
     #[serde(default, deserialize_with = "de_base")]
     base: BaseField,
     #[serde(default)]
@@ -291,30 +288,9 @@ struct SykliBranch {
 }
 
 /// Turn sykli's report into items and gaps. Pure, so a test can feed it
-/// sykli's words without an installed sykli.
+/// sykli's words without an installed sykli. The document's version has
+/// already been checked by `sykli_document`.
 fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
-    // The document's version is checked, not assumed: serde's tolerance of
-    // unknown fields is not version negotiation. An unsupported or unnamed
-    // version is a gap; its readable warnings are kept, but its branches are
-    // not interpreted under a version this reader does not know.
-    match status.schema.as_deref() {
-        Some("sykli-branch-status.v1") => {}
-        Some(other) => {
-            gaps.push(format!(
-                "sykli: unsupported status schema {other:?}; only sykli-branch-status.v1 is read, readable warnings kept"
-            ));
-            gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
-            return;
-        }
-        None => {
-            gaps.push(
-                "sykli: the status document names no schema; only sykli-branch-status.v1 is read, readable warnings kept"
-                    .to_string(),
-            );
-            gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
-            return;
-        }
-    }
     gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
     // The base is left out only when the document names one. A null or an
     // absent base is its own gap, and no branch is guessed to be the base.
@@ -376,8 +352,8 @@ fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<
 
 fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
     match run_tool("sykli", &["status", "--json"], root) {
-        Ok((code, out)) => match serde_json::from_str::<SykliStatus>(&out) {
-            Ok(status) => {
+        Ok((code, out)) => match serde_json::from_str::<serde_json::Value>(&out) {
+            Ok(document) => {
                 // A document is read on every exit path. Branch status exits
                 // 0 whenever it emits one and reserves nonzero exits for no
                 // usable document — but if a document arrives on a nonzero
@@ -388,7 +364,7 @@ fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
                         "sykli status exited {code} with a document; its readable content is kept"
                     ));
                 }
-                sykli_from(status, items, gaps);
+                sykli_document(&document, items, gaps);
             }
             Err(error) => {
                 if out.trim().is_empty() {
@@ -403,6 +379,54 @@ fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
             }
         },
         Err(reason) => gaps.push(format!("sykli: {reason}")),
+    }
+}
+
+/// Read one branch-status document. The `schema` field is checked on the raw
+/// document before anything is decoded as v1 — serde's tolerance of unknown
+/// fields is not version negotiation — so an unsupported version is a gap
+/// whatever shape its `base` and `branches` take. Warnings are plain strings
+/// in every version and are kept on every path: an unsupported version, or a
+/// v1 document that does not decode, never discards them, and branches are
+/// not interpreted under a version this reader does not know.
+fn sykli_document(
+    document: &serde_json::Value,
+    items: &mut Vec<PendingItem>,
+    gaps: &mut Vec<String>,
+) {
+    let warnings = document["warnings"].as_array().map(|list| {
+        list.iter()
+            .filter_map(|warning| warning.as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    });
+    let keep_warnings = |gaps: &mut Vec<String>| {
+        if let Some(warnings) = &warnings {
+            gaps.extend(warnings.iter().map(|w| format!("sykli: {w}")));
+        }
+    };
+    match document["schema"].as_str() {
+        Some("sykli-branch-status.v1") => {
+            match serde_json::from_value::<SykliStatus>(document.clone()) {
+                Ok(status) => sykli_from(status, items, gaps),
+                Err(error) => {
+                    keep_warnings(gaps);
+                    gaps.push(format!("sykli status was not understood: {error}"));
+                }
+            }
+        }
+        Some(other) => {
+            gaps.push(format!(
+                "sykli: unsupported status schema {other:?}; only sykli-branch-status.v1 is read, readable warnings kept"
+            ));
+            keep_warnings(gaps);
+        }
+        None => {
+            gaps.push(
+                "sykli: the status document names no schema; only sykli-branch-status.v1 is read, readable warnings kept"
+                    .to_string(),
+            );
+            keep_warnings(gaps);
+        }
     }
 }
 
@@ -618,14 +642,16 @@ mod tests {
     #[test]
     fn syklis_proof_kinds_are_split_into_items_and_gaps() {
         let status = SykliStatus {
-            schema: Some("sykli-branch-status.v1".to_string()),
             base: BaseField::Present(SykliBase {
                 branch: "main".to_string(),
             }),
             branches: vec![
                 SykliBranch {
+                    // The named base carries a token that would make an item
+                    // if the base were not excluded, so a regression that
+                    // stops excluding it is caught here.
                     branch: "main".to_string(),
-                    proof: Some("proven".to_string()),
+                    proof: Some("none".to_string()),
                 },
                 SykliBranch {
                     branch: "feat/a".to_string(),
@@ -707,10 +733,11 @@ mod tests {
         );
     }
 
-    /// D-05 §3 (ratified 2026-12-25): an unsupported or unnamed schema is a
-    /// gap, never an empty success; the readable warnings are kept, and the
-    /// branches are not interpreted under a version this reader does not
-    /// know.
+    /// D-05 §3 (ratified 2026-12-25), with the first independent review's
+    /// blocking finding: the schema is checked on the raw document before
+    /// anything is decoded as v1, so an unsupported version is a gap whatever
+    /// shape its `base` and `branches` take, and its readable warnings are
+    /// kept — a typed decode first would discard them when the shape differs.
     #[test]
     fn an_unsupported_or_unnamed_schema_is_a_gap_and_keeps_readable_warnings() {
         for (document, named) in [
@@ -722,11 +749,18 @@ mod tests {
                 r#"{"base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
                 "schema",
             ),
+            // An unsupported version whose base and branches have another
+            // shape entirely: the typed v1 decode cannot read it, and the
+            // warnings must still survive.
+            (
+                r#"{"schema":"sykli-branch-status.v99","base":{"name":"main"},"branches":{"odd":true},"warnings":["feat/failed: gate red"]}"#,
+                "v99",
+            ),
         ] {
-            let status: SykliStatus = serde_json::from_str(document).unwrap();
+            let document: serde_json::Value = serde_json::from_str(document).unwrap();
             let mut items = Vec::new();
             let mut gaps = Vec::new();
-            sykli_from(status, &mut items, &mut gaps);
+            sykli_document(&document, &mut items, &mut gaps);
             assert!(
                 items.is_empty(),
                 "branches are not interpreted under an unknown version: {items:?}"

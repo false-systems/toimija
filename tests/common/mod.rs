@@ -84,10 +84,12 @@ fn is_documented_refusal(code: i32) -> bool {
 
 /// Whether a character must never appear raw in human-facing output. This
 /// mirrors `concealed_or_display_altering` in src/path_codec.rs exactly:
-/// control characters (Cc) and the format characters that reorder, overlay or
-/// conceal display — the bidi controls (U+061C, U+200E–U+200F, U+202A–U+202E,
-/// U+2066–U+2069) and the invisible spacers (U+00AD, U+200B, U+FEFF). A raw
-/// bidi control or invisible spacer is as much an injection as a raw ESC:
+/// control characters (Cc) and the format characters that reorder, overlay,
+/// conceal or break display — the bidi controls (U+061C, U+200E–U+200F,
+/// U+202A–U+202E, U+2066–U+2069), the invisible spacers (U+00AD, U+200B,
+/// U+FEFF) and the line and paragraph separators (U+2028, U+2029), which
+/// forge a line in line-oriented consumers. A raw bidi control, invisible
+/// spacer or line separator is as much an injection as a raw ESC:
 /// `char::is_control` alone (Cc only) was the blind spot this oracle shared
 /// with the renderer until WP-04 review found it.
 fn raw_unsafe_char(c: char) -> bool {
@@ -97,6 +99,7 @@ fn raw_unsafe_char(c: char) -> bool {
             | '\u{061C}'
             | '\u{200B}'
             | '\u{200E}' | '\u{200F}'
+            | '\u{2028}' | '\u{2029}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2066}'..='\u{2069}'
             | '\u{FEFF}'

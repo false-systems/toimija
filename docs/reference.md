@@ -1616,9 +1616,11 @@ generated-state folders at the root.
 - Text a person or an agent declared — a session's intent, scope, name and
   role, a handover's fields, a workspace's or repository's role — is stored
   whole and shown escaped in human-facing output: control characters and the
-  format characters that reorder, overlay or conceal display (the bidi
-  controls U+061C, U+200E–U+200F, U+202A–U+202E, U+2066–U+2069, and the
-  invisible spacers U+00AD, U+200B, U+FEFF) appear as visible, non-lossy
+  format characters that reorder, overlay, conceal or break display (the bidi
+  controls U+061C, U+200E–U+200F, U+202A–U+202E, U+2066–U+2069, the
+  invisible spacers U+00AD, U+200B, U+FEFF, and the line and paragraph
+  separators U+2028, U+2029, which forge a line in line-oriented consumers)
+  appear as visible, non-lossy
   escapes (`\n`, `\u{1b}`, `\u{202e}`, …) rather than forging lines, emitting
   terminal escapes, or reordering what a reader sees. Two format characters
   keep their legitimate rendered role and pass through: U+200C (ZWNJ) and
