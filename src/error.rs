@@ -8,10 +8,15 @@ pub enum ToimijaError {
     NotGitRepo,
     #[error("no .toimija/repo.yaml")]
     MissingConfig,
-    #[error("invalid repo config at {path}: {source}")]
+    // `reason` is deliberately not named `source`: a field named `source` is
+    // also the error's chain link, and anyhow's `{:#}` printing would then
+    // show the reason twice (once embedded here, once as the chain link).
+    // Embedded once here, it reaches both anyhow's chain printing and plain
+    // `to_string()` consumers (the workspace packet's gap notes) whole.
+    #[error("invalid repo config at {path}: {reason}")]
     InvalidConfig {
         path: PathBuf,
-        source: serde_yaml::Error,
+        reason: serde_yaml::Error,
     },
     #[error("invalid agents config at {path}: {message}")]
     InvalidAgents { path: PathBuf, message: String },
@@ -19,10 +24,12 @@ pub enum ToimijaError {
     InvalidHarness { path: PathBuf, message: String },
     #[error("invalid validation config at {path}: {message}")]
     InvalidValidation { path: PathBuf, message: String },
-    #[error("failed to read config at {path}: {source}")]
+    /// `reason` is not named `source` on purpose: see `InvalidConfig`. The
+    /// refusal names the file and why it was not read exactly once.
+    #[error("failed to read config at {path}: {reason}")]
     ReadConfig {
         path: PathBuf,
-        source: std::io::Error,
+        reason: std::io::Error,
     },
     #[error("git command failed: {command} exited {status}")]
     GitCommand { command: String, status: i32 },

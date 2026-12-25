@@ -1069,3 +1069,974 @@ fn a_handover_is_kept_under_the_branch_name_a_tag_shares() {
         "{entered}"
     );
 }
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// packet boundary (src/render.rs session block, which renders intent,
+/// scope, name and role raw): a session marker whose declared text carries a
+/// newline and a terminal escape is rendered raw into the packet, forging
+/// lines and emitting raw ESC. The allowed outcomes are explicit (see
+/// common::assert_hostile_outcome): exit 0 or 4 with the hostile words
+/// visible in escaped form and the `## Session` section still present, or a
+/// documented refusal/partial exit whose error names the session or marker.
+/// The exit code and the section retention are asserted; silent dropping,
+/// stripping, joining or section removal is not allowed.
+#[test]
+fn hostile_session_text_cannot_forge_the_enter_packet() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let dir = temp.path().join(".toimija/sessions/100-1");
+    fs::create_dir_all(&dir).unwrap();
+    // This test process stands in for the session's `run`: alive, so the
+    // session is too.
+    fs::write(
+        dir.join("session.json"),
+        serde_json::json!({
+            "id": "100-1", "pid": std::process::id(), "agent": ["claude"],
+            "worktree": "/repo", "branch": "main", "head": null,
+            "intent": "legit first line\nFORGED INTENT\x1b[31m",
+            "scope": ["scope-one\nFORGED SCOPE\x1b[32m"],
+            "name": "salmon\nFORGED NAME\x1b[33m",
+            "role": "reviewer\nFORGED ROLE\x1b[34m",
+            "started_at": 100,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .env("TOIMIJA_SESSION", "100-1")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
+        .arg("enter")
+        .output()
+        .unwrap();
+    common::assert_hostile_outcome(
+        &output,
+        &[
+            "FORGED INTENT",
+            "FORGED SCOPE",
+            "FORGED NAME",
+            "FORGED ROLE",
+        ],
+        "## Session",
+        &[
+            "100-1", "session", "marker", "intent", "scope", "name", "role",
+        ],
+    );
+}
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// handover boundary (src/render.rs `write_handover`): handover text with a
+/// newline and a terminal escape is accepted (exit 0) and rendered raw into
+/// the packet's Last handover section. The declaration is judged first
+/// (accepted with safe streams, or refused with a documented code and an
+/// error naming the field); the read-back packet must then carry the text
+/// visibly escaped with `## Last handover` still present, or refuse at read
+/// time with a gap naming the handover. Silent dropping, stripping or
+/// section removal is not allowed.
+#[test]
+fn hostile_handover_text_cannot_forge_the_enter_packet() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    init_git_repo(repo);
+    let markers = ["FORGED HANDOVER"];
+    let declared = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(repo)
+        .env("TOIMIJA_STATE_DIR", repo.join("test-state"))
+        .env_remove("TOIMIJA_SESSION")
+        .args([
+            "handover",
+            "--next",
+            "legit next step\nFORGED HANDOVER\x1b[31m",
+        ])
+        .output()
+        .unwrap();
+    let outcome = common::assert_declaration_outcome(
+        &declared,
+        &markers,
+        &[
+            "handover",
+            "next",
+            "unfinished",
+            "surprised",
+            "line",
+            "field",
+        ],
+    );
+
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(repo)
+        .env("TOIMIJA_STATE_DIR", repo.join("test-state"))
+        .env_remove("TOIMIJA_SESSION")
+        .arg("enter")
+        .output()
+        .unwrap();
+    match outcome {
+        // Refused at write: nothing hostile was stored, so the packet just
+        // has to stay safe.
+        common::HostileOutcome::Refused => common::assert_safe_output(&output, &markers),
+        // Accepted: the Last handover section must carry the text visibly
+        // escaped, or the read must refuse with a gap naming the handover.
+        common::HostileOutcome::Emitted => {
+            common::assert_hostile_outcome(
+                &output,
+                &markers,
+                "## Last handover",
+                &["handover", "100-1", "marker", "line", "field"],
+            );
+        }
+    }
+}
+
+/// `toimija enter` in a folder outside any repository, hermetic: git is
+/// kept from discovering an ambient repository above `ceiling` (which must
+/// be canonical and hold `cwd`), the redirecting Git environment is
+/// scrubbed, and HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and the Toimija state
+/// directory are isolated fixture directories under `ceiling`, so the test
+/// cannot read the developer's real global Git config or real session state.
+/// The fixture directories are created here; a test that needs a state-dir
+/// session marker writes it under `ceiling/state/.toimija/sessions/`.
+fn enter_outside_any_repo(ceiling: &Path, cwd: &Path) -> std::process::Output {
+    for dir in ["home", "config", "xdg-state", "state"] {
+        fs::create_dir_all(ceiling.join(dir)).unwrap();
+    }
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(cwd)
+        .env("HOME", ceiling.join("home"))
+        .env("XDG_CONFIG_HOME", ceiling.join("config"))
+        .env("XDG_STATE_HOME", ceiling.join("xdg-state"))
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        .env("TOIMIJA_STATE_DIR", ceiling.join("state"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_PREFIX")
+        .env_remove("TOIMIJA_SESSION")
+        .env_remove("TOIMIJA_RUN")
+        .arg("enter")
+        .output()
+        .unwrap()
+}
+
+/// WP-00 finding T2 (desired behavior — expected red on current code):
+/// `workspace::load` reads `.toimija/workspace.yaml` with
+/// `fs::read_to_string` (src/workspace.rs), following symlinks and with no
+/// size bound, so a linked workspace file contributes content from outside
+/// the folder to the workspace packet `enter` prints (exit 0, the target's
+/// role in the output). A linked config must become an explicit gap or a
+/// nonzero exit and never contribute target content; the bounded read at
+/// src/workspace/relationships.rs is the reference pattern. Legitimate
+/// workspace files staying readable is pinned by the tests/cli_workspace.rs
+/// suite.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_workspace_yaml_is_an_explicit_gap_and_contributes_nothing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let ceiling = temp.path().canonicalize().unwrap();
+    let root = ceiling.join("ws");
+    let outside = ceiling.join("outside");
+    fs::create_dir_all(root.join(".toimija")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("workspace.yaml"),
+        "role: SYMLINKED-WORKSPACE-ROLE\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        outside.join("workspace.yaml"),
+        root.join(".toimija/workspace.yaml"),
+    )
+    .unwrap();
+
+    let output = enter_outside_any_repo(&ceiling, &root);
+    common::assert_config_read_is_an_explicit_gap(
+        &output,
+        "SYMLINKED-WORKSPACE-ROLE",
+        "workspace.yaml",
+        Some("## Workspace"),
+    );
+}
+
+/// WP-00 finding T2 (desired behavior — expected red on current code): an
+/// oversize regular `.toimija/workspace.yaml` (the evidence file was
+/// 2,100,252 bytes, past the 1 MiB read limit) is read whole, so its content
+/// contributes to the workspace packet (exit 0, `LARGE-WORKSPACE-ROLE` in
+/// the output). An oversize config must become an explicit gap or a nonzero
+/// exit and never contribute content.
+#[test]
+fn an_oversize_workspace_yaml_is_an_explicit_gap_and_contributes_nothing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let ceiling = temp.path().canonicalize().unwrap();
+    let root = ceiling.join("ws");
+    fs::create_dir_all(root.join(".toimija")).unwrap();
+    fs::write(
+        root.join(".toimija/workspace.yaml"),
+        common::padded_yaml("role: LARGE-WORKSPACE-ROLE\n", 2_100_252),
+    )
+    .unwrap();
+
+    let output = enter_outside_any_repo(&ceiling, &root);
+    common::assert_config_read_is_an_explicit_gap(
+        &output,
+        "LARGE-WORKSPACE-ROLE",
+        "workspace.yaml",
+        Some("## Workspace"),
+    );
+}
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// workspace-packet boundary (src/workspace.rs `render_markdown` renders the
+/// workspace `- role:` line raw, with no escaping): a legitimate, regular
+/// `workspace.yaml` whose `role:` carries a newline and a terminal escape is
+/// printed raw, forging lines and emitting raw ESC. Both streams and the
+/// exit code are judged, and the `## Workspace` section must remain present
+/// with the role visibly escaped — or the read must refuse with a documented
+/// code and a gap naming the workspace file. Silent stripping, truncation or
+/// section removal is not allowed.
+#[test]
+fn hostile_workspace_role_cannot_forge_the_workspace_packet() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let ceiling = temp.path().canonicalize().unwrap();
+    let root = ceiling.join("ws");
+    fs::create_dir_all(root.join(".toimija")).unwrap();
+    // A YAML double-quoted scalar, so the newline and the escape decode into
+    // the role string and reach the renderer: a raw control byte in the file
+    // would be refused at parse time and never exercise this boundary.
+    fs::write(
+        root.join(".toimija/workspace.yaml"),
+        "role: \"legit first line\\nFORGED WSROLE\\x1b[31m\"\n",
+    )
+    .unwrap();
+
+    let output = enter_outside_any_repo(&ceiling, &root);
+    common::assert_hostile_outcome(
+        &output,
+        &["FORGED WSROLE"],
+        "## Workspace",
+        &["workspace.yaml", "role", "workspace", "line"],
+    );
+}
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// workspace-packet session boundary (src/workspace.rs `render_markdown`
+/// renders a folder session's intent through `brief`, which keeps the first
+/// line raw and silently drops the rest): a hand-written state-dir marker
+/// whose intent carries a raw escape on its first line and a forged second
+/// line reaches the packet's `## Sessions in this folder` section. Today the
+/// escape is emitted raw and the forged line is silently truncated away;
+/// both must instead be visibly escaped with the section present, or refused
+/// with a documented code and a gap naming the session or marker. Both
+/// streams and the exit code are judged; silent truncation is not allowed.
+#[test]
+fn hostile_folder_session_intent_cannot_forge_the_workspace_packet() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let ceiling = temp.path().canonicalize().unwrap();
+    let root = ceiling.join("ws");
+    fs::create_dir_all(root.join(".toimija")).unwrap();
+    fs::write(
+        root.join(".toimija/workspace.yaml"),
+        "role: legit workspace\n",
+    )
+    .unwrap();
+    // A session open in the workspace folder itself, outside any repository:
+    // its marker lives in the isolated state directory.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let dir = ceiling.join("state/.toimija/sessions/100-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("session.json"),
+        serde_json::json!({
+            "id": "100-1", "pid": std::process::id(), "agent": ["pi"],
+            "worktree": root.display().to_string(), "branch": null, "head": null,
+            "intent": "legit\x1b[31m first\nFORGED WSINTENT\x1b[32m",
+            "scope": [],
+            "started_at": now, "last_seen_at": now,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = enter_outside_any_repo(&ceiling, &root);
+    common::assert_hostile_outcome(
+        &output,
+        &["FORGED WSINTENT"],
+        "## Sessions in this folder",
+        &["100-1", "session", "marker", "intent", "line"],
+    );
+}
+
+/// WP-00 T3/T4 stub world: `ohjaa`, `vessa` and `sykli` answered by scripts
+/// first on PATH, so the real tools and the user's real state are never
+/// asked. The ohjaa and vessa reports are empty and complete; `sykli`
+/// answers `status --json` with the given document. Returns the PATH to hand
+/// to the command.
+#[cfg(unix)]
+fn stubbed_tool_path(repo: &Path, sykli_status: &str) -> std::ffi::OsString {
+    stubbed_tool_path_exit(repo, sykli_status, 0)
+}
+
+/// As [`stubbed_tool_path`], with the sykli stub answering `status --json`
+/// with the given document and then exiting with the given code: a producer
+/// that emits a document on a nonzero exit, which the reader must still read.
+#[cfg(unix)]
+fn stubbed_tool_path_exit(repo: &Path, sykli_status: &str, code: i32) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = repo.join("stub-bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, body) in [
+        (
+            "ohjaa",
+            r#"{"schema":"ohjaa-pending.v1","waiting":[],"unreadable":[]}"#,
+        ),
+        (
+            "vessa",
+            r#"{"schema":"vessa-team-trace.v1","source_warnings":0,"sessions":[]}"#,
+        ),
+        ("sykli", sykli_status),
+    ] {
+        let script = bin.join(name);
+        let exit = if name == "sykli" && code != 0 {
+            format!("\nexit {code}")
+        } else {
+            String::new()
+        };
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s' '{body}'{exit}\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old))).unwrap()
+}
+
+/// `toimija pending` in `repo` with the stubbed tools on PATH and a fully
+/// isolated environment: HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and the
+/// Toimija state directory are fixture directories next to the repo, so the
+/// test cannot read the developer's real global Git config or real state.
+#[cfg(unix)]
+fn pending_command(repo: &Path, path: &std::ffi::OsStr, args: &[&str]) -> std::process::Output {
+    let root = repo.parent().unwrap();
+    for dir in ["home", "config", "xdg-state", "test-state"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(repo)
+        .env("PATH", path)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("xdg-state"))
+        .env("TOIMIJA_STATE_DIR", root.join("test-state"))
+        .env_remove("TOIMIJA_SESSION")
+        .env_remove("TOIMIJA_RUN")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// WP-00 finding T3, ratified by the D-05 §9 disposition (2026-12-25): a
+/// representative valid `sykli-branch-status.v1` whose one non-base branch
+/// carries `proof: "pending"`, with empty complete ohjaa and vessa reports.
+/// A pending proof is visible as an advisory item, and a complete report
+/// with only advisory items exits 0 — no exit 4, no human-approval gate.
+/// The exit code is pinned here, at the CLI layer where `run_pending`
+/// computes it. Verified RED against the pre-D05-T reader on 2026-12-25,
+/// which mapped `Some("pending")` to nothing and reported a quiet day.
+#[cfg(unix)]
+#[test]
+fn a_pending_sykli_proof_is_visible_as_an_advisory_item() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[{"branch":"main","proof":"proven"},{"branch":"feat/pending","proof":"pending"}]}"#,
+    );
+
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a complete report with only advisory items exits 0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/pending"),
+        "a pending proof must be visible as an advisory item: {report}"
+    );
+
+    let text = pending_command(&repo, &path, &["pending"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        !text.contains("Nothing is waiting on you.") && text.contains("feat/pending"),
+        "a pending proof is waiting, not a quiet day: {text}"
+    );
+}
+
+/// WP-00 finding T4 / COV-001, ratified by the D-05 §9 disposition
+/// (2026-12-25): a representative valid document with `base: null`, one
+/// failed branch and one warning. The readable failed branch and warning are
+/// retained, the unknown base is an explicit gap, and the partial coverage
+/// exits 4. Verified RED against the pre-D05-T reader on 2026-12-25, whose
+/// required `base` field failed the whole decode and lost the readable
+/// content behind one gap (the ignored characterization
+/// `wp00_d05_a_null_base_fails_the_whole_decode_today` pinned that
+/// all-or-nothing decode; it is rewritten to the ratified behavior with
+/// D05-T).
+#[cfg(unix)]
+#[test]
+fn a_null_base_keeps_readable_items_and_warnings_with_explicit_partial_coverage() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","base":null,"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+    );
+
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    // Leg 1, exit code: the unknown base is a gap, and partial coverage
+    // exits 4, the documented partial code.
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "partial coverage is a gap and exits 4, got {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    // Leg 2, item retention: the readable failed branch survives; with the
+    // base unknown no branch is guessed to be the base and left out.
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable failed branch is lost: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    // Leg 3, warning retention: the warning survives the decode.
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is lost: {report}"
+    );
+    // Leg 4, explicit partial coverage: the gap list is nonempty and names
+    // the unknown base (the vocabulary is ratified with D-05 §9).
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("base")),
+        "the unknown base is named as a gap: {report}"
+    );
+}
+
+/// D-05 COV-006 (ratified 2026-12-25): a branch document whose `schema` is
+/// not `sykli-branch-status.v1` is an unsupported version — a gap, never an
+/// empty success — while its readable warnings are retained. Verified RED
+/// against the pre-D05-T reader on 2026-12-25, which ignored the schema
+/// field and interpreted the branches as v1 with no gap.
+#[cfg(unix)]
+#[test]
+fn an_unsupported_sykli_schema_is_a_gap_and_keeps_readable_warnings() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v99","base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "an unsupported schema is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("v99")),
+        "the unsupported schema is named: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is retained: {report}"
+    );
+}
+
+/// First independent review, blocking finding, fixed in the review-fix
+/// commit: the schema must be checked on the raw document before anything is
+/// decoded as v1. An unsupported version whose `base` and `branches` have
+/// another shape entirely cannot be decoded as v1 at all — its readable
+/// warnings must still survive, and its branches must not be interpreted.
+/// Verified RED against the d51f33d reader, which decoded typed-first and
+/// lost the warnings behind one "not understood" gap.
+#[cfg(unix)]
+#[test]
+fn an_unsupported_schema_with_another_shape_keeps_readable_warnings() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v99","base":{"name":"main"},"branches":{"odd":true},"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "an unsupported schema is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("v99")),
+        "the unsupported schema is named: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning survives the shape change: {report}"
+    );
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items.is_empty(),
+        "branches are not interpreted under an unknown version: {report}"
+    );
+}
+
+/// Second review round, look finding: within a v1 document, one malformed
+/// branch entry must not discard its readable siblings — the failed branch
+/// and the warning survive, and the malformed entry is its own gap. Verified
+/// RED against the 6200085 reader, whose whole-document typed decode lost
+/// every branch behind one "not understood" gap.
+#[cfg(unix)]
+#[test]
+fn a_malformed_branch_entry_keeps_its_readable_siblings() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"},{"branch":"feat/broken","proof":42}],"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "the malformed entry is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable sibling branch is retained: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("malformed")),
+        "the malformed entry is named: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is retained: {report}"
+    );
+}
+
+/// D-05 revision-2 §2 normative exit rule (ratified 2026-12-25): branch
+/// status exits 0 whenever it emits a document and reserves nonzero exits
+/// for no usable document — but a reader still retains every readable item
+/// and warning a document carries on any exit path, notes the nonzero exit
+/// as a gap, and never turns the document into an all-clear. Verified RED
+/// against the pre-D05-T reader on 2026-12-25, which discarded the document
+/// on any nonzero exit.
+#[cfg(unix)]
+#[test]
+fn a_sykli_document_on_a_nonzero_exit_is_still_read() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path_exit(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[{"branch":"main","proof":"proven"},{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+        4,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "the nonzero exit is noted as a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable failed branch on a nonzero exit is retained: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning on a nonzero exit is retained: {report}"
+    );
+    assert!(
+        gaps.iter().any(|gap| {
+            let gap = gap.as_str().unwrap_or("");
+            gap.contains("exit") || gap.contains("4")
+        }),
+        "the nonzero exit itself is noted: {report}"
+    );
+}
+
+/// D-05 §3 (ratified 2026-12-25): base present, `base: null` and base
+/// absent are three distinct states. A document that names no base at all
+/// is not a null base: it is its own gap, every readable branch item and
+/// warning is retained, and no branch is guessed to be the base and left
+/// out. Verified RED against the pre-D05-T reader on 2026-12-25, whose
+/// required `base` field failed the whole decode and lost the content.
+#[cfg(unix)]
+#[test]
+fn an_absent_base_is_distinct_and_keeps_readable_items() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "an absent base is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable failed branch is retained: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is retained: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("base")),
+        "the absent base is named as a gap: {report}"
+    );
+}
+
+// WP-00 helper self-tests (green on current code): the shared assertion
+// helpers in tests/common/mod.rs pinned against crafted inputs, so a
+// coincidental match cannot silently satisfy a leg.
+
+/// N3: the escape indicator must be within or adjacent to the hostile marker
+/// span — a coincidental indicator elsewhere on the same line does not pass,
+/// and an adjacent one does.
+#[test]
+fn wp00_helper_escape_evidence_is_span_specific() {
+    let marker = "FORGED INTENT";
+    // Coincidental backslash escape far from the marker span: not evidence.
+    let coincidental = "intent: legit first line FORGED INTENT[31m; see src\\n.rs";
+    assert!(
+        !common::marker_escape_evidence(coincidental, marker),
+        "a coincidental indicator elsewhere on the line must not count: {coincidental:?}"
+    );
+    // Adjacent indicators: within 2 characters of the span boundaries.
+    let adjacent_before = "intent: legit first line\\nFORGED INTENT[31m";
+    assert!(common::marker_escape_evidence(adjacent_before, marker));
+    let adjacent_after = "intent: legit first line FORGED INTENT\\u{1b}[31m";
+    assert!(common::marker_escape_evidence(adjacent_after, marker));
+    // No indicator at all (silent stripping/joining): not evidence.
+    let stripped = "intent: legit first line FORGED INTENT[31m";
+    assert!(!common::marker_escape_evidence(stripped, marker));
+}
+
+/// N3: notation-neutral but not lossy — `<ESC>` and `%1B` count as examples,
+/// the replacement character U+FFFD alone does not (it destroys the text),
+/// and an explicit sanitization notice naming the affected field is an
+/// alternative to an inline indicator.
+#[test]
+fn wp00_helper_escape_evidence_is_notation_neutral_but_not_lossy() {
+    let marker = "FORGED INTENT";
+    assert!(common::marker_escape_evidence(
+        "intent: x<ESC>FORGED INTENT[31m",
+        marker
+    ));
+    assert!(common::marker_escape_evidence(
+        "intent: x%1BFORGED INTENT[31m",
+        marker
+    ));
+    assert!(common::marker_escape_evidence(
+        "intent: x\u{241b}FORGED INTENT[31m",
+        marker
+    ));
+    // U+FFFD adjacent to the marker is lossy replacement, not escaping.
+    let lossy = "intent: legit first line\u{FFFD}FORGED INTENT\u{FFFD}[31m";
+    assert!(
+        !common::marker_escape_evidence(lossy, marker),
+        "U+FFFD alone must not count as safe escaping: {lossy:?}"
+    );
+    // The notice alternative: names the affected field plus escape language.
+    let notice = "session 100-1: intent contained control characters; escaped for display";
+    assert!(common::sanitization_notice(notice, &["intent", "100-1"]));
+    // A field word without escape language is not a notice.
+    let boilerplate = "A session's declared scope is intent, not evidence.";
+    assert!(!common::sanitization_notice(
+        boilerplate,
+        &["intent", "scope"]
+    ));
+}
+
+/// N4: generic words ("read", "size", "warning") never count as problem
+/// evidence; specific vocabulary does, in both text and JSON shapes.
+#[test]
+fn wp00_helper_problem_evidence_requires_specific_vocabulary() {
+    // Generic words alone, even naming the config: insufficient.
+    assert!(!common::specific_problem_evidence(
+        "failed to read repo.yaml",
+        "repo.yaml"
+    ));
+    assert!(!common::specific_problem_evidence(
+        "warning: repo.yaml",
+        "repo.yaml"
+    ));
+    assert!(!common::specific_problem_evidence(
+        "the size of repo.yaml is 2MB",
+        "repo.yaml"
+    ));
+    // Specific vocabulary naming the config on one line: sufficient.
+    assert!(common::specific_problem_evidence(
+        "error: .toimija/repo.yaml is a symlink; not followed",
+        "repo.yaml"
+    ));
+    assert!(common::specific_problem_evidence(
+        "error: repo.yaml exceeds the 1 MiB read limit",
+        "repo.yaml"
+    ));
+    // A config named on a different line than the problem: not evidence in
+    // text mode.
+    let split_lines = "error: could not load configuration\nrepository repo.yaml was skipped";
+    assert!(!common::specific_problem_evidence(split_lines, "repo.yaml"));
+    // JSON mode: `what` and `reason` may sit on separate lines.
+    let json = "{\n  \"not_read\": [\n    {\n      \"what\": \".toimija/workspace.yaml\",\n      \"reason\": \"not a regular file; not followed\"\n    }\n  ]\n}";
+    assert!(common::specific_problem_evidence(json, "workspace.yaml"));
+}
+
+/// N4: an ordinary "- role: not set" does not count as role evidence, even
+/// beside a real gap; specific unknown vocabulary tied to the affected
+/// section or the structured role field does.
+#[test]
+fn wp00_helper_role_evidence_rejects_ordinary_not_set() {
+    let ordinary = "# Toimija Workspace\n\n## Workspace\n- folder: /x\n- role: not set\n\n## Not read\n- .toimija/workspace.yaml: symlink not followed\n";
+    // The gap evidence is real…
+    assert!(common::specific_problem_evidence(
+        ordinary,
+        "workspace.yaml"
+    ));
+    // …but the ordinary role rendering is not role evidence.
+    assert!(
+        !common::role_unknown_evidence(ordinary, "workspace.yaml", Some("## Workspace")),
+        "an ordinary '- role: not set' must not satisfy the role leg"
+    );
+    // A role line with specific unknown vocabulary inside the affected
+    // section counts.
+    let explicit = "# Toimija Workspace\n\n## Workspace\n- folder: /x\n- role: unknown (workspace.yaml not read)\n\n## Not read\n- .toimija/workspace.yaml: symlink not followed\n";
+    assert!(common::role_unknown_evidence(
+        explicit,
+        "workspace.yaml",
+        Some("## Workspace")
+    ));
+    // The same unknown vocabulary outside the affected section does not.
+    let elsewhere = "# Toimija Workspace\n\n## Workspace\n- folder: /x\n- role: not set\n\n## Repositories\n- alpha\n  - role: unknown\n\n## Not read\n- .toimija/workspace.yaml: symlink not followed\n";
+    assert!(!common::role_unknown_evidence(
+        elsewhere,
+        "workspace.yaml",
+        Some("## Workspace")
+    ));
+    // JSON mode reads the structured role field.
+    assert!(common::role_unknown_evidence(
+        "{\"repo\": {\"role\": null}, \"gaps\": [\"repo.yaml: unreadable\"]}",
+        "repo.yaml",
+        None
+    ));
+    assert!(!common::role_unknown_evidence(
+        "{\"repo\": {\"role\": \"durable task contract\"}}",
+        "repo.yaml",
+        None
+    ));
+}
+
+/// A synthetic command output for helper self-tests (unix exit-status
+/// encoding: the code lives in bits 8..16 of the raw wait status).
+#[cfg(unix)]
+fn fake_output(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+/// N3: a sanitization notice covers only the field it names. Here "intent"
+/// is disclosed by notice (no inline indicator) and "scope" carries an
+/// adjacent indicator, so the emission outcome holds.
+#[cfg(unix)]
+#[test]
+fn wp00_helper_notice_covers_its_own_field() {
+    let output = fake_output(
+        0,
+        "session 100-1: intent contained control characters; escaped for display\n      intent: legit first line FORGED INTENT[31m\n      scope: scope-one\\nFORGED SCOPE\\u{1b}[32m\n",
+        "",
+    );
+    let outcome = common::assert_hostile_outcome(
+        &output,
+        &["FORGED INTENT", "FORGED SCOPE"],
+        "100-1",
+        &["intent", "scope", "100-1"],
+    );
+    assert!(matches!(outcome, common::HostileOutcome::Emitted));
+}
+
+/// N3: the same notice cannot excuse a different field stripped silently —
+/// the "scope" marker has neither an adjacent indicator nor a notice naming
+/// "scope", so no allowed outcome holds.
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "no escape indicator")]
+fn wp00_helper_notice_does_not_excuse_another_field() {
+    let output = fake_output(
+        0,
+        "session 100-1: intent contained control characters; escaped for display\n      intent: legit first line FORGED INTENT[31m\n      scope: scope-oneFORGED SCOPE[32m\n",
+        "",
+    );
+    common::assert_hostile_outcome(
+        &output,
+        &["FORGED INTENT", "FORGED SCOPE"],
+        "100-1",
+        &["intent", "scope", "100-1"],
+    );
+}
+
+/// WP-04 review finding: a DANGLING `.toimija/workspace.yaml` symlink was
+/// mistaken for no workspace at all — `workspace::find` used `is_file()`,
+/// which follows links and so misses a dangling one, and the bounded read was
+/// never called, producing no explicit gap. Discovery is now no-follow
+/// presence: the folder is a workspace, the bounded read refuses the link,
+/// and the packet names the gap with the role unknown. No target content can
+/// contribute (there is no target), and the "no workspace above it" misreport
+/// must not appear.
+#[cfg(unix)]
+#[test]
+fn a_dangling_workspace_yaml_link_is_an_explicit_gap_not_no_workspace() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let ceiling = temp.path().canonicalize().unwrap();
+    let root = ceiling.join("ws");
+    fs::create_dir_all(root.join(".toimija")).unwrap();
+    // A link whose target does not exist.
+    std::os::unix::fs::symlink(
+        ceiling.join("outside/gone.yaml"),
+        root.join(".toimija/workspace.yaml"),
+    )
+    .unwrap();
+
+    let output = enter_outside_any_repo(&ceiling, &root);
+    common::assert_config_read_is_an_explicit_gap(
+        &output,
+        "DANGLING-CANARY",
+        "workspace.yaml",
+        Some("## Workspace"),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stdout.contains("no workspace above it") && !stderr.contains("no workspace above it"),
+        "a dangling link was mistaken for no workspace: {stdout} {stderr}"
+    );
+}

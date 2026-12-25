@@ -548,3 +548,75 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// WP-00 finding T2 (desired behavior — expected red on current code):
+/// `RepoConfig::load` reads `.toimija/repo.yaml` with `fs::read_to_string`
+/// (src/config.rs), following symlinks and with no size bound, so a linked
+/// config contributes content from outside the repository to
+/// `enter --identity --json` (exit 0, the target's role in the document). A
+/// linked config must become an explicit gap or a nonzero exit and never
+/// contribute target content; the bounded read at
+/// src/workspace/relationships.rs (`symlink_metadata`, regular-file check,
+/// 1 MiB `take`) is the reference pattern. Legitimate configs staying
+/// readable is pinned by
+/// `enter_identity_prints_exactly_the_identity_document_and_touches_nothing`.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_repo_yaml_is_an_explicit_gap_and_contributes_nothing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(
+        outside.path().join("repo.yaml"),
+        "repo:\n  name: demo\n  role: SYMLINKED-ROLE\n",
+    )
+    .unwrap();
+    fs::create_dir_all(temp.path().join(".toimija")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("repo.yaml"),
+        temp.path().join(".toimija/repo.yaml"),
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["enter", "--identity", "--json"])
+        .output()
+        .unwrap();
+    // stdout is the identity JSON, so the role evidence is read from the
+    // structured `repo.role` field; no text section applies.
+    common::assert_config_read_is_an_explicit_gap(&output, "SYMLINKED-ROLE", "repo.yaml", None);
+}
+
+/// WP-00 finding T2 (desired behavior — expected red on current code): an
+/// oversize regular `.toimija/repo.yaml` (the evidence file was 2,100,264
+/// bytes, past the 1 MiB read limit) is read whole, so its content
+/// contributes to `enter --identity --json` (exit 0, `LARGE-ROLE` in the
+/// document). An oversize config must become an explicit gap or a nonzero
+/// exit and never contribute content.
+#[test]
+fn an_oversize_repo_yaml_is_an_explicit_gap_and_contributes_nothing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    fs::create_dir_all(temp.path().join(".toimija")).unwrap();
+    fs::write(
+        temp.path().join(".toimija/repo.yaml"),
+        common::padded_yaml("repo:\n  name: demo\n  role: LARGE-ROLE\n", 2_100_264),
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["enter", "--identity", "--json"])
+        .output()
+        .unwrap();
+    common::assert_config_read_is_an_explicit_gap(&output, "LARGE-ROLE", "repo.yaml", None);
+}

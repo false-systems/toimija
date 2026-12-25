@@ -970,3 +970,262 @@ fn a_session_protects_the_worktree_its_marker_is_in() {
         .collect();
     assert_eq!(names, ["gone-generated"], "{value:#}");
 }
+
+/// `sessions` in `repo` with the full `Output` returned, so a hostile-text
+/// test can evaluate the exit code and both streams itself: a read-time
+/// rejection or a partial listing (exit 4) is an allowed outcome, and the
+/// success-asserting `sessions_text` above would fail it before the test
+/// could judge it.
+fn sessions_output(repo: &Path, state: &Path) -> std::process::Output {
+    toimija_at(repo, state).arg("sessions").output().unwrap()
+}
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// listing boundary (src/sessions.rs `render_session`): a marker whose
+/// intent or scope carries a newline and a terminal escape is rendered raw,
+/// forging lines of the listing and emitting raw ESC. The allowed outcomes
+/// are explicit (see common::assert_hostile_outcome): safe emission with the
+/// hostile words visible in escaped form and the session still listed, or a
+/// documented refusal/partial exit whose error names the session or marker.
+/// Silent dropping, stripping, joining or section removal is not allowed.
+#[test]
+fn hostile_intent_and_scope_cannot_forge_the_sessions_listing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    write_marker(
+        temp.path(),
+        "100-1",
+        &marker_in(
+            "100-1",
+            "codex",
+            temp.path(),
+            "legit first line\nFORGED INTENT\x1b[31m",
+            &["scope-one\nFORGED SCOPE\x1b[32m"],
+        ),
+    );
+
+    let output = sessions_output(temp.path(), state.path());
+    common::assert_hostile_outcome(
+        &output,
+        &["FORGED INTENT", "FORGED SCOPE"],
+        "100-1",
+        &["100-1", "session.json", "marker", "intent", "scope"],
+    );
+}
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// declaration boundary (src/session.rs `declare_intent`, src/cli.rs
+/// `run_intent`): `toimija intent` accepts text with newlines and terminal
+/// escapes, exits 0, echoes it raw and stores it raw, so the next listing
+/// forges lines. Both streams of both commands are judged: the declaration
+/// may be refused with a documented code and an error naming the field, or
+/// accepted with the echo visibly escaped; the read-back listing must then
+/// show the text visibly escaped with the session still listed, or refuse
+/// at read time with a gap naming the marker. Not every failure counts as a
+/// refusal, and silent stripping or dropping never passes.
+#[test]
+fn hostile_intent_declaration_is_rejected_or_never_emitted_raw() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    write_marker(
+        temp.path(),
+        "100-1",
+        &live_marker("100-1", "legit intent", 0),
+    );
+
+    let markers = ["FORGED INTENT", "FORGED SCOPE"];
+    let names = ["intent", "scope", "100-1", "session", "marker", "line"];
+    let declared = toimija_at(temp.path(), state.path())
+        .env("TOIMIJA_SESSION", "100-1")
+        .args([
+            "intent",
+            "legit first line\nFORGED INTENT\x1b[31m",
+            "--scope",
+            "scope-one\nFORGED SCOPE\x1b[32m",
+        ])
+        .output()
+        .unwrap();
+    let outcome = common::assert_hostile_outcome(&declared, &markers, "100-1", &names);
+
+    let listing = sessions_output(temp.path(), state.path());
+    match outcome {
+        // Refused at declaration: the marker is unchanged, so the session is
+        // still listed with its previous, legitimate content.
+        common::HostileOutcome::Refused => common::assert_safe_listing(&listing, &markers, "100-1"),
+        // Accepted: the listing must carry the text visibly escaped, or
+        // refuse at read time with a gap naming the marker.
+        common::HostileOutcome::Emitted => {
+            common::assert_hostile_outcome(&listing, &markers, "100-1", &names);
+        }
+    }
+}
+
+/// WP-00 finding T1 (desired behavior — expected red on current code), the
+/// name/role boundary (src/sessions.rs `render_session` renders `name:` and
+/// `role:` raw): `label()` guards only declaration, so a hand-written marker
+/// carrying hostile name or role text reaches the listing unguarded. The
+/// same explicit outcome rules apply as for intent and scope.
+#[test]
+fn hostile_declared_name_and_role_cannot_forge_the_sessions_listing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    let mut marker: serde_json::Value = serde_json::from_str(&marker_in(
+        "100-1",
+        "codex",
+        temp.path(),
+        "legit intent",
+        &["src/a.rs"],
+    ))
+    .unwrap();
+    marker["name"] = serde_json::json!("salmon\nFORGED NAME\x1b[31m");
+    marker["role"] = serde_json::json!("reviewer\nFORGED ROLE\x1b[32m");
+    write_marker(temp.path(), "100-1", &marker.to_string());
+
+    let output = sessions_output(temp.path(), state.path());
+    common::assert_hostile_outcome(
+        &output,
+        &["FORGED NAME", "FORGED ROLE"],
+        "100-1",
+        &["100-1", "session.json", "marker", "name", "role"],
+    );
+}
+
+/// WP-00 finding T1 companion characterization (green on current code):
+/// legitimate declared text — unicode, punctuation, spaces — passes through
+/// to the listing and the JSON verbatim. An output-policy fix must keep this
+/// true: control characters and line forging are in scope, legitimate text
+/// is not.
+#[test]
+fn legitimate_intent_and_scope_text_passes_through_verbatim() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    let intent = "café → ship it: 100% \"done\"";
+    write_marker(
+        temp.path(),
+        "100-1",
+        &marker_in(
+            "100-1",
+            "codex",
+            temp.path(),
+            intent,
+            &["src/a b.rs", "docs/über.md"],
+        ),
+    );
+
+    let text = sessions_text(temp.path(), state.path());
+    assert!(text.contains(&format!("intent: {intent}\n")), "{text}");
+    assert!(text.contains("scope: src/a b.rs, docs/über.md\n"), "{text}");
+
+    let value = sessions_json_with(temp.path(), state.path());
+    let session = &value["sessions"][0];
+    assert_eq!(session["intent"], intent);
+    assert_eq!(session["scope"][0], "src/a b.rs");
+    assert_eq!(session["scope"][1], "docs/über.md");
+}
+
+/// WP-04 review finding (the bidi/format blind spot): `char::is_control`
+/// covers only Cc, so bidi controls (U+202E, U+2066, …) and invisible spacers
+/// (U+00AD, U+200B, U+FEFF) used to reach the listing raw on both streams,
+/// reordering or concealing what a reader sees. They must now be visible,
+/// non-lossy escapes — the words stay readable, the session stays listed —
+/// on stdout and stderr alike. The oracle in tests/common/mod.rs mirrors the
+/// escape set in src/path_codec.rs.
+#[test]
+fn hostile_bidi_and_invisible_text_cannot_reorder_the_sessions_listing() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    let mut marker: serde_json::Value = serde_json::from_str(&marker_in(
+        "100-1",
+        "codex",
+        temp.path(),
+        "legit\u{202E}FORGED INTENT\u{2066}end\u{00AD}",
+        &["scope-one\u{200F}FORGED SCOPE\u{200B}"],
+    ))
+    .unwrap();
+    marker["name"] = serde_json::json!("salmon\u{202A}FORGED NAME\u{202C}");
+    marker["role"] = serde_json::json!("reviewer\u{2067}FORGED ROLE\u{2069}\u{FEFF}");
+    write_marker(temp.path(), "100-1", &marker.to_string());
+
+    let output = sessions_output(temp.path(), state.path());
+    common::assert_hostile_outcome(
+        &output,
+        &[
+            "FORGED INTENT",
+            "FORGED SCOPE",
+            "FORGED NAME",
+            "FORGED ROLE",
+        ],
+        "100-1",
+        &[
+            "100-1",
+            "session.json",
+            "marker",
+            "intent",
+            "scope",
+            "name",
+            "role",
+        ],
+    );
+    // The escape indicators are the visible `\u{…}` forms, adjacent to the
+    // hostile words — asserted span-specifically by the outcome helper.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\\u{202e}"), "{stdout}");
+    assert!(stdout.contains("\\u{2066}"), "{stdout}");
+}
+
+/// WP-04 review companion pin: legitimate Unicode — including the documented
+/// ZWJ exception (emoji ligatures) — passes through verbatim, and legitimate
+/// multiline text keeps every line as a visible `\n` escape rather than being
+/// dropped or joined. The JSON carries the declared text whole, as before.
+#[test]
+fn legitimate_unicode_and_multiline_text_pass_through_safely() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    let intent = "café → ship 👨\u{200D}👩\u{200D}👧\nsecond line über 中文";
+    write_marker(
+        temp.path(),
+        "100-1",
+        &marker_in("100-1", "codex", temp.path(), intent, &["docs/über.md"]),
+    );
+
+    let output = sessions_output(temp.path(), state.path());
+    // Both streams safe under the same oracle the hostile tests use (ZWJ is
+    // the documented pass-through exception, not a raw-unsafe character).
+    common::assert_safe_output(&output, &[]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    // Unicode verbatim, the newline a visible `\n`, every line kept.
+    assert!(
+        text.contains("intent: café → ship 👨\u{200D}👩\u{200D}👧\\nsecond line über 中文\n"),
+        "{text}"
+    );
+    assert!(text.contains("scope: docs/über.md\n"), "{text}");
+
+    // The JSON contract is unchanged: the declared text whole, verbatim.
+    let value = sessions_json_with(temp.path(), state.path());
+    assert_eq!(value["sessions"][0]["intent"], intent);
+    assert_eq!(value["sessions"][0]["scope"][0], "docs/über.md");
+}

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -101,20 +100,24 @@ impl Default for ContextSection {
 impl RepoConfig {
     pub fn load(repo_root: &Path) -> Result<Self, ToimijaError> {
         let path = repo_root.join(CONFIG_PATH);
-        let text = fs::read_to_string(&path).map_err(|source| {
-            if source.kind() == std::io::ErrorKind::NotFound {
+        // Bounded and no-follow ([`crate::bounded`]): a symlinked or oversize
+        // repo.yaml is refused with the reason named, never followed out of
+        // the repository or read whole. An absent file stays `MissingConfig`;
+        // a refused one is a read failure, as any other unreadable config is.
+        let text = crate::bounded::read(&path).map_err(|reason| {
+            if reason.kind() == std::io::ErrorKind::NotFound {
                 ToimijaError::MissingConfig
             } else {
                 ToimijaError::ReadConfig {
                     path: path.clone(),
-                    source,
+                    reason,
                 }
             }
         })?;
         let config: Self =
-            serde_yaml::from_str(&text).map_err(|source| ToimijaError::InvalidConfig {
+            serde_yaml::from_str(&text).map_err(|reason| ToimijaError::InvalidConfig {
                 path: path.clone(),
-                source,
+                reason,
             })?;
         config.validate_agents(&path)?;
         config.validate_gate(&path)?;
@@ -322,5 +325,48 @@ mod tests {
 
         let error = RepoConfig::load(temp.path()).unwrap_err();
         assert!(matches!(error, ToimijaError::InvalidConfig { .. }));
+    }
+
+    /// WP-04 review finding: the config error's reason must appear exactly
+    /// once when printed as main prints it (anyhow's `{:#}` chain). A field
+    /// named `source` is both embedded in thiserror's display and walked as
+    /// the chain link, which doubled the reason; it is embedded once now.
+    #[test]
+    fn a_config_error_names_its_reason_exactly_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".toimija");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("repo.yaml"), "repo: [").unwrap();
+        let error = RepoConfig::load(temp.path()).unwrap_err();
+        let printed = format!(
+            "{:#}",
+            anyhow::Error::new(error).context("failed to build context packet")
+        );
+        assert!(printed.contains("repo.yaml"), "{printed}");
+        assert_eq!(
+            printed.matches("invalid type").count(),
+            1,
+            "the parse reason is doubled: {printed}"
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("repo.yaml"), "repo:\n  name: demo\n").unwrap();
+            std::fs::remove_file(dir.join("repo.yaml")).unwrap();
+            std::os::unix::fs::symlink(outside.path().join("repo.yaml"), dir.join("repo.yaml"))
+                .unwrap();
+            let error = RepoConfig::load(temp.path()).unwrap_err();
+            let printed = format!(
+                "{:#}",
+                anyhow::Error::new(error).context("failed to build context packet")
+            );
+            assert!(printed.contains("repo.yaml"), "{printed}");
+            assert_eq!(
+                printed.matches("not a regular file").count(),
+                1,
+                "the refusal reason is doubled: {printed}"
+            );
+        }
     }
 }

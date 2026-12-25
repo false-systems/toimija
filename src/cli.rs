@@ -1601,7 +1601,14 @@ fn render_run_summary(
 
     match &consumption.intent {
         Some((intent, source)) => {
-            let _ = writeln!(out, "  intent:    \"{intent}\" ({source})");
+            // Declared text, escaped like every other human-facing reading:
+            // the summary is stderr-bound output too, and a hostile intent
+            // must not forge a line or emit a raw escape or bidi control here.
+            let _ = writeln!(
+                out,
+                "  intent:    \"{}\" ({source})",
+                crate::path_codec::escape_text(intent)
+            );
         }
         None => {
             let _ = writeln!(out, "  intent:    not given");
@@ -1654,10 +1661,10 @@ fn workspace_of(
             let common = found.common_dir?.canonicalize().ok()?;
             let main = (common.file_name()? == ".git").then(|| common.parent())??;
             let above = main.parent()?;
-            above
-                .join(workspace::WORKSPACE_PATH)
-                .is_file()
-                .then(|| above.to_path_buf())
+            // Presence without following links, as `workspace::find`: a
+            // linked workspace file is found and reported as a gap, never
+            // mistaken for no workspace.
+            workspace::has_workspace_file(above).then(|| above.to_path_buf())
         }
         Err(_) => workspace::find(cwd),
     }
@@ -1897,19 +1904,32 @@ fn run_intent(args: IntentArgs) -> Result<()> {
         eprintln!("toimija: work title not saved: {err:#}");
     }
     info!(event = "toimija.session.intent_declared", session = %marker.id);
+    // The echo is human-facing output too: declared text is escaped
+    // ([`crate::path_codec::escape_text`]), so accepting a multiline intent
+    // never forges a line or emits a raw terminal escape. The marker keeps
+    // the text whole; every reading of it escapes the same way.
+    let escape = crate::path_codec::escape_text;
     println!(
         "session {}: intent — {}",
         marker.id,
-        marker.intent.as_deref().unwrap_or("unknown")
+        escape(marker.intent.as_deref().unwrap_or("unknown"))
     );
     if let Some(name) = &marker.name {
-        println!("  name: {name}");
+        println!("  name: {}", escape(name));
     }
     if let Some(role) = &marker.role {
-        println!("  role: {role}");
+        println!("  role: {}", escape(role));
     }
     if !marker.scope.is_empty() {
-        println!("  scope: {}", marker.scope.join(", "));
+        println!(
+            "  scope: {}",
+            marker
+                .scope
+                .iter()
+                .map(|path| escape(path))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     Ok(())
 }
@@ -1990,10 +2010,14 @@ fn run_handovers(args: HandoversArgs) -> Result<i32> {
         }
         for entry in &report.handovers {
             let when = work::utc_minute(entry.written_at);
+            // Branch and first line come from a hand-writable handover file:
+            // escaped, so neither forges a line nor emits a raw escape.
+            let branch = crate::path_codec::escape_text(&entry.branch);
+            let first_line = crate::path_codec::escape_text(&entry.first_line);
             if entry.first_line.is_empty() {
-                println!("{}  {when}", entry.branch);
+                println!("{branch}  {when}");
             } else {
-                println!("{}  {when}  {}", entry.branch, entry.first_line);
+                println!("{branch}  {when}  {first_line}");
             }
         }
         for reason in &report.unreadable {

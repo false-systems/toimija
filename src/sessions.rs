@@ -1202,6 +1202,11 @@ pub fn render_text(report: &SessionsReport, empty: &str) -> String {
 
 /// One session's lines under `indent`: its agent and id, then where it
 /// works, why, what it declared, and when it started and was last seen.
+/// Everything the marker declares is rendered escaped ([`escape_text`]):
+/// a hand-written marker's text stays visible but can neither forge a line
+/// nor carry a terminal escape into the listing.
+///
+/// [`escape_text`]: crate::path_codec::escape_text
 fn render_session(
     out: &mut String,
     view: &SessionView,
@@ -1211,29 +1216,38 @@ fn render_session(
     with_branch: bool,
 ) {
     let m = &view.marker;
-    out.push_str(&format!("{indent}{}  {}\n", view.agent_label(), m.id));
+    let escape = crate::path_codec::escape_text;
+    out.push_str(&format!(
+        "{indent}{}  {}\n",
+        escape(view.agent_label()),
+        escape(&m.id)
+    ));
     // As declared, and only where declared: no line is no claim.
     if let Some(name) = &m.name {
-        out.push_str(&format!("{indent}  name: {name}\n"));
+        out.push_str(&format!("{indent}  name: {}\n", escape(name)));
     }
     if let Some(role) = &m.role {
-        out.push_str(&format!("{indent}  role: {role}\n"));
+        out.push_str(&format!("{indent}  role: {}\n", escape(role)));
     }
     if with_branch {
         out.push_str(&format!(
             "{indent}  branch: {}\n",
-            m.branch.as_deref().unwrap_or("unknown")
+            escape(m.branch.as_deref().unwrap_or("unknown"))
         ));
     }
-    out.push_str(&format!("{indent}  {place}: {}\n", m.worktree));
+    out.push_str(&format!("{indent}  {place}: {}\n", escape(&m.worktree)));
     out.push_str(&format!(
         "{indent}  intent: {}\n",
-        m.intent.as_deref().unwrap_or("unknown")
+        escape(m.intent.as_deref().unwrap_or("unknown"))
     ));
     let scope = if m.scope.is_empty() {
         "unknown".to_string()
     } else {
-        m.scope.join(", ")
+        m.scope
+            .iter()
+            .map(|path| escape(path))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     out.push_str(&format!("{indent}  scope: {scope}\n"));
     out.push_str(&format!(
