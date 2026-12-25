@@ -1399,6 +1399,14 @@ fn hostile_folder_session_intent_cannot_forge_the_workspace_packet() {
 /// to the command.
 #[cfg(unix)]
 fn stubbed_tool_path(repo: &Path, sykli_status: &str) -> std::ffi::OsString {
+    stubbed_tool_path_exit(repo, sykli_status, 0)
+}
+
+/// As [`stubbed_tool_path`], with the sykli stub answering `status --json`
+/// with the given document and then exiting with the given code: a producer
+/// that emits a document on a nonzero exit, which the reader must still read.
+#[cfg(unix)]
+fn stubbed_tool_path_exit(repo: &Path, sykli_status: &str, code: i32) -> std::ffi::OsString {
     use std::os::unix::fs::PermissionsExt;
     let bin = repo.join("stub-bin");
     fs::create_dir_all(&bin).unwrap();
@@ -1414,7 +1422,12 @@ fn stubbed_tool_path(repo: &Path, sykli_status: &str) -> std::ffi::OsString {
         ("sykli", sykli_status),
     ] {
         let script = bin.join(name);
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s' '{body}'\n")).unwrap();
+        let exit = if name == "sykli" && code != 0 {
+            format!("\nexit {code}")
+        } else {
+            String::new()
+        };
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s' '{body}'{exit}\n")).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let old = std::env::var_os("PATH").unwrap_or_default();
@@ -1446,14 +1459,14 @@ fn pending_command(repo: &Path, path: &std::ffi::OsStr, args: &[&str]) -> std::p
         .unwrap()
 }
 
-/// WP-00 finding T3 (desired behavior — expected red on current code): a
+/// WP-00 finding T3, ratified by the D-05 §9 disposition (2026-12-25): a
 /// representative valid `sykli-branch-status.v1` whose one non-base branch
-/// carries `proof: "pending"`, with empty complete ohjaa and vessa reports,
-/// currently makes `pending --json` exit 0 with `items: []`, `gaps: []` and
-/// text "Nothing is waiting on you." (src/pending.rs `sykli_from` maps
-/// `Some("pending")` to nothing). A pending proof must be visible as an
-/// advisory item; a complete report may still exit 0 — no exit 4 and no
-/// human-approval gate is required.
+/// carries `proof: "pending"`, with empty complete ohjaa and vessa reports.
+/// A pending proof is visible as an advisory item, and a complete report
+/// with only advisory items exits 0 — no exit 4, no human-approval gate.
+/// The exit code is pinned here, at the CLI layer where `run_pending`
+/// computes it. Verified RED against the pre-D05-T reader on 2026-12-25,
+/// which mapped `Some("pending")` to nothing and reported a quiet day.
 #[cfg(unix)]
 #[test]
 fn a_pending_sykli_proof_is_visible_as_an_advisory_item() {
@@ -1470,10 +1483,10 @@ fn a_pending_sykli_proof_is_visible_as_an_advisory_item() {
     );
 
     let output = pending_command(&repo, &path, &["pending", "--json"]);
-    assert!(
-        matches!(output.status.code(), Some(0 | 4)),
-        "unexpected exit {:?}: {}",
+    assert_eq!(
         output.status.code(),
+        Some(0),
+        "a complete report with only advisory items exits 0: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let report: serde_json::Value =
@@ -1494,20 +1507,16 @@ fn a_pending_sykli_proof_is_visible_as_an_advisory_item() {
     );
 }
 
-/// WP-00 finding T4 (desired behavior — expected red on current code): a
-/// representative valid document with `base: null`, one failed branch and
-/// one warning currently exits 4 but decodes nothing — `items: []` and only
-/// the gap "sykli status was not understood: invalid type: null, expected
-/// struct SykliBase" (src/pending.rs `SykliStatus.base` is required), so the
-/// readable failed branch and warning are lost. Readable items and warnings
-/// must be retained and the partial coverage reported as a nonempty gap list;
-/// exit 4 is appropriate for the gap. The gap's wording and shape are
-/// decision D-05, still open, so this test deliberately pins no vocabulary —
-/// the ignored characterization `wp00_d05_a_null_base_fails_the_whole_decode_today`
-/// pins today's all-or-nothing decode instead. Per-leg status on current
-/// code: the exit-code leg and the nonempty-gap leg are GREEN today, while
-/// the item-retention and warning-retention legs are the RED regression
-/// signal.
+/// WP-00 finding T4 / COV-001, ratified by the D-05 §9 disposition
+/// (2026-12-25): a representative valid document with `base: null`, one
+/// failed branch and one warning. The readable failed branch and warning are
+/// retained, the unknown base is an explicit gap, and the partial coverage
+/// exits 4. Verified RED against the pre-D05-T reader on 2026-12-25, whose
+/// required `base` field failed the whole decode and lost the readable
+/// content behind one gap (the ignored characterization
+/// `wp00_d05_a_null_base_fails_the_whole_decode_today` pinned that
+/// all-or-nothing decode; it is rewritten to the ratified behavior with
+/// D05-T).
 #[cfg(unix)]
 #[test]
 fn a_null_base_keeps_readable_items_and_warnings_with_explicit_partial_coverage() {
@@ -1524,9 +1533,8 @@ fn a_null_base_keeps_readable_items_and_warnings_with_explicit_partial_coverage(
     );
 
     let output = pending_command(&repo, &path, &["pending", "--json"]);
-    // Leg 1, exit code — GREEN today: the wholesale decode failure already
-    // exits 4, the documented partial code, which remains appropriate for
-    // the gap.
+    // Leg 1, exit code: the unknown base is a gap, and partial coverage
+    // exits 4, the documented partial code.
     assert_eq!(
         output.status.code(),
         Some(4),
@@ -1537,8 +1545,8 @@ fn a_null_base_keeps_readable_items_and_warnings_with_explicit_partial_coverage(
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
     let items = report["items"].as_array().expect("items array");
-    // Leg 2, item retention — RED today: `items` is [] because the whole
-    // document fails to decode.
+    // Leg 2, item retention: the readable failed branch survives; with the
+    // base unknown no branch is guessed to be the base and left out.
     assert!(
         items
             .iter()
@@ -1546,22 +1554,161 @@ fn a_null_base_keeps_readable_items_and_warnings_with_explicit_partial_coverage(
         "the readable failed branch is lost: {report}"
     );
     let gaps = report["gaps"].as_array().expect("gaps array");
-    // Leg 3, warning retention — RED today: the warning is lost with the
-    // decode.
+    // Leg 3, warning retention: the warning survives the decode.
     assert!(
         gaps.iter()
             .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
         "the readable warning is lost: {report}"
     );
-    // Leg 4, explicit partial coverage — GREEN today: the gap list is
-    // nonempty. Its wording and shape are decision D-05 (open) and are
-    // deliberately NOT pinned here; the ignored characterization test
-    // `wp00_d05_a_null_base_fails_the_whole_decode_today` pins today's
-    // all-or-nothing decode instead. Legs 2 and 3 above are the red
-    // regression signal.
+    // Leg 4, explicit partial coverage: the gap list is nonempty and names
+    // the unknown base (the vocabulary is ratified with D-05 §9).
     assert!(
-        !gaps.is_empty(),
-        "partial coverage must be reported as a nonempty gap list: {report}"
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("base")),
+        "the unknown base is named as a gap: {report}"
+    );
+}
+
+/// D-05 COV-006 (ratified 2026-12-25): a branch document whose `schema` is
+/// not `sykli-branch-status.v1` is an unsupported version — a gap, never an
+/// empty success — while its readable warnings are retained. Verified RED
+/// against the pre-D05-T reader on 2026-12-25, which ignored the schema
+/// field and interpreted the branches as v1 with no gap.
+#[cfg(unix)]
+#[test]
+fn an_unsupported_sykli_schema_is_a_gap_and_keeps_readable_warnings() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v99","base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "an unsupported schema is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("v99")),
+        "the unsupported schema is named: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is retained: {report}"
+    );
+}
+
+/// D-05 revision-2 §2 normative exit rule (ratified 2026-12-25): branch
+/// status exits 0 whenever it emits a document and reserves nonzero exits
+/// for no usable document — but a reader still retains every readable item
+/// and warning a document carries on any exit path, notes the nonzero exit
+/// as a gap, and never turns the document into an all-clear. Verified RED
+/// against the pre-D05-T reader on 2026-12-25, which discarded the document
+/// on any nonzero exit.
+#[cfg(unix)]
+#[test]
+fn a_sykli_document_on_a_nonzero_exit_is_still_read() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path_exit(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[{"branch":"main","proof":"proven"},{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+        4,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "the nonzero exit is noted as a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable failed branch on a nonzero exit is retained: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning on a nonzero exit is retained: {report}"
+    );
+    assert!(
+        gaps.iter().any(|gap| {
+            let gap = gap.as_str().unwrap_or("");
+            gap.contains("exit") || gap.contains("4")
+        }),
+        "the nonzero exit itself is noted: {report}"
+    );
+}
+
+/// D-05 §3 (ratified 2026-12-25): base present, `base: null` and base
+/// absent are three distinct states. A document that names no base at all
+/// is not a null base: it is its own gap, every readable branch item and
+/// warning is retained, and no branch is guessed to be the base and left
+/// out. Verified RED against the pre-D05-T reader on 2026-12-25, whose
+/// required `base` field failed the whole decode and lost the content.
+#[cfg(unix)]
+#[test]
+fn an_absent_base_is_distinct_and_keeps_readable_items() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "an absent base is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable failed branch is retained: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is retained: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("base")),
+        "the absent base is named as a gap: {report}"
     );
 }
 

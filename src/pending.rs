@@ -239,15 +239,43 @@ fn read_ohjaa(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>)
 }
 
 /// The branches of `sykli status --json` that carry no usable proof, read as
-/// a program. The base branch is left out: it is landed, and its proof is not
-/// pending work.
+/// a program. The base branch is left out only when the document names one:
+/// it is landed, and its proof is not pending work.
 #[derive(Debug, Deserialize)]
 struct SykliStatus {
-    base: SykliBase,
+    /// The document's version. Only `sykli-branch-status.v1` is read; any
+    /// other version, or none, is a gap with the readable warnings kept.
+    #[serde(default)]
+    schema: Option<String>,
+    #[serde(default, deserialize_with = "de_base")]
+    base: BaseField,
     #[serde(default)]
     branches: Vec<SykliBranch>,
     #[serde(default)]
     warnings: Vec<String>,
+}
+
+/// The base of a branch-status document in its three distinct states:
+/// present, null, and absent. Missing and null are not collapsed.
+#[derive(Debug, Default)]
+enum BaseField {
+    Present(SykliBase),
+    Null,
+    #[default]
+    Absent,
+}
+
+/// Deserialize the base field when it is present: an object is a present
+/// base, null is a null base. When the field is absent serde uses the
+/// default above, so an absent base stays distinct from a null one.
+fn de_base<'de, D>(deserializer: D) -> Result<BaseField, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<SykliBase>::deserialize(deserializer)? {
+        Some(base) => BaseField::Present(base),
+        None => BaseField::Null,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -265,46 +293,81 @@ struct SykliBranch {
 /// Turn sykli's report into items and gaps. Pure, so a test can feed it
 /// sykli's words without an installed sykli.
 fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
+    // The document's version is checked, not assumed: serde's tolerance of
+    // unknown fields is not version negotiation. An unsupported or unnamed
+    // version is a gap; its readable warnings are kept, but its branches are
+    // not interpreted under a version this reader does not know.
+    match status.schema.as_deref() {
+        Some("sykli-branch-status.v1") => {}
+        Some(other) => {
+            gaps.push(format!(
+                "sykli: unsupported status schema {other:?}; only sykli-branch-status.v1 is read, readable warnings kept"
+            ));
+            gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
+            return;
+        }
+        None => {
+            gaps.push(
+                "sykli: the status document names no schema; only sykli-branch-status.v1 is read, readable warnings kept"
+                    .to_string(),
+            );
+            gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
+            return;
+        }
+    }
     gaps.extend(status.warnings.iter().map(|w| format!("sykli: {w}")));
+    // The base is left out only when the document names one. A null or an
+    // absent base is its own gap, and no branch is guessed to be the base.
+    let base = match &status.base {
+        BaseField::Present(base) => Some(base.branch.as_str()),
+        BaseField::Null => {
+            gaps.push(
+                "sykli: the base is null, so it is unknown and no branch is left out as the base"
+                    .to_string(),
+            );
+            None
+        }
+        BaseField::Absent => {
+            gaps.push(
+                "sykli: the document names no base, so no branch is left out as the base"
+                    .to_string(),
+            );
+            None
+        }
+    };
     for branch in status.branches {
-        if branch.branch == status.base.branch {
+        if Some(branch.branch.as_str()) == base {
             continue;
         }
+        let item = |what: &str| PendingItem {
+            source: "sykli".to_string(),
+            kind: "proof".to_string(),
+            what: what.to_string(),
+            where_: branch.branch.clone(),
+        };
         match branch.proof.as_deref() {
-            Some("partial") => items.push(PendingItem {
-                source: "sykli".into(),
-                kind: "proof".into(),
-                what: "only selected tasks ran".into(),
-                where_: branch.branch,
-            }),
-            Some("failed") => items.push(PendingItem {
-                source: "sykli".to_string(),
-                kind: "proof".to_string(),
-                what: "the gate failed".to_string(),
-                where_: branch.branch,
-            }),
-            Some("conflict") => items.push(PendingItem {
-                source: "sykli".to_string(),
-                kind: "proof".to_string(),
-                what: "the receipts conflict".to_string(),
-                where_: branch.branch,
-            }),
-            Some("stale") => items.push(PendingItem {
-                source: "sykli".to_string(),
-                kind: "proof".to_string(),
-                what: "proof is stale".to_string(),
-                where_: branch.branch,
-            }),
-            None | Some("none") => items.push(PendingItem {
-                source: "sykli".to_string(),
-                kind: "proof".to_string(),
-                what: "no proof".to_string(),
-                where_: branch.branch,
-            }),
-            // Cannot tell whether it is proven: a gap, never a quiet "none".
-            Some("proven" | "pending") => {}
+            // Advisory items: visible, and not automatic report gaps.
+            Some("pending") => items.push(item("proof pending")),
+            // The branch document carries no coverage or gap data behind the
+            // token, so the ratified reason-unknown text is used rather than
+            // an invented reason.
+            Some("partial") => items.push(item("partial proof; reason unknown")),
+            Some("stale") => items.push(item("proof is stale")),
+            Some("failed") => items.push(item("the gate failed")),
+            Some("conflict") => items.push(item("the receipts conflict")),
+            Some("none") => items.push(item("no proof")),
+            // Proven needs no item; the legacy v1 token `passed` maps to it.
+            Some("proven" | "passed") => {}
+            // `unknown` and any unrecognized token: a gap, never proof and
+            // never a quiet "no proof".
             Some(_) => gaps.push(format!(
                 "sykli: cannot tell whether {} is proven",
+                branch.branch
+            )),
+            // No proof token at all is not the `none` token: the document
+            // did not say, so it is a gap, not a "no proof" item.
+            None => gaps.push(format!(
+                "sykli: {} carries no proof token, so whether it is proven is unknown",
                 branch.branch
             )),
         }
@@ -313,11 +376,32 @@ fn sykli_from(status: SykliStatus, items: &mut Vec<PendingItem>, gaps: &mut Vec<
 
 fn read_sykli(root: &Path, items: &mut Vec<PendingItem>, gaps: &mut Vec<String>) {
     match run_tool("sykli", &["status", "--json"], root) {
-        Ok((0, out)) => match serde_json::from_str::<SykliStatus>(&out) {
-            Ok(status) => sykli_from(status, items, gaps),
-            Err(error) => gaps.push(format!("sykli status was not understood: {error}")),
+        Ok((code, out)) => match serde_json::from_str::<SykliStatus>(&out) {
+            Ok(status) => {
+                // A document is read on every exit path. Branch status exits
+                // 0 whenever it emits one and reserves nonzero exits for no
+                // usable document — but if a document arrives on a nonzero
+                // exit anyway, its readable content is kept and the exit is
+                // noted as a gap, never turned into an all-clear.
+                if code != 0 {
+                    gaps.push(format!(
+                        "sykli status exited {code} with a document; its readable content is kept"
+                    ));
+                }
+                sykli_from(status, items, gaps);
+            }
+            Err(error) => {
+                if out.trim().is_empty() {
+                    gaps.push(format!(
+                        "sykli status failed (exit {code}) with no document"
+                    ));
+                } else {
+                    gaps.push(format!(
+                        "sykli status was not understood (exit {code}): {error}"
+                    ));
+                }
+            }
         },
-        Ok((code, _)) => gaps.push(format!("sykli status failed (exit {code})")),
         Err(reason) => gaps.push(format!("sykli: {reason}")),
     }
 }
@@ -534,13 +618,14 @@ mod tests {
     #[test]
     fn syklis_proof_kinds_are_split_into_items_and_gaps() {
         let status = SykliStatus {
-            base: SykliBase {
+            schema: Some("sykli-branch-status.v1".to_string()),
+            base: BaseField::Present(SykliBase {
                 branch: "main".to_string(),
-            },
+            }),
             branches: vec![
                 SykliBranch {
                     branch: "main".to_string(),
-                    proof: Some("none".to_string()),
+                    proof: Some("proven".to_string()),
                 },
                 SykliBranch {
                     branch: "feat/a".to_string(),
@@ -570,6 +655,22 @@ mod tests {
                     branch: "feat/g".into(),
                     proof: Some("new-verdict".into()),
                 },
+                SykliBranch {
+                    branch: "feat/h".into(),
+                    proof: Some("pending".into()),
+                },
+                SykliBranch {
+                    branch: "feat/i".into(),
+                    proof: Some("passed".into()),
+                },
+                SykliBranch {
+                    branch: "feat/j".into(),
+                    proof: Some("stale".into()),
+                },
+                SykliBranch {
+                    branch: "feat/k".into(),
+                    proof: Some("none".into()),
+                },
             ],
             warnings: vec!["feat/d: cannot say".to_string()],
         };
@@ -583,34 +684,75 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                ("feat/a", "no proof"),
                 ("feat/b", "the gate failed"),
                 ("feat/c", "the receipts conflict"),
-                ("feat/f", "only selected tasks ran"),
+                ("feat/f", "partial proof; reason unknown"),
+                ("feat/h", "proof pending"),
+                ("feat/j", "proof is stale"),
+                ("feat/k", "no proof"),
             ]
         );
-        // main is left out, a proven branch is left out, and `unknown` is a
-        // gap rather than "no proof".
+        // main is left out as the named base; proven branches and the legacy
+        // `passed` token need no item; `unknown`, unrecognized tokens and a
+        // missing proof token are gaps, never "no proof" items.
         assert_eq!(
             gaps,
             vec![
                 "sykli: feat/d: cannot say".to_string(),
+                "sykli: feat/a carries no proof token, so whether it is proven is unknown"
+                    .to_string(),
                 "sykli: cannot tell whether feat/d is proven".to_string(),
                 "sykli: cannot tell whether feat/g is proven".to_string(),
             ]
         );
     }
 
-    /// WP-00 finding T3 (desired behavior — expected red on current code):
-    /// `Some("pending")` maps to nothing here, so a branch whose gate is
-    /// still running is invisible and `pending` reports a quiet day. A
-    /// pending proof must surface as an advisory item. The end-to-end shape
-    /// (stubbed tools, exit code, text) is pinned by the WP-00 T3 CLI test
-    /// in tests/cli_enter.rs.
+    /// D-05 §3 (ratified 2026-12-25): an unsupported or unnamed schema is a
+    /// gap, never an empty success; the readable warnings are kept, and the
+    /// branches are not interpreted under a version this reader does not
+    /// know.
+    #[test]
+    fn an_unsupported_or_unnamed_schema_is_a_gap_and_keeps_readable_warnings() {
+        for (document, named) in [
+            (
+                r#"{"schema":"sykli-branch-status.v99","base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+                "v99",
+            ),
+            (
+                r#"{"base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#,
+                "schema",
+            ),
+        ] {
+            let status: SykliStatus = serde_json::from_str(document).unwrap();
+            let mut items = Vec::new();
+            let mut gaps = Vec::new();
+            sykli_from(status, &mut items, &mut gaps);
+            assert!(
+                items.is_empty(),
+                "branches are not interpreted under an unknown version: {items:?}"
+            );
+            assert!(
+                gaps.iter().any(|gap| gap.contains(named)),
+                "the version problem is named: {gaps:?}"
+            );
+            assert!(
+                gaps.iter().any(|gap| gap.contains("gate red")),
+                "the readable warning is kept: {gaps:?}"
+            );
+        }
+    }
+
+    /// WP-00 finding T3, ratified by the D-05 §9 disposition (2026-12-25):
+    /// `Some("pending")` maps to an advisory item, so a branch whose gate is
+    /// still running is visible and `pending` never reports a quiet day over
+    /// it. Verified RED against the pre-D05-T reader on 2026-12-25. The
+    /// end-to-end shape (stubbed tools, exit code, text) is pinned by the
+    /// CLI test `a_pending_sykli_proof_is_visible_as_an_advisory_item` in
+    /// tests/cli_enter.rs.
     #[test]
     fn a_pending_proof_is_visible_as_an_advisory_item() {
         let status: SykliStatus = serde_json::from_str(
-            r#"{"base":{"branch":"main"},"branches":[
+            r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[
                 {"branch":"main","proof":"proven"},
                 {"branch":"feat/pending","proof":"pending"}
             ]}"#,
@@ -627,29 +769,56 @@ mod tests {
         );
     }
 
-    /// WP-00 finding T4 / decision D-05 (characterization, ignored until the
-    /// owner ratifies the exact schema rollout): today a sykli status whose
-    /// `base` is null fails the whole `SykliStatus` decode, so every
-    /// readable branch and warning is lost behind one gap. What is decided
-    /// (pinned by the WP-00 T4 CLI test in tests/cli_enter.rs): readable
-    /// items and warnings are retained, the gap list is nonempty, exit 4.
-    /// What is not decided (D-05): the exact shape of that report, including
-    /// the gap's wording — the desired-behavior test deliberately pins no
-    /// vocabulary, and this characterization pins today's all-or-nothing
-    /// decode instead. D-05 must also settle the producer proof-token
-    /// enumeration and the consumer mapping across tools, not only this
-    /// consumer: Toimija treats `partial` and `stale` as items while Leon
-    /// maps unrecognized tokens to "proof unavailable", and `pending` is
-    /// dropped by Toimija (finding T3) but shown by Leon. This test must be
-    /// revisited when D-05 lands.
+    /// WP-00 finding T4 / D-05 §3, ratified 2026-12-25: a null base no
+    /// longer fails the whole decode. It decodes as its own state, distinct
+    /// from a present and an absent base, and the readable branches and
+    /// warnings survive with the unknown base named as a gap. This replaces
+    /// the ignored characterization
+    /// `wp00_d05_a_null_base_fails_the_whole_decode_today`, which pinned the
+    /// pre-D05-T all-or-nothing decode; the CLI vector
+    /// `a_null_base_keeps_readable_items_and_warnings_with_explicit_partial_coverage`
+    /// was verified RED against that reader on 2026-12-25.
     #[test]
-    #[ignore = "D-05: exact schema rollout for a null base is an open owner decision"]
-    fn wp00_d05_a_null_base_fails_the_whole_decode_today() {
+    fn a_null_base_decodes_as_its_own_state_and_keeps_readable_content() {
         let document = r#"{"schema":"sykli-branch-status.v1","base":null,"branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#;
-        let decoded = serde_json::from_str::<SykliStatus>(document);
+        let status: SykliStatus = serde_json::from_str(document).expect("a null base decodes");
+        assert!(matches!(status.base, BaseField::Null));
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        sykli_from(status, &mut items, &mut gaps);
         assert!(
-            decoded.is_err(),
-            "today a null base fails the whole decode; D-05 may change this: {decoded:?}"
+            items.iter().any(|item| item.where_ == "feat/failed"),
+            "the readable failed branch is retained: {items:?}"
+        );
+        assert!(
+            gaps.iter().any(|gap| gap.contains("gate red")),
+            "the readable warning is retained: {gaps:?}"
+        );
+        assert!(
+            gaps.iter().any(|gap| gap.contains("base")),
+            "the unknown base is named as a gap: {gaps:?}"
+        );
+    }
+
+    /// D-05 §3 (ratified 2026-12-25): an absent base is its own state,
+    /// distinct from a null base — the document simply names no base — and
+    /// the readable content is retained with no branch guessed to be the
+    /// base and left out.
+    #[test]
+    fn an_absent_base_decodes_as_its_own_state_and_keeps_readable_content() {
+        let document = r#"{"schema":"sykli-branch-status.v1","branches":[{"branch":"feat/failed","proof":"failed"}],"warnings":["feat/failed: gate red"]}"#;
+        let status: SykliStatus = serde_json::from_str(document).expect("an absent base decodes");
+        assert!(matches!(status.base, BaseField::Absent));
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        sykli_from(status, &mut items, &mut gaps);
+        assert!(
+            items.iter().any(|item| item.where_ == "feat/failed"),
+            "the readable failed branch is retained: {items:?}"
+        );
+        assert!(
+            gaps.iter().any(|gap| gap.contains("base")),
+            "the absent base is named as a gap: {gaps:?}"
         );
     }
 }

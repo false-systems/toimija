@@ -934,6 +934,21 @@ It reads each tool through its own
 command and reports facts; it decides nothing and asks no network. A tool that
 is not installed, fails, or reads only part is a gap, never a quiet "none".
 
+Of sykli's branch document (`sykli status --json`) it reads only
+`sykli-branch-status.v1`, checked by the document's own `schema` field: any
+other version, or none, is a gap and the readable warnings are kept, but the
+branches are not interpreted under a version Toimija does not know. The base
+is read in three distinct states — present (that branch is left out, being
+landed), `null` (a gap: the base is unknown and no branch is guessed to be
+it), and absent (its own distinct gap) — and every readable branch item and
+warning is retained in each. Proof tokens map to items: `failed`, `conflict`
+and `none` name what waits; `pending`, `partial` and `stale` are advisory
+items (`partial` says `partial proof; reason unknown` when the document
+carries no reason); `proven` and the legacy `passed` need no item; `unknown`,
+an unrecognized token, or no token at all is a gap, never a quiet "no proof".
+A document is read on every exit path: one that arrives on a nonzero exit
+keeps its readable content, and the exit is noted as a gap.
+
 Exits `4` when a tool could not be read, `0` for a complete report. Inspect
 `items` to see what needs you. Scripts previously using exit 1 for pending work
 must check `items` instead; 1 now indicates a command failure. `--json` emits the report as `toimija-pending.v1`.
