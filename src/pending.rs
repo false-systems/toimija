@@ -326,6 +326,16 @@ fn sykli_v1_fields(
             );
             None
         }
+        Some(value) if !value.is_object() => {
+            // Serde would decode a struct from a positional array, so a
+            // malformed base like ["feat/failed"] could otherwise silently
+            // exclude that branch with no gap (third review finding).
+            gaps.push(
+                "sykli: the base is malformed (not an object), so it is unknown and no branch is left out as the base"
+                    .to_string(),
+            );
+            None
+        }
         Some(value) => match serde_json::from_value::<SykliBase>(value.clone()) {
             Ok(base) => Some(base.branch),
             Err(error) => {
@@ -342,6 +352,15 @@ fn sykli_v1_fields(
         None => {}
         Some(serde_json::Value::Array(list)) => {
             for (index, entry) in list.iter().enumerate() {
+                if !entry.is_object() {
+                    // Same positional-array hole as the base: refuse it
+                    // explicitly rather than decoding it positionally.
+                    gaps.push(format!(
+                        "sykli: branch entry #{} is malformed (not an object); its readable siblings are kept",
+                        index + 1
+                    ));
+                    continue;
+                }
                 match serde_json::from_value::<SykliBranch>(entry.clone()) {
                     Ok(branch) => sykli_branch(branch, base.as_deref(), items, gaps),
                     Err(error) => gaps.push(format!(
@@ -878,6 +897,41 @@ mod tests {
         assert!(
             gaps.iter().any(|gap| gap.contains("base is malformed")),
             "the malformed base is named as its own gap: {gaps:?}"
+        );
+
+        // Third review finding: serde decodes a struct from a positional
+        // array, so a malformed base like ["feat/failed"] would otherwise
+        // silently exclude that branch with no gap.
+        let document: serde_json::Value = serde_json::from_str(
+            r#"{"schema":"sykli-branch-status.v1","base":["feat/failed"],"branches":[{"branch":"feat/failed","proof":"failed"}]}"#,
+        )
+        .unwrap();
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        sykli_document(&document, &mut items, &mut gaps);
+        assert!(
+            items.iter().any(|item| item.where_ == "feat/failed"),
+            "a positional-array base must not silently exclude the branch: {items:?}"
+        );
+        assert!(
+            gaps.iter().any(|gap| gap.contains("base is malformed")),
+            "the positional-array base is named as a gap: {gaps:?}"
+        );
+
+        let document: serde_json::Value = serde_json::from_str(
+            r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[["feat/failed","failed"],{"branch":"feat/ok","proof":"failed"}]}"#,
+        )
+        .unwrap();
+        let mut items = Vec::new();
+        let mut gaps = Vec::new();
+        sykli_document(&document, &mut items, &mut gaps);
+        assert!(
+            items.iter().any(|item| item.where_ == "feat/ok"),
+            "the readable sibling is retained beside a positional-array entry: {items:?}"
+        );
+        assert!(
+            gaps.iter().any(|gap| gap.contains("malformed")),
+            "the positional-array entry is named as a gap: {gaps:?}"
         );
     }
 }
