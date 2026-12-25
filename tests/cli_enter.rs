@@ -1658,6 +1658,54 @@ fn an_unsupported_schema_with_another_shape_keeps_readable_warnings() {
     );
 }
 
+/// Second review round, look finding: within a v1 document, one malformed
+/// branch entry must not discard its readable siblings — the failed branch
+/// and the warning survive, and the malformed entry is its own gap. Verified
+/// RED against the 6200085 reader, whose whole-document typed decode lost
+/// every branch behind one "not understood" gap.
+#[cfg(unix)]
+#[test]
+fn a_malformed_branch_entry_keeps_its_readable_siblings() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let path = stubbed_tool_path(
+        &repo,
+        r#"{"schema":"sykli-branch-status.v1","base":{"branch":"main"},"branches":[{"branch":"feat/failed","proof":"failed"},{"branch":"feat/broken","proof":42}],"warnings":["feat/failed: gate red"]}"#,
+    );
+    let output = pending_command(&repo, &path, &["pending", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "the malformed entry is a gap and exits 4: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("pending --json must emit valid JSON");
+    let items = report["items"].as_array().expect("items array");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["source"] == "sykli" && item["where"] == "feat/failed"),
+        "the readable sibling branch is retained: {report}"
+    );
+    let gaps = report["gaps"].as_array().expect("gaps array");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("malformed")),
+        "the malformed entry is named: {report}"
+    );
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("gate red")),
+        "the readable warning is retained: {report}"
+    );
+}
+
 /// D-05 revision-2 §2 normative exit rule (ratified 2026-12-25): branch
 /// status exits 0 whenever it emits a document and reserves nonzero exits
 /// for no usable document — but a reader still retains every readable item

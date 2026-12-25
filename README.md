@@ -85,8 +85,11 @@ unproven branches, new sessions — and reports facts, not decisions. A source
 that is missing, unreadable, or speaks a version Toimija does not know is a
 gap (exit 4), never a quiet "none": readable items and warnings survive,
 pending and partial proofs are visible advisories, and an unknown proof is
-never shown as proven. Reads are bounded and no-follow: a link or an
-oversized file is a gap, not followed.
+never shown as proven. Reads are bounded and no-follow at the file's own
+final component on Unix (parent components are a separate hardening
+question): a link or an oversized file is refused, not followed — a refused
+`repo.yaml` fails the command, a refused `workspace.yaml` is a named gap in
+the packet.
 
 <details>
 <summary>Optional setup for a team or a folder of repositories</summary>
