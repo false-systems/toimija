@@ -218,6 +218,11 @@ fn is_zero(count: &usize) -> bool {
     *count == 0
 }
 
+/// The warning prefix `work_out` pushes for each handover that could not be
+/// read; `enter` exits 4 when one is present (WP-08B TOI-002: unreadable
+/// handovers are partial status, not a clean packet).
+pub const HANDOVER_UNREADABLE_PREFIX: &str = "works: handover unreadable: ";
+
 /// Read the Git state of `worktree` once and work the packet out from it.
 /// The packet names no session; [`for_ambient_session`] or the caller adds one.
 /// What it says of the clone beyond this worktree — the handover of the work
@@ -236,7 +241,7 @@ pub fn work_out(
     for reason in unreadable {
         packet
             .warnings
-            .push(format!("works: handover unreadable: {reason}"));
+            .push(format!("{HANDOVER_UNREADABLE_PREFIX}{reason}"));
     }
     if let (Some(common), Some(branch)) = (common, packet.git.branch.as_deref()) {
         packet.handover = crate::work::read_handover(common, branch);
