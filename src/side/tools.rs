@@ -5,8 +5,12 @@
 //! not installed, fails or reads only part is said so, never shown as none.
 //! Nothing here reads a conversation: vessa gives numbers and places only.
 
+use std::io::Read as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::process::ChildStdout;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -85,19 +89,168 @@ impl Facts {
     }
 }
 
+/// WP-08B TOI-004 (owner-ratified 2026-12-27): every side-pane tool child
+/// gets a 10-second deadline and a 1 MiB stdout cap. On either bound being
+/// hit the child is killed and reaped and the pane says the tool did not
+/// answer — a said partial gap, never a silent empty default.
+const TOOL_DEADLINE: Duration = Duration::from_secs(10);
+const TOOL_OUTPUT_CAP: usize = 1 << 20;
+
 fn run(tool: &str, args: &[&str], root: &Path) -> Result<(i32, String), String> {
-    let output = Command::new(tool)
+    run_bounded(tool, args, root, TOOL_DEADLINE, TOOL_OUTPUT_CAP)
+}
+
+/// [`run`] with the bounds passed in, so a test can ask for small ones.
+fn run_bounded(
+    tool: &str,
+    args: &[&str],
+    root: &Path,
+    deadline: Duration,
+    cap: usize,
+) -> Result<(i32, String), String> {
+    wait_bounded(tool, spawn(tool, args, root)?, deadline, cap)
+}
+
+/// Start the tool with stdin and stderr null and its stdout piped.
+fn spawn(tool: &str, args: &[&str], root: &Path) -> Result<Child, String> {
+    Command::new(tool)
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .spawn()
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => format!("{tool} is not installed"),
             _ => format!("{tool} could not be started: {error}"),
-        })?;
-    let code = output.status.code().unwrap_or(-1);
-    Ok((code, String::from_utf8_lossy(&output.stdout).into_owned()))
+        })
+}
+
+/// Wait for the child under a deadline and an output cap, reading its
+/// stdout as it goes. On either bound being hit the child is killed and
+/// reaped and the bound hit is said: a tool that does not answer is a said
+/// gap in the pane, never a silent empty default.
+///
+/// A child that floods the pipe is read past while the wait is polled: a
+/// full pipe would block it, and a blocked child would look like a timeout
+/// rather than the over-cap answer it is.
+fn wait_bounded(
+    tool: &str,
+    mut child: Child,
+    deadline: Duration,
+    cap: usize,
+) -> Result<(i32, String), String> {
+    let mut pipe = child.stdout.take().expect("stdout is piped");
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor is this process's own open pipe; F_SETFL
+        // with O_NONBLOCK only changes how a read waits, not what it reads.
+        unsafe {
+            libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+        }
+    }
+    let start = Instant::now();
+    let mut out: Vec<u8> = Vec::new();
+    #[cfg(unix)]
+    let mut buf = [0u8; 8192];
+    let status = loop {
+        #[cfg(unix)]
+        drain(tool, &mut pipe, &mut buf, &mut out, cap, &mut child)?;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                stop(&mut child);
+                return Err(format!("{tool} could not be waited on: {error}"));
+            }
+        }
+        if start.elapsed() >= deadline {
+            stop(&mut child);
+            return Err(format!("{tool} did not answer within {}", span(deadline)));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    // The child has exited: everything it wrote is in the pipe already.
+    #[cfg(unix)]
+    drain(tool, &mut pipe, &mut buf, &mut out, cap, &mut child)?;
+    #[cfg(not(unix))]
+    {
+        // No non-blocking pipes off Unix: the output is read once the child
+        // has exited, still under the cap. A child that flooded a full pipe
+        // blocks until the deadline above kills it, and is said to have not
+        // answered.
+        let read = (&mut pipe).take(cap as u64 + 1).read_to_end(&mut out);
+        if let Err(error) = read {
+            stop(&mut child);
+            return Err(format!("{tool} could not be read: {error}"));
+        }
+        if out.len() > cap {
+            stop(&mut child);
+            return Err(format!("{tool} answered over the {} bound", size(cap)));
+        }
+    }
+    let code = status.code().unwrap_or(-1);
+    Ok((code, String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// Read what the child has written so far into `out`, under the cap.
+/// Returns when the pipe is drained or at the end of its output; over the
+/// cap or on a read error the child is killed and reaped and the bound hit
+/// is said.
+#[cfg(unix)]
+fn drain(
+    tool: &str,
+    pipe: &mut ChildStdout,
+    buf: &mut [u8],
+    out: &mut Vec<u8>,
+    cap: usize,
+    child: &mut Child,
+) -> Result<(), String> {
+    loop {
+        match pipe.read(buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                out.extend_from_slice(&buf[..n]);
+                if out.len() > cap {
+                    stop(child);
+                    return Err(format!("{tool} answered over the {} bound", size(cap)));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) => {
+                stop(child);
+                return Err(format!("{tool} could not be read: {error}"));
+            }
+        }
+    }
+}
+
+/// Kill the child and reap it, whatever state it is in; one already reaped
+/// is left as it is.
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A span of time as the pane says it: `10s`, `200ms`.
+fn span(deadline: Duration) -> String {
+    if deadline.subsec_nanos() == 0 {
+        format!("{}s", deadline.as_secs())
+    } else {
+        format!("{}ms", deadline.as_millis())
+    }
+}
+
+/// An output cap as the pane says it: `1 MiB`, `1 KiB`.
+fn size(cap: usize) -> String {
+    if cap.is_multiple_of(1 << 20) {
+        format!("{} MiB", cap >> 20)
+    } else if cap.is_multiple_of(1 << 10) {
+        format!("{} KiB", cap >> 10)
+    } else {
+        format!("{cap} B")
+    }
 }
 
 /// What `side` asks vessa: the last day, as JSON, from the snapshot vessa
@@ -317,5 +470,80 @@ mod tests {
         assert_eq!(knowledge_from("scope  mine\n"), None);
         assert_eq!(ago(60), "now");
         assert_eq!(ago(7_200), "2h");
+    }
+
+    /// WP-08B TOI-004: a child that sleeps past the deadline is killed and
+    /// reaped, and the pane says the tool did not answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_sleeps_past_the_deadline_is_killed_reaped_and_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = spawn("/bin/sh", &["-c", "sleep 30"], dir.path()).expect("spawns");
+        let pid = libc::pid_t::try_from(child.id()).expect("a pid fits");
+        let start = Instant::now();
+        let said = wait_bounded(
+            "/bin/sh",
+            child,
+            Duration::from_millis(200),
+            TOOL_OUTPUT_CAP,
+        )
+        .unwrap_err();
+        assert_eq!(said, "/bin/sh did not answer within 200ms");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the wait outlasted the deadline instead of killing the child"
+        );
+        // Reaped, not left as a zombie: the kernel keeps no record of the
+        // pid, where a zombie would still answer.
+        // SAFETY: signal 0 only asks whether the pid exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+
+    /// WP-08B TOI-004: a child that floods stdout past the cap is killed
+    /// and said to have answered over the bound, not read whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_floods_past_the_cap_is_killed_and_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = run_bounded(
+            "/bin/sh",
+            &["-c", "yes x | head -c 100000"],
+            dir.path(),
+            Duration::from_secs(10),
+            1 << 10,
+        )
+        .unwrap_err();
+        assert_eq!(said, "/bin/sh answered over the 1 KiB bound");
+    }
+
+    /// A fast child still returns its output and exit code, and no output
+    /// is an answer too, not a gap.
+    #[cfg(unix)]
+    #[test]
+    fn a_fast_child_still_returns_its_output_and_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, out) = run_bounded(
+            "/bin/sh",
+            &["-c", "printf 'hello'; exit 3"],
+            dir.path(),
+            Duration::from_secs(10),
+            TOOL_OUTPUT_CAP,
+        )
+        .expect("a fast child answers");
+        assert_eq!(code, 3);
+        assert_eq!(out, "hello");
+        let (code, out) = run_bounded(
+            "/bin/sh",
+            &["-c", "exit 0"],
+            dir.path(),
+            Duration::from_secs(10),
+            TOOL_OUTPUT_CAP,
+        )
+        .expect("no output is an answer too");
+        assert_eq!((code, out.as_str()), (0, ""));
     }
 }
