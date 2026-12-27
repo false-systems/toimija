@@ -709,8 +709,10 @@ fn key_row(showing: &Showing) -> &'static [(&'static str, &'static str)] {
 struct Seen {
     graph: Result<crate::graph::Graph, String>,
     ahead: std::collections::HashMap<String, u64>,
-    /// When each branch last got a commit, in Unix seconds.
-    committed: std::collections::HashMap<String, u64>,
+    /// When each branch last got a commit, in Unix seconds, or why they
+    /// could not be read: a git that does not answer is said, not an empty
+    /// map.
+    committed: Result<std::collections::HashMap<String, u64>, String>,
     copies: Vec<follow::WorkingCopy>,
     /// What sykli's records say of each tip's gate, by commit.
     gates: std::collections::HashMap<String, crate::graph::Gate>,
@@ -747,7 +749,7 @@ impl Seen {
             gates: gates.into_inner(),
             at: Instant::now(),
             ahead: status.as_ref().map(ahead_from).unwrap_or_default(),
-            committed: committed_by_branch(dir),
+            committed: committed_by_branch(&crate::command::ProcessCommandRunner, dir),
             copies: follow::working_copies(dir),
         }
     }
@@ -761,21 +763,27 @@ impl Seen {
 }
 
 /// When each branch, local or fetched, last got a commit: one git process.
-fn committed_by_branch(dir: &Path) -> std::collections::HashMap<String, u64> {
-    use crate::command::CommandRunner as _;
-    let Ok(output) = crate::command::ProcessCommandRunner.run(
-        dir,
-        "git",
-        &[
-            "for-each-ref",
-            "--format=%(committerdate:unix) %(refname:short)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    ) else {
-        return Default::default();
-    };
-    committed_from(&String::from_utf8_lossy(&output.stdout))
+/// A git that does not start or does not succeed is said, never an empty map.
+fn committed_by_branch(
+    runner: &impl CommandRunner,
+    dir: &Path,
+) -> Result<std::collections::HashMap<String, u64>, String> {
+    let output = runner
+        .run(
+            dir,
+            "git",
+            &[
+                "for-each-ref",
+                "--format=%(committerdate:unix) %(refname:short)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )
+        .map_err(|error| format!("git could not be run: {error}"))?;
+    if output.status != 0 {
+        return Err(format!("git for-each-ref failed (exit {})", output.status));
+    }
+    Ok(committed_from(&String::from_utf8_lossy(&output.stdout)))
 }
 
 fn committed_from(refs: &str) -> std::collections::HashMap<String, u64> {
@@ -1160,7 +1168,7 @@ impl Scene<'_> {
                         .and_then(|here| here.branch.as_deref()),
                     turning: self.turning.filter(|_| self.asking == Some(name.as_str())),
                     ahead: seen.map_or(&none, |seen| &seen.ahead),
-                    committed: seen.map_or(&none, |seen| &seen.committed),
+                    committed: seen.map_or(&none, |seen| seen.committed.as_ref().unwrap_or(&none)),
                     copies: &copies,
                     agents: &agents,
                     gates: seen.map_or(&no_gates, |seen| &seen.gates),
@@ -1171,6 +1179,16 @@ impl Scene<'_> {
                     now: self.now,
                 };
                 body.extend(look::graph(&name, branches, &around, most, width));
+                // Commit times that could not be read are said under the
+                // graph, not shown as branches that never got a commit.
+                if let Some(seen) = seen
+                    && let Err(why) = &seen.committed
+                {
+                    body.push(look::Text::of(
+                        look::Tone::Warn,
+                        format!("not read: {name}'s commit times: {why}"),
+                    ));
+                }
             }
         }
         body.extend(below);
@@ -2569,6 +2587,59 @@ mod tests {
         assert_eq!(committed.get("feat/one"), Some(&1_700_000_000));
         assert_eq!(committed.get("origin/main"), Some(&1_700_000_500));
         assert_eq!(committed.len(), 2);
+    }
+
+    /// WP-08B TOI-004: a git that does not start or does not succeed is a
+    /// said gap, not an empty map of commit times.
+    #[test]
+    fn a_git_that_does_not_answer_is_said_not_an_empty_map() {
+        enum Answer {
+            SpawnFails,
+            Exit(i32),
+            Output(&'static str),
+        }
+        struct Stub(Answer);
+        impl CommandRunner for Stub {
+            fn run(
+                &self,
+                _cwd: &Path,
+                _program: &str,
+                _args: &[&str],
+            ) -> std::io::Result<crate::command::CommandOutput> {
+                match &self.0 {
+                    Answer::SpawnFails => Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no git here",
+                    )),
+                    Answer::Exit(status) => Ok(crate::command::CommandOutput {
+                        status: *status,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    }),
+                    Answer::Output(stdout) => Ok(crate::command::CommandOutput {
+                        status: 0,
+                        stdout: stdout.as_bytes().to_vec(),
+                        stderr: Vec::new(),
+                    }),
+                }
+            }
+        }
+        assert_eq!(
+            committed_by_branch(&Stub(Answer::SpawnFails), Path::new("/w")).unwrap_err(),
+            "git could not be run: no git here"
+        );
+        assert_eq!(
+            committed_by_branch(&Stub(Answer::Exit(128)), Path::new("/w")).unwrap_err(),
+            "git for-each-ref failed (exit 128)"
+        );
+        // The success path is unchanged: the same map as before.
+        let committed = committed_by_branch(
+            &Stub(Answer::Output("1700000000 feat/one\n")),
+            Path::new("/w"),
+        )
+        .expect("read");
+        assert_eq!(committed.get("feat/one"), Some(&1_700_000_000));
+        assert_eq!(committed.len(), 1);
     }
 
     #[cfg(unix)]
