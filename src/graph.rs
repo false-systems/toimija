@@ -559,6 +559,113 @@ pub fn sykli_said(repo_root: &Path, commit: &str) -> (Proof, Gate) {
     said_from("sykli", repo_root, commit)
 }
 
+/// WP-08B TOI-004 (ratified 2026-12-27): the deadline and output cap for
+/// one tool child asked by the graph or the side pane.
+const TOOL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const TOOL_OUTPUT_CAP: usize = 1 << 20; // 1 MiB
+
+/// Why a bounded tool child did not answer.
+#[derive(Debug)]
+pub(crate) enum ToolFailed {
+    /// The program was not found.
+    NotFound,
+    /// Killed at the deadline, over the output cap, or another failure —
+    /// said with its reason.
+    Said(String),
+}
+
+/// Read one pipe up to `cap` bytes on a thread, saying whether it overflowed.
+fn read_capped<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+    cap: usize,
+) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let mut over = false;
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if buf.len() + n > cap {
+                        let keep = cap.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..keep]);
+                        over = true;
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(_) => break,
+            }
+        }
+        (buf, over)
+    })
+}
+
+/// Run one tool child with a deadline and an output cap (WP-08B TOI-004,
+/// ratified 2026-12-27): on timeout or over-cap the child is killed and
+/// reaped and the failure is said — never a hang, never an unbounded read.
+/// Both pipes are drained on threads so a full pipe never blocks the child.
+pub(crate) fn bounded_tool_output(
+    asked: &mut std::process::Command,
+    deadline: std::time::Duration,
+    cap: usize,
+) -> Result<std::process::Output, ToolFailed> {
+    let mut child = asked
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ToolFailed::NotFound
+            } else {
+                ToolFailed::Said(format!("the tool could not be started: {error}"))
+            }
+        })?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let out_handle = read_capped(stdout, cap);
+    let err_handle = read_capped(stderr, cap);
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                if started.elapsed() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(ToolFailed::Said(format!(
+                        "the tool did not answer within {}s",
+                        deadline.as_secs()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(ToolFailed::Said(format!(
+                    "the tool could not be waited on: {error}"
+                )));
+            }
+        }
+    };
+    let (stdout, stdout_over) = out_handle.join().unwrap_or_default();
+    let (stderr, stderr_over) = err_handle.join().unwrap_or_default();
+    let status = status?;
+    if stdout_over || stderr_over {
+        return Err(ToolFailed::Said(format!(
+            "the tool answered over the {cap} byte bound"
+        )));
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// As [`sykli_said`], of the sykli named.
 pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     let mut asked = std::process::Command::new(sykli);
@@ -568,12 +675,22 @@ pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     // As for toimija's own git: no inherited GIT_DIR points sykli elsewhere.
     crate::command::scrub_git_location_env(&mut asked);
     let only = |proof: Proof| (proof, Gate::default());
-    let output = match asked.output() {
+    let output = match bounded_tool_output(&mut asked, TOOL_DEADLINE, TOOL_OUTPUT_CAP) {
         Ok(output) => output,
         // Without sykli the one thing still known is whether the commit
         // carries a contract at all: one that does not is gated by nothing.
-        Err(_) if !carries_contract(repo_root, commit) => return only(Proof::NoGate),
-        Err(_) => return only(Proof::Unknown("sykli is not installed".to_string())),
+        Err(ToolFailed::NotFound) if !carries_contract(repo_root, commit) => {
+            return only(Proof::NoGate);
+        }
+        Err(ToolFailed::NotFound) => {
+            return only(Proof::Unknown("sykli is not installed".to_string()));
+        }
+        Err(ToolFailed::Said(reason)) => {
+            if !carries_contract(repo_root, commit) {
+                return only(Proof::NoGate);
+            }
+            return only(Proof::Unknown(reason));
+        }
     };
     let Ok(status) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
         let said = String::from_utf8_lossy(&output.stderr);
@@ -720,9 +837,13 @@ fn branch_status_from(sykli: &str, repo_root: &Path) -> Result<serde_json::Value
         .stdin(std::process::Stdio::null());
     // As for toimija's own git: no inherited GIT_DIR points sykli elsewhere.
     crate::command::scrub_git_location_env(&mut asked);
-    let output = asked
-        .output()
-        .map_err(|_| "sykli is not installed".to_string())?;
+    let output =
+        bounded_tool_output(&mut asked, TOOL_DEADLINE, TOOL_OUTPUT_CAP).map_err(|failed| {
+            match failed {
+                ToolFailed::NotFound => "sykli is not installed".to_string(),
+                ToolFailed::Said(reason) => reason,
+            }
+        })?;
     serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .ok()
         .filter(|status| status["branches"].is_array())
@@ -1446,6 +1567,55 @@ mod tests {
     /// stale: it is unreadable, with the warning that makes the graph partial.
     /// Two histories with nothing in common are another matter: there the
     /// answer is known, and the review is stale.
+    /// WP-08B TOI-004 (ratified 2026-12-27): the bounded tool runner keeps
+    /// a fast child's answer, kills and reaps a child past the deadline,
+    /// stops a child over the output cap, and says a missing program. Each
+    /// bound removed, its assertion goes red.
+    #[test]
+    fn a_tool_child_is_bounded_by_deadline_and_output_cap() {
+        // A fast child: its output and exit status come back whole.
+        let mut fast = std::process::Command::new("/bin/sh");
+        fast.args(["-c", "printf hi; exit 3"]);
+        let output = bounded_tool_output(&mut fast, std::time::Duration::from_secs(5), 1 << 20)
+            .expect("a fast child answers");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"hi");
+
+        // Past the deadline: killed, reaped, and said — and the call itself
+        // returns promptly, which is what reap means here.
+        let mut slow = std::process::Command::new("/bin/sh");
+        slow.args(["-c", "sleep 30"]);
+        let started = std::time::Instant::now();
+        let failed =
+            bounded_tool_output(&mut slow, std::time::Duration::from_millis(1500), 1 << 20)
+                .unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
+            "{failed:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "a killed child is reaped, not joined forever"
+        );
+
+        // Over the output cap: killed and said.
+        let mut flood = std::process::Command::new("/bin/sh");
+        flood.args(["-c", "yes x | head -c 100000"]);
+        let failed =
+            bounded_tool_output(&mut flood, std::time::Duration::from_secs(5), 1024).unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("over the 1024 byte bound")),
+            "{failed:?}"
+        );
+
+        // A missing program is distinguished from a failed one.
+        let mut missing = std::process::Command::new("/nonexistent-toimija-test-tool");
+        assert!(matches!(
+            bounded_tool_output(&mut missing, std::time::Duration::from_secs(5), 1 << 20),
+            Err(ToolFailed::NotFound)
+        ));
+    }
+
     #[test]
     fn a_base_that_cannot_be_compared_is_unreadable_not_stale() {
         let Some(dir) = repo() else { return };
