@@ -540,6 +540,35 @@ impl BaseReport {
     }
 }
 
+/// `bytes` split into lines as `str::lines` splits the same text: on `\n`,
+/// one trailing `\r` stripped, no line after a final newline, and no lines
+/// for empty input. The identity on each line is decoded strictly by the
+/// caller (WP-08B FS-005 / WI-6b), never lossily.
+fn byte_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    if bytes.last() == Some(&b'\n') {
+        lines.pop();
+    }
+    lines
+}
+
+/// `line` with the ASCII whitespace `str::trim` removes taken off both ends.
+fn trim_ascii(mut line: &[u8]) -> &[u8] {
+    while line.first().is_some_and(u8::is_ascii_whitespace) {
+        line = &line[1..];
+    }
+    while line.last().is_some_and(u8::is_ascii_whitespace) {
+        line = &line[..line.len() - 1];
+    }
+    line
+}
+
 /// The branches of the clone whose commits the default branch already has,
 /// asked in one `git for-each-ref`. A branch gone from the clone keeps only
 /// the head its handover recorded: one `git cat-file` names the heads still
@@ -569,19 +598,39 @@ pub fn base_report(
         ],
     ) {
         Ok(output) if output.status == 0 => {
-            for line in output.stdout_lossy().lines() {
-                let mut fields = line.split('\0');
+            // WP-08B FS-005 / WI-6b: the refname and oid become map keys
+            // compared against handover branch names — identities, decoded
+            // strictly, never lossily. A line that cannot be represented is
+            // a said gap and skipped, never a lossy key that could alias
+            // another branch into it.
+            for line in byte_lines(&output.stdout) {
+                let mut fields = line.split(|byte| *byte == 0);
                 let (Some(refname), Some(oid)) = (fields.next(), fields.next()) else {
                     continue;
                 };
-                let Some(branch) = refname.strip_prefix("refs/heads/") else {
+                let Some(branch) = refname.strip_prefix(b"refs/heads/") else {
                     continue;
                 };
-                report.in_base.insert(branch.to_string(), oid.to_string());
+                let branch = match crate::git::strict_name(branch, "branch name") {
+                    Ok(branch) => branch,
+                    Err(reason) => {
+                        report.gaps.push(format!("git for-each-ref: {reason}"));
+                        continue;
+                    }
+                };
+                let oid = match crate::git::strict_name(oid, "object name") {
+                    Ok(oid) => oid,
+                    Err(reason) => {
+                        report.gaps.push(format!("git for-each-ref: {reason}"));
+                        continue;
+                    }
+                };
+                report.in_base.insert(branch, oid);
             }
         }
         Ok(output) => report.gaps.push(format!(
             "git for-each-ref: {}",
+            // Display-only: stderr text in a warning, never an identity.
             output.stderr_lossy().trim()
         )),
         Err(error) => report.gaps.push(format!("git for-each-ref: {error}")),
@@ -644,19 +693,41 @@ pub fn base_report(
                 Ok(output) if output.status == 0 => {
                     let mut present = std::collections::BTreeSet::new();
                     let mut missing = std::collections::BTreeSet::new();
-                    for line in output.stdout_lossy().lines().map(str::trim) {
-                        if let Some(head) = line.strip_suffix(" missing") {
-                            missing.insert(head.to_string());
-                        } else if !line.is_empty() {
-                            present.insert(line.to_string());
+                    // WP-08B FS-005 / WI-6b: these oids are passed back to
+                    // git as rev-list arguments and compared against the
+                    // recorded heads — identities, decoded strictly. A line
+                    // that cannot be represented is a said gap and left out
+                    // of both sets, never a lossy oid.
+                    for line in byte_lines(&output.stdout) {
+                        let line = trim_ascii(line);
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let (head, gone) = match line.strip_suffix(b" missing") {
+                            Some(head) => (head, true),
+                            None => (line, false),
+                        };
+                        match crate::git::strict_name(head, "cat-file object name") {
+                            Ok(head) => {
+                                if gone {
+                                    missing.insert(head);
+                                } else {
+                                    present.insert(head);
+                                }
+                            }
+                            Err(reason) => {
+                                report.gaps.push(format!("git cat-file: {reason}"));
+                            }
                         }
                     }
                     Some((present, missing))
                 }
                 Ok(output) => {
-                    report
-                        .gaps
-                        .push(format!("git cat-file: {}", output.stderr_lossy().trim()));
+                    report.gaps.push(format!(
+                        "git cat-file: {}",
+                        // Display-only: stderr text in a warning, never an identity.
+                        output.stderr_lossy().trim()
+                    ));
                     None
                 }
                 Err(error) => {
@@ -675,18 +746,32 @@ pub fn base_report(
                     match runner.run(dir, "git", &args) {
                         Ok(output) if output.status == 0 => {
                             answered = true;
-                            lacking.extend(
-                                output
-                                    .stdout_lossy()
-                                    .lines()
-                                    .map(str::trim)
-                                    .filter(|line| !line.is_empty())
-                                    .map(str::to_string),
-                            );
+                            // WP-08B FS-005 / WI-6b: these oids are compared
+                            // against the recorded heads
+                            // (`lacking.contains(head)`) — identities, decoded
+                            // strictly. A line that cannot be represented is
+                            // a said gap and left out; its bytes could never
+                            // equal a UTF-8 head, so no answer changes.
+                            for line in byte_lines(&output.stdout) {
+                                let line = trim_ascii(line);
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                match crate::git::strict_name(line, "rev-list object name") {
+                                    Ok(oid) => {
+                                        lacking.insert(oid);
+                                    }
+                                    Err(reason) => {
+                                        report.gaps.push(format!("git rev-list: {reason}"));
+                                    }
+                                }
+                            }
                         }
-                        Ok(output) => report
-                            .gaps
-                            .push(format!("git rev-list: {}", output.stderr_lossy().trim())),
+                        Ok(output) => report.gaps.push(format!(
+                            "git rev-list: {}",
+                            // Display-only: stderr text in a warning, never an identity.
+                            output.stderr_lossy().trim()
+                        )),
                         Err(error) => report.gaps.push(format!("git rev-list: {error}")),
                     }
                 }
@@ -962,6 +1047,9 @@ fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
         )
         .is_ok_and(|output| {
             output.status == 0
+                // Lossy read stays: a boolean answer — whether any line's
+                // last word is "true" — that a U+FFFD cannot forge; no
+                // identity is decoded here (WP-08B FS-005 / WI-6b).
                 && output.stdout_lossy().lines().any(|line| {
                     line.split_whitespace()
                         .last()
@@ -2221,6 +2309,218 @@ mod tests {
         assert!(
             !calls.iter().any(|call| call[0] == "merge-base"),
             "{calls:?}"
+        );
+    }
+
+    /// A runner whose git answers are raw bytes, for the WI-6b non-UTF-8
+    /// fixtures a `&str` literal cannot carry. Answers by first argument;
+    /// anything unanswered exits 1, so `git config` reports no promisor
+    /// remote.
+    struct ByteRunner {
+        for_each_ref: (i32, Vec<u8>),
+        cat_file: (i32, Vec<u8>),
+        rev_list: (i32, Vec<u8>),
+        calls: std::cell::RefCell<Vec<Vec<String>>>,
+    }
+
+    impl Default for ByteRunner {
+        fn default() -> Self {
+            Self {
+                for_each_ref: (0, Vec::new()),
+                cat_file: (0, Vec::new()),
+                rev_list: (0, Vec::new()),
+                calls: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ByteRunner {
+        fn for_each_ref(mut self, status: i32, stdout: &[u8]) -> Self {
+            self.for_each_ref = (status, stdout.to_vec());
+            self
+        }
+
+        fn cat_file(mut self, status: i32, stdout: &[u8]) -> Self {
+            self.cat_file = (status, stdout.to_vec());
+            self
+        }
+
+        fn rev_list(mut self, status: i32, stdout: &[u8]) -> Self {
+            self.rev_list = (status, stdout.to_vec());
+            self
+        }
+
+        fn answer(pair: &(i32, Vec<u8>)) -> crate::command::CommandOutput {
+            crate::command::CommandOutput {
+                status: pair.0,
+                stdout: pair.1.clone(),
+                stderr: Vec::new(),
+            }
+        }
+    }
+
+    impl CommandRunner for ByteRunner {
+        fn run(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| arg.to_string()).collect());
+            Ok(match args.first().copied() {
+                Some("for-each-ref") => Self::answer(&self.for_each_ref),
+                Some("rev-list") => Self::answer(&self.rev_list),
+                _ => crate::command::CommandOutput {
+                    status: 1,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                },
+            })
+        }
+
+        fn run_with_stdin(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+            _input: &[u8],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            assert_eq!(args.first().copied(), Some("cat-file"));
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| arg.to_string()).collect());
+            Ok(Self::answer(&self.cat_file))
+        }
+    }
+
+    /// WP-08B FS-005 / WI-6b: a refname or oid that is not UTF-8 cannot be
+    /// an in-base key — it is a said gap, never a lossy U+FFFD key that
+    /// could alias another branch into it.
+    #[test]
+    fn a_non_utf8_refname_or_oid_is_a_said_gap_not_a_lossy_in_base_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let oid = "a".repeat(40);
+        let mut stdout = format!("refs/heads/good\0{oid}\n").into_bytes();
+        stdout.extend_from_slice(b"refs/heads/bad\xffname\0");
+        stdout.extend_from_slice(oid.as_bytes());
+        stdout.push(b'\n');
+        stdout.extend_from_slice(b"refs/heads/alsobad\0bbb\xffbbb\n");
+        let runner = ByteRunner::default().for_each_ref(0, &stdout);
+        let handovers: [(String, Handover); 0] = [];
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(
+            report.get("good"),
+            Some(InBase {
+                base: "main".to_string(),
+                tip: oid.clone(),
+            })
+        );
+        // A lossy read would have inserted exactly these keys.
+        assert_eq!(report.get("bad\u{FFFD}name"), None);
+        assert_eq!(report.get("alsobad"), None);
+        assert_eq!(report.gaps().len(), 2, "{:?}", report.gaps());
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("branch name is not UTF-8")),
+            "{:?}",
+            report.gaps()
+        );
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("object name is not UTF-8")),
+            "{:?}",
+            report.gaps()
+        );
+    }
+
+    /// WP-08B FS-005 / WI-6b: an oid `cat-file` printed that is not UTF-8
+    /// is a said gap, left out of the sets and never passed back to git as
+    /// a rev-list argument.
+    #[test]
+    fn a_non_utf8_cat_file_oid_is_a_said_gap_and_never_passed_back_to_git() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "5".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let mut cat_file = format!("{head}\n").into_bytes();
+        cat_file.extend_from_slice(b"zz\xffzz\n");
+        let runner = ByteRunner::default()
+            .cat_file(0, &cat_file)
+            .rev_list(0, b"");
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(
+            report.get("gone/x"),
+            Some(InBase {
+                base: "main".to_string(),
+                tip: head.clone(),
+            })
+        );
+        assert_eq!(report.gaps().len(), 1, "{:?}", report.gaps());
+        assert!(
+            report.gaps()[0].contains("git cat-file") && report.gaps()[0].contains("not UTF-8"),
+            "{:?}",
+            report.gaps()
+        );
+        // Only the strictly decoded oid goes back to git as an argument.
+        let calls = runner.calls.borrow();
+        let rev_list = calls
+            .iter()
+            .find(|call| call.first().map(String::as_str) == Some("rev-list"))
+            .expect("a rev-list");
+        let args: Vec<&str> = rev_list.iter().map(String::as_str).collect();
+        assert_eq!(
+            args,
+            ["rev-list", head.as_str(), "--not", "refs/heads/main"]
+        );
+    }
+
+    /// WP-08B FS-005 / WI-6b: a rev-list line that is not UTF-8 is a said
+    /// gap and left out of `lacking`; lossily decoded it could alias a
+    /// recorded head and flip the in-base answer.
+    #[test]
+    fn a_non_utf8_rev_list_oid_is_a_said_gap_and_never_aliases_a_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        // A recorded head holding a U+FFFD: lossy decoding of the rev-list
+        // line below would alias this head into `lacking`.
+        let head = "qq\u{FFFD}qq";
+        let lacking_oid = "f".repeat(40);
+        let handovers = [gone_note("gone/x", head), gone_note("gone/y", &lacking_oid)];
+        let cat_file = format!("{head}\n{lacking_oid}\n").into_bytes();
+        let mut rev_list = b"qq\xffqq\n".to_vec();
+        rev_list.extend_from_slice(lacking_oid.as_bytes());
+        rev_list.push(b'\n');
+        let runner = ByteRunner::default()
+            .cat_file(0, &cat_file)
+            .rev_list(0, &rev_list);
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        // The unrepresentable line is not `head`: gone/x is in base...
+        assert_eq!(
+            report.get("gone/x"),
+            Some(InBase {
+                base: "main".to_string(),
+                tip: head.to_string(),
+            })
+        );
+        // ...and gone/y genuinely is lacking.
+        assert_eq!(report.get("gone/y"), None);
+        assert_eq!(report.gaps().len(), 1, "{:?}", report.gaps());
+        assert!(
+            report.gaps()[0].contains("git rev-list") && report.gaps()[0].contains("not UTF-8"),
+            "{:?}",
+            report.gaps()
         );
     }
 }
