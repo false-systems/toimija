@@ -713,6 +713,9 @@ struct Seen {
     /// could not be read: a git that does not answer is said, not an empty
     /// map.
     committed: Result<std::collections::HashMap<String, u64>, String>,
+    /// Ref names whose commit time could not be represented exactly (WP-08B
+    /// FS-005 / WI-6b): said gaps, never lossy keys aliased into `committed`.
+    committed_gaps: Vec<String>,
     copies: Vec<follow::WorkingCopy>,
     /// What sykli's records say of each tip's gate, by commit.
     gates: std::collections::HashMap<String, crate::graph::Gate>,
@@ -744,12 +747,19 @@ impl Seen {
                 crate::graph::carries_contract(dir, commit)
             });
         }
+        let mut committed_gaps = Vec::new();
+        let committed = committed_by_branch(
+            &crate::command::ProcessCommandRunner,
+            dir,
+            &mut committed_gaps,
+        );
         Self {
             graph,
             gates: gates.into_inner(),
             at: Instant::now(),
             ahead: status.as_ref().map(ahead_from).unwrap_or_default(),
-            committed: committed_by_branch(&crate::command::ProcessCommandRunner, dir),
+            committed,
+            committed_gaps,
             copies: follow::working_copies(dir),
         }
     }
@@ -764,9 +774,11 @@ impl Seen {
 
 /// When each branch, local or fetched, last got a commit: one git process.
 /// A git that does not start or does not succeed is said, never an empty map.
+/// Ref names that cannot be represented exactly are collected into `gaps`.
 fn committed_by_branch(
     runner: &impl CommandRunner,
     dir: &Path,
+    gaps: &mut Vec<String>,
 ) -> Result<std::collections::HashMap<String, u64>, String> {
     let output = runner
         .run(
@@ -783,16 +795,45 @@ fn committed_by_branch(
     if output.status != 0 {
         return Err(format!("git for-each-ref failed (exit {})", output.status));
     }
-    Ok(committed_from(&String::from_utf8_lossy(&output.stdout)))
+    Ok(committed_from(&output.stdout, gaps))
 }
 
-fn committed_from(refs: &str) -> std::collections::HashMap<String, u64> {
-    refs.lines()
-        .filter_map(|line| {
-            let (at, name) = line.split_once(' ')?;
-            Some((name.trim().to_string(), at.parse().ok()?))
-        })
-        .collect()
+/// The commit times by branch from `for-each-ref` output. WP-08B FS-005 /
+/// WI-6b: a ref name is an identity — it is matched against the graph's
+/// branch names — so it decodes strictly, never lossily. A name that is not
+/// UTF-8 cannot be represented as a `&str` key, so it is a said gap collected
+/// into `gaps` and excluded from the map, never a lossy U+FFFD key that could
+/// alias another branch's commit time onto it.
+fn committed_from(refs: &[u8], gaps: &mut Vec<String>) -> std::collections::HashMap<String, u64> {
+    let mut by_branch = std::collections::HashMap::new();
+    for line in refs
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let Some(space) = line.iter().position(|byte| *byte == b' ') else {
+            continue;
+        };
+        let (at, rest) = line.split_at(space);
+        let name = &rest[1..];
+        // The timestamp is a numeric answer a U+FFFD cannot forge; the ref
+        // name is the identity and decodes strictly.
+        let Some(at) = std::str::from_utf8(at)
+            .ok()
+            .and_then(|at| at.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        match crate::git::strict_name(name, "for-each-ref refname") {
+            Ok(name) => {
+                by_branch.insert(name.trim().to_string(), at);
+            }
+            Err(reason) => {
+                let shown = crate::path_codec::display(&crate::path_codec::from_git_bytes(name));
+                gaps.push(format!("{reason} ({shown})"));
+            }
+        }
+    }
+    by_branch
 }
 
 /// The files changed and not committed in the working copy at `top`, as
@@ -831,10 +872,22 @@ fn work_lines(porcelain: &[u8]) -> Vec<String> {
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty());
     while let Some(entry) = entries.next() {
+        // WP-08B FS-005 / WI-6b: this lossy decode is left in place on
+        // purpose, and is display-only. The lines produced reach the pane
+        // through `changed_in` → `Scene::changed` → `look::you_are_here`,
+        // which only counts them and renders them as text; they are never
+        // compared as content, passed back to git, or used as map keys. The
+        // one comparison made on the path here, `is_work`, matches it against
+        // the pure-ASCII constants `.toimija`, `.sykli` and
+        // `.toimija/repo.yaml`, which a U+FFFD replacement character cannot
+        // forge — so a lossy and a byte-exact decode classify every path
+        // identically, and no identity is decided from the lossy string.
         let entry = String::from_utf8_lossy(entry);
         let status = entry.get(..2).unwrap_or_default();
         let path = entry.get(3..).unwrap_or_default();
-        // A rename or a copy is followed by the path it came from.
+        // A rename or a copy is followed by the path it came from. This path
+        // is only rendered into the display line (see the note above), never
+        // compared or matched as identity, so it stays lossy too.
         let from = status
             .contains(['R', 'C'])
             .then(|| entries.next())
@@ -1188,6 +1241,16 @@ impl Scene<'_> {
                         look::Tone::Warn,
                         format!("not read: {name}'s commit times: {why}"),
                     ));
+                }
+                // A ref name that could not be represented is said under the
+                // graph too, never a lossy key aliased onto another branch.
+                if let Some(seen) = seen {
+                    for gap in &seen.committed_gaps {
+                        body.push(look::Text::of(
+                            look::Tone::Warn,
+                            format!("not read: {name}'s commit time: {gap}"),
+                        ));
+                    }
                 }
             }
         }
@@ -2583,7 +2646,10 @@ mod tests {
         assert_eq!(project_of(&members, "two").as_deref(), Some("Two"));
         assert_eq!(project_of(&members, "one").as_deref(), Some("Platform"));
         assert_eq!(project_of(&members, "elsewhere"), None);
-        let committed = committed_from("1700000000 feat/one\n1700000500 origin/main\nodd line\n");
+        let committed = committed_from(
+            b"1700000000 feat/one\n1700000500 origin/main\nodd line\n",
+            &mut Vec::new(),
+        );
         assert_eq!(committed.get("feat/one"), Some(&1_700_000_000));
         assert_eq!(committed.get("origin/main"), Some(&1_700_000_500));
         assert_eq!(committed.len(), 2);
@@ -2625,21 +2691,57 @@ mod tests {
             }
         }
         assert_eq!(
-            committed_by_branch(&Stub(Answer::SpawnFails), Path::new("/w")).unwrap_err(),
+            committed_by_branch(&Stub(Answer::SpawnFails), Path::new("/w"), &mut Vec::new())
+                .unwrap_err(),
             "git could not be run: no git here"
         );
         assert_eq!(
-            committed_by_branch(&Stub(Answer::Exit(128)), Path::new("/w")).unwrap_err(),
+            committed_by_branch(&Stub(Answer::Exit(128)), Path::new("/w"), &mut Vec::new())
+                .unwrap_err(),
             "git for-each-ref failed (exit 128)"
         );
         // The success path is unchanged: the same map as before.
         let committed = committed_by_branch(
             &Stub(Answer::Output("1700000000 feat/one\n")),
             Path::new("/w"),
+            &mut Vec::new(),
         )
         .expect("read");
         assert_eq!(committed.get("feat/one"), Some(&1_700_000_000));
         assert_eq!(committed.len(), 1);
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): a ref name is an identity — matched
+    /// against the graph's branch names — so it decodes strictly. A name that
+    /// is not UTF-8 is a said gap, excluded from the map, never a lossy U+FFFD
+    /// key that could alias another branch's commit time onto it. The
+    /// strictness removed, the lossy key enters the map and this test goes red.
+    #[test]
+    fn an_unrepresentable_ref_name_is_a_said_gap_not_a_lossy_key() {
+        let mut gaps = Vec::new();
+        let committed = committed_from(
+            b"1700000000 feat/one\n1700000500 bad\xffname\n1700000600 origin/main\n",
+            &mut gaps,
+        );
+        // The representable branches keep their commit times.
+        assert_eq!(committed.get("feat/one"), Some(&1_700_000_000));
+        assert_eq!(committed.get("origin/main"), Some(&1_700_000_600));
+        // The unrepresentable name is excluded from the map and said as a
+        // gap, never entered as a lossy U+FFFD key.
+        assert_eq!(committed.len(), 2, "{committed:?}");
+        assert!(
+            !committed.keys().any(|key| key.contains('\u{FFFD}')),
+            "no lossy U+FFFD key may enter the map: {committed:?}"
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("not UTF-8"), "{:?}", gaps[0]);
+
+        // Two distinct non-UTF-8 names must not alias to one key: both are
+        // refused and said, so neither can collide with the other.
+        let mut gaps2 = Vec::new();
+        let committed2 = committed_from(b"1 bad\xffname\n2 bad\xfename\n", &mut gaps2);
+        assert!(committed2.is_empty(), "{committed2:?}");
+        assert_eq!(gaps2.len(), 2, "{gaps2:?}");
     }
 
     #[cfg(unix)]

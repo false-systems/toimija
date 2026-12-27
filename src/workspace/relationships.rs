@@ -64,18 +64,16 @@ pub fn collect(
         let Some(name) = path.file_name() else {
             continue;
         };
-        listed_names.insert(name.to_string_lossy().into_owned());
         let source = crate::path_codec::display(path);
-        let Some(name) = name.to_str() else {
-            gap(
-                gaps,
-                &source,
-                "non-UTF-8 repository name; dependencies not inferred",
-            );
+        // WP-08B FS-005 / WI-6b: only a name that can be represented exactly
+        // is listed. A lossy name could alias a distinct directory into
+        // `listed_names` and so falsely satisfy a declared endpoint.
+        let Some(name) = listed_name(name, &source, gaps) else {
             continue;
         };
+        listed_names.insert(name.clone());
         match path.canonicalize() {
-            Ok(root) => repositories.push((name.to_owned(), root)),
+            Ok(root) => repositories.push((name, root)),
             Err(error) => gap(
                 gaps,
                 &source,
@@ -189,6 +187,23 @@ pub fn collect(
         }
     }
     found.into_iter().collect()
+}
+
+/// The name under which a repository is listed for declared-endpoint
+/// matching, if it can be represented exactly. A name that is not UTF-8 is a
+/// said gap (WP-08B FS-005 / WI-6b): it is returned as `None` and never
+/// inserted lossily, where a U+FFFD string could alias a distinct directory
+/// and falsely satisfy a declared endpoint.
+fn listed_name(name: &std::ffi::OsStr, source: &str, gaps: &mut Vec<NotRead>) -> Option<String> {
+    let Some(name) = name.to_str() else {
+        gap(
+            gaps,
+            source,
+            "non-UTF-8 repository name; dependencies not inferred",
+        );
+        return None;
+    };
+    Some(name.to_owned())
 }
 
 fn gap(gaps: &mut Vec<NotRead>, source: &str, reason: &str) {
@@ -475,4 +490,47 @@ fn locked_git_sources(text: &str, comment: char) -> Result<Vec<String>, &'static
         }
     }
     Ok(urls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WP-08B FS-005 / WI-6b (#324): a repository name that is not UTF-8 is a
+    /// said gap, never inserted lossily into `listed_names`, where a U+FFFD
+    /// string could alias a distinct directory and falsely satisfy a declared
+    /// endpoint. The strictness removed, the lossy alias is returned and this
+    /// test goes red.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_repository_name_is_a_gap_never_a_lossy_listed_name() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let mut gaps = Vec::new();
+        // A UTF-8 name is listed as itself, with no gap.
+        assert_eq!(
+            listed_name(OsStr::new("toimija"), "ws/toimija", &mut gaps).as_deref(),
+            Some("toimija")
+        );
+        assert!(gaps.is_empty(), "{gaps:?}");
+
+        // A non-UTF-8 name is a said gap, not a lossy listed name.
+        let bad = OsStr::from_bytes(b"bad\xffname");
+        assert!(bad.to_str().is_none(), "fixture must be non-UTF-8");
+        assert_eq!(
+            listed_name(bad, "ws/bad", &mut gaps),
+            None,
+            "a non-UTF-8 name must not be listed, even lossily"
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].reason.contains("non-UTF-8"), "{:?}", gaps[0].reason);
+
+        // Two distinct non-UTF-8 names must not alias to one listed name:
+        // both are refused, so neither can satisfy a declared endpoint.
+        let other = OsStr::from_bytes(b"bad\xfename");
+        let mut gaps2 = Vec::new();
+        assert_eq!(listed_name(other, "ws/other", &mut gaps2), None);
+        assert_eq!(gaps2.len(), 1, "{gaps2:?}");
+    }
 }

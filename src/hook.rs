@@ -40,16 +40,27 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
     if output.status != 0 {
         bail!("not inside a git repository");
     }
-    let text = output.stdout_lossy();
-    let mut lines = text.lines();
+    // WP-08B FS-005 / WI-6b: these two lines are paths used as filesystem
+    // identity — the folder a hook is written into and the path it is
+    // compared against — so they decode byte-exactly, never lossily. A U+FFFD
+    // string could alias two distinct hook locations into one and install a
+    // hook where git would never run it.
+    let mut lines = output.stdout.split(|byte| *byte == b'\n').map(|line| {
+        // As `str::lines`: a carriage return before the newline belongs to
+        // the line ending, not to the path.
+        line.strip_suffix(b"\r").unwrap_or(line)
+    });
     let (Some(common), Some(active)) = (lines.next(), lines.next()) else {
         bail!("git did not say where this clone keeps its hooks");
     };
-    let folder = Path::new(common).join("hooks");
-    if Path::new(active) != folder {
+    let common = crate::path_codec::from_git_bytes(common);
+    let active = crate::path_codec::from_git_bytes(active);
+    let folder = common.join("hooks");
+    if active != folder {
         eprintln!(
-            "toimija hook install: refusing: core.hooksPath sends git to {active}, so a hook in {} would never run; unset it, or run `toimija pending --quick || true` from the post-checkout hook there",
-            folder.display()
+            "toimija hook install: refusing: core.hooksPath sends git to {}, so a hook in {} would never run; unset it, or run `toimija pending --quick || true` from the post-checkout hook there",
+            crate::path_codec::display(&active),
+            crate::path_codec::display(&folder)
         );
         return Ok(3);
     }
@@ -58,13 +69,13 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
     if path.is_symlink() {
         eprintln!(
             "toimija hook install: refusing a symlink at {}",
-            path.display()
+            crate::path_codec::display(&path)
         );
         return Ok(3);
     }
     match std::fs::read(&path) {
         Ok(existing) if existing == wanted.as_bytes() => {
-            println!("unchanged: {}", path.display());
+            println!("unchanged: {}", crate::path_codec::display(&path));
             return Ok(0);
         }
         Ok(existing)
@@ -86,7 +97,7 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
                     Ok(())
                 },
             )?;
-            println!("updated: {}", path.display());
+            println!("updated: {}", crate::path_codec::display(&path));
             return Ok(0);
         }
         Ok(existing) => {
@@ -97,15 +108,15 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
             };
             eprintln!(
                 "toimija hook install: refusing: {} {why}; toimija leaves it as it is. Run `toimija pending --quick || true` from it to surface what needs a human",
-                path.display()
+                crate::path_codec::display(&path)
             );
             return Ok(3);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => bail!("cannot read {}: {error}", path.display()),
+        Err(error) => bail!("cannot read {}: {error}", crate::path_codec::display(&path)),
     }
     std::fs::create_dir_all(&folder)
-        .with_context(|| format!("cannot write {}", folder.display()))?;
+        .with_context(|| format!("cannot write {}", crate::path_codec::display(&folder)))?;
     // create_new (O_EXCL) refuses an existing path — a symlink included — so
     // the read above and this write cannot race, and a dangling link is never
     // followed.
@@ -114,16 +125,20 @@ pub fn install(runner: &dyn CommandRunner, cwd: &Path) -> Result<i32> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             eprintln!(
                 "toimija hook install: refusing: {} appeared while installing; toimija leaves it as it is",
-                path.display()
+                crate::path_codec::display(&path)
             );
             return Ok(3);
         }
-        Err(error) => bail!("cannot write {}: {error}", path.display()),
+        Err(error) => bail!(
+            "cannot write {}: {error}",
+            crate::path_codec::display(&path)
+        ),
     };
     file.write_all(wanted.as_bytes())
-        .with_context(|| format!("cannot write {}", path.display()))?;
-    executable(&path).with_context(|| format!("cannot write {}", path.display()))?;
-    println!("installed: {}", path.display());
+        .with_context(|| format!("cannot write {}", crate::path_codec::display(&path)))?;
+    executable(&path)
+        .with_context(|| format!("cannot write {}", crate::path_codec::display(&path)))?;
+    println!("installed: {}", crate::path_codec::display(&path));
     Ok(0)
 }
 
@@ -152,5 +167,47 @@ mod tests {
             script.contains("toimija pending --quick || true"),
             "{script}"
         );
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): the common dir and the active hooks path
+    /// are filesystem identity, compared byte-exactly. Two locations that
+    /// differ only in a non-UTF-8 byte are distinct directories; lossy, they
+    /// alias to one U+FFFD path and the refusal is skipped, installing a hook
+    /// where git would never run it. The strictness removed, that alias
+    /// appears and this test goes red.
+    #[cfg(unix)]
+    #[test]
+    fn install_compares_hook_paths_byte_exactly_never_lossy() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().as_os_str().as_bytes();
+        // common dir = <base>/.git\xff, active hooks = <base>/.git\xfe/hooks:
+        // byte-exact these differ, lossy both decode to <base>/.git�/hooks.
+        let mut stdout = base.to_vec();
+        stdout.extend_from_slice(b"/.git\xff\n");
+        stdout.extend_from_slice(base);
+        stdout.extend_from_slice(b"/.git\xfe/hooks\n");
+
+        struct Stub(Vec<u8>);
+        impl CommandRunner for Stub {
+            fn run(
+                &self,
+                _cwd: &Path,
+                _program: &str,
+                _args: &[&str],
+            ) -> std::io::Result<crate::command::CommandOutput> {
+                Ok(crate::command::CommandOutput {
+                    status: 0,
+                    stdout: self.0.clone(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        // Byte-exact, the active hooks path is not the default under the
+        // common dir, so installing here must be refused (exit 3) before any
+        // file is written.
+        assert_eq!(install(&Stub(stdout), temp.path()).unwrap(), 3);
     }
 }
