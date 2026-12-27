@@ -2088,12 +2088,27 @@ fn run_hook(args: HookArgs) -> Result<i32> {
             let here = git::locate(&runner, &cwd).context("not a Git repository")?;
             let branch = if branch == "HEAD" {
                 let reference = runner.run(&here.root, "git", &["symbolic-ref", "-q", "HEAD"])?;
-                let text = reference.stdout_lossy();
-                let Some(name) = text
-                    .trim()
-                    .strip_prefix("refs/heads/")
-                    .filter(|_| reference.status == 0)
-                else {
+                // A nonzero exit (a detached or unborn HEAD) is a known answer,
+                // not a gap: no handover lookup happens.
+                if reference.status != 0 {
+                    return Ok(0);
+                }
+                // WP-08B FS-005 / WI-6b: the branch name is an identity — it
+                // becomes the handover's file name — so it decodes strictly,
+                // never lossily. A name that is not UTF-8 cannot be represented
+                // as this architecture's &str identities, so it is a said gap,
+                // not a U+FFFD name that could alias another branch's handover.
+                let name = match git::strict_name(&reference.stdout, "HEAD symbolic-ref output") {
+                    Ok(name) => name,
+                    Err(reason) => {
+                        println!(
+                            "HEAD: the branch name git gave could not be represented ({reason}); no handover lookup is possible."
+                        );
+                        return Ok(0);
+                    }
+                };
+                // A ref outside refs/heads/ is a known answer too, not a gap.
+                let Some(name) = name.trim().strip_prefix("refs/heads/") else {
                     return Ok(0);
                 };
                 name.to_owned()
