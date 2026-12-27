@@ -219,7 +219,7 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
             // skipped — where a name cannot be represented it is a gap.
             unreadable.push(format!(
                 "{}: the file name is not a work this view can name",
-                entry.path().display()
+                crate::path_codec::display(&entry.path())
             ));
             continue;
         };
@@ -232,7 +232,10 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
                     Some(named) if named == branch => found.push((branch.to_string(), handover)),
                     other => unreadable.push(format!(
                         "{}: the handover names work {} but its file is {}'s",
-                        entry.path().display(),
+                        // The path is hand-named input too: displayed escaped,
+                        // so a filename carrying a newline or escape cannot
+                        // forge the reason (review round 3, look).
+                        crate::path_codec::display(&entry.path()),
                         // Both names are hand-writable or hand-named input:
                         // escaped, so neither can forge a line or emit a raw
                         // escape into the reason (review rounds 1 and 2).
@@ -1619,6 +1622,20 @@ mod tests {
             unreadable[0].contains("bad\\nforge"),
             "escaped form missing: {:?}",
             unreadable[0]
+        );
+
+        // Review round 3 (look): a filename carrying a literal newline is
+        // displayed escaped too, so the path cannot forge the reason.
+        fs::write(
+            common.join(HANDOVERS_DIR).join("bad\nname.json"),
+            serde_json::to_string(&note(600, "elsewhere", "x")).unwrap(),
+        )
+        .unwrap();
+        let (_all, unreadable) = handovers(&common);
+        assert_eq!(unreadable.len(), 2, "{unreadable:?}");
+        assert!(
+            unreadable.iter().all(|reason| !reason.contains('\n')),
+            "raw newline in a reason: {unreadable:?}"
         );
     }
 
