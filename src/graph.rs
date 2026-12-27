@@ -1733,9 +1733,12 @@ mod tests {
         );
         // The grandchild was killed with the group. It may linger as a
         // zombie until its reaper collects it — and in a container whose
-        // PID 1 does not reap orphans, forever — so assert it is DEAD (gone
-        // or a zombie), not that it was reaped: ESRCH depends on who reaps
-        // (review rounds 3 and 4, blocking).
+        // PID 1 does not reap orphans, forever — so assert it is DEAD, not
+        // that it was reaped (review rounds 3 and 4, blocking). kill(pid, 0)
+        // answering ESRCH is unambiguous; when the pid still exists, only a
+        // successful ps showing a zombie state proves death — a failed ps
+        // proves nothing, so a surviving grandchild cannot pass (review
+        // round 5, look).
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .expect("the grandchild wrote its pid")
             .trim()
@@ -1743,19 +1746,23 @@ mod tests {
             .expect("a pid");
         let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            let stat = std::process::Command::new("ps")
-                .args(["-o", "stat=", "-p", &pid.to_string()])
-                .output();
-            let dead = match stat {
-                Ok(output) => {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    let state = text.trim();
-                    // No such process, or a zombie: dead either way.
-                    state.is_empty() || state.starts_with('Z')
-                }
-                Err(_) => false,
-            };
-            if dead {
+            // SAFETY: signal 0 only asks whether the pid exists.
+            let rc = unsafe { libc::kill(pid, 0) };
+            let gone =
+                rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            let zombie = rc == 0
+                && match std::process::Command::new("ps")
+                    .args(["-o", "stat=", "-p", &pid.to_string()])
+                    .output()
+                {
+                    Ok(output) if output.status.success() => {
+                        String::from_utf8_lossy(&output.stdout)
+                            .trim()
+                            .starts_with('Z')
+                    }
+                    _ => false,
+                };
+            if gone || zombie {
                 break;
             }
             assert!(
