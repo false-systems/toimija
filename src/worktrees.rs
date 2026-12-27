@@ -147,7 +147,7 @@ pub fn find<R: CommandRunner>(
     if linked.is_empty() {
         return with_said_gaps(Finished::none(), gaps);
     }
-    let mut refs = match git::run_git_observed(runner, &here.root, &FOR_EACH_REF) {
+    let refs = match git::run_git_observed(runner, &here.root, &FOR_EACH_REF) {
         Ok(bytes) => RefListing::parse(&bytes),
         Err(reason) => {
             return with_said_gaps(
@@ -156,7 +156,10 @@ pub fn find<R: CommandRunner>(
             );
         }
     };
-    gaps.append(&mut refs.gaps);
+    // WP-08B WI-6b (review round 2, blocking): clone the gaps, never append
+    // them away — refs.base() reads refs.gaps to refuse a fallback base, and
+    // emptying the vector here would disarm that guard.
+    gaps.extend(refs.gaps.iter().cloned());
 
     // Gone on origin first. A branch pushed to an upstream of its own that is
     // still there is finished if the remote default branch already has its
@@ -599,6 +602,38 @@ mod tests {
         let clean = RefListing::parse(b"refs/remotes/origin/main\0\0\0\0\n".as_slice());
         assert_eq!(clean.gaps.len(), 0);
         assert_eq!(clean.base().as_deref(), Some("refs/remotes/origin/main"));
+    }
+
+    /// WP-08B WI-6b (review round 2, blocking): find() must not empty
+    /// refs.gaps before refs.base() reads it — with the gaps moved away,
+    /// the guard is disarmed, the base falls back to origin/main, and the
+    /// worktree is marked finished against the wrong default branch with a
+    /// removal suggestion. Appending the gaps away instead of cloning
+    /// them makes this go red.
+    #[test]
+    fn a_gapped_ref_listing_never_marks_a_worktree_finished_against_a_fallback_base() {
+        // w1 tracks origin/w1 (still there, not the base); the listing
+        // carries an unrepresentable origin/HEAD target line.
+        let for_each_ref = b"refs/heads/w1\0refs/remotes/origin/w1\0\0\0\n\
+             refs/remotes/origin/w1\0\0\0\0\n\
+             refs/remotes/origin/main\0\0\0\0\n\
+             refs/remotes/origin/HEAD\0\0\0refs/remotes/origin/bad\xffmain\n"
+            .to_vec();
+        let head = "1".repeat(40);
+        let (_temp, here, _w1, runner) = found(
+            head.as_bytes(),
+            b"refs/heads/w1",
+            &for_each_ref,
+            b"", // rev-list: nothing lacking
+        );
+        let finished = find(&runner, &here, no_sessions);
+        assert!(
+            finished.worktrees.is_empty(),
+            "a gapped listing must not mark a worktree finished against a fallback base: {:?}",
+            finished.worktrees
+        );
+        let warning = finished.warning().expect("the gap is said");
+        assert!(warning.contains("not UTF-8"), "{warning}");
     }
 
     #[test]

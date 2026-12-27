@@ -684,16 +684,24 @@ fn write_workset_contract(output: &mut String) {
 
 /// `<n> ahead, <m> behind <ref> (<what the ref is>)`, or why it is unknown.
 fn ahead_behind_label(git: &crate::git::GitState) -> String {
-    // WP-08B WI-6b (review round 1, blocking): an unrepresentable upstream
+    // WP-08B WI-6b (review rounds 1-2, blocking): an unrepresentable upstream
     // name is never read as "no upstream and no remote default branch" — the
-    // gap says what is unknown, and kept counts are attributed to it.
+    // gap says what is unknown, and counts are attributed to what they were
+    // actually counted against, never misattributed to the upstream.
     if let Some(gap) = git
         .identity_gaps
         .iter()
         .find(|gap| gap.contains("branch.upstream"))
     {
-        return match (git.ahead, git.behind) {
-            (Some(ahead), Some(behind)) => format!(
+        return match (git.ahead, git.behind, git.ahead_behind_ref.as_deref()) {
+            // Counted against a named ref (the remote default branch, when
+            // the upstream is gone and Git supplied no branch.ab): attributed
+            // to that ref, with the upstream's gap said alongside.
+            (Some(ahead), Some(behind), Some(against)) => format!(
+                "{ahead} ahead, {behind} behind {against} (the upstream's name could not be represented: {gap})"
+            ),
+            // Counted against the upstream itself, whose name is the gap.
+            (Some(ahead), Some(behind), None) => format!(
                 "{ahead} ahead, {behind} behind an upstream whose name could not be represented ({gap})"
             ),
             _ => format!("unknown — {gap}"),
@@ -921,14 +929,14 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    /// WP-08B WI-6b (review round 1, blocking): an unrepresentable upstream
-    /// name is never rendered as "no upstream and no remote default
-    /// branch" — the gap says what is unknown, and kept counts are
-    /// attributed to it. The gap arm removed, the old catch-all lies and
-    /// this goes red.
+    /// WP-08B WI-6b (review rounds 1-2, blocking): an unrepresentable upstream
+    /// name is never rendered as "no upstream and no remote default branch",
+    /// and counts are attributed to what they were counted against — never
+    /// misattributed to the upstream. The gap arm removed or made
+    /// ref-blind, the old catch-all lies and this goes red.
     #[test]
     fn an_unrepresentable_upstream_is_not_rendered_as_no_upstream() {
-        let git = |ahead, behind| crate::git::GitState {
+        let git = |ahead, behind, ahead_behind_ref: Option<&str>| crate::git::GitState {
             repo_root: PathBuf::from("/repo"),
             git_dir: None,
             branch: Some("feat/x".to_string()),
@@ -936,7 +944,7 @@ mod tests {
             upstream: None,
             ahead,
             behind,
-            ahead_behind_ref: None,
+            ahead_behind_ref: ahead_behind_ref.map(str::to_owned),
             base: None,
             merge_base: None,
             detached: false,
@@ -953,16 +961,28 @@ mod tests {
                 "branch.upstream is not UTF-8 and cannot be represented exactly".to_string(),
             ],
         };
-        // Counts kept: attributed to the unrepresentable upstream, not dropped.
-        let label = ahead_behind_label(&git(Some(2), Some(1)));
+        // Counts against the upstream itself, whose name is the gap.
+        let label = ahead_behind_label(&git(Some(2), Some(1), None));
         assert!(label.contains("2 ahead, 1 behind"), "{label}");
         assert!(label.contains("could not be represented"), "{label}");
         assert!(
             !label.contains("no upstream and no remote default branch"),
             "{label}"
         );
+        // Counts against a named ref (the remote default branch, the
+        // upstream gone): attributed to that ref, never to the upstream.
+        let label = ahead_behind_label(&git(Some(2), Some(1), Some("refs/remotes/origin/main")));
+        assert!(
+            label.contains("2 ahead, 1 behind refs/remotes/origin/main"),
+            "{label}"
+        );
+        assert!(label.contains("could not be represented"), "{label}");
+        assert!(
+            !label.contains("behind an upstream whose name"),
+            "counts against a named ref must not be misattributed: {label}"
+        );
         // No counts: unknown, with the gap said.
-        let label = ahead_behind_label(&git(None, None));
+        let label = ahead_behind_label(&git(None, None, None));
         assert!(label.contains("unknown"), "{label}");
         assert!(label.contains("branch.upstream"), "{label}");
         assert!(
