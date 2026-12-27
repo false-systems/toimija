@@ -553,10 +553,12 @@ fn read_ref_facts(
         match discovered.as_ref() {
             Some(base) => {
                 match run_git_answered(runner, repo_root, &["merge-base", "HEAD", &base.full]) {
-                    Ok(Some(bytes)) => (
-                        Some(String::from_utf8_lossy(&bytes).trim().to_string()),
-                        None,
-                    ),
+                    Ok(Some(bytes)) => match strict_name(&bytes, "merge-base output") {
+                        // WP-08B WI-6b: an oid is an identity — strict, never
+                        // lossy; an unrepresentable answer is a said gap.
+                        Ok(name) => (Some(name.trim().to_string()), None),
+                        Err(reason) => (None, Some(reason)),
+                    },
                     Ok(None) => (None, None),
                     Err(reason) => (None, Some(reason)),
                 }
@@ -815,7 +817,10 @@ fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Result<Option<
             "refs/remotes/origin/HEAD",
         ],
     )? {
-        let short = String::from_utf8_lossy(&bytes).trim().to_string();
+        // WP-08B WI-6b: the ref name is an identity — strict, never lossy.
+        let short = strict_name(&bytes, "origin/HEAD symbolic-ref output")?
+            .trim()
+            .to_string();
         if !short.is_empty() {
             // `--short` disambiguates (`remotes/origin/main` when a local
             // branch or tag shares the name); the full ref is rebuilt from
@@ -848,7 +853,9 @@ fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Result<Option<
             "refs/remotes/*/master",
         ],
     )?;
-    if let Some(name) = remote_default_branch(&String::from_utf8_lossy(&listing)) {
+    if let Some(name) =
+        remote_default_branch(&strict_name(&listing, "remote default branch listing")?)
+    {
         return Ok(Some(Base {
             full: format!("refs/remotes/{name}"),
             name,
@@ -963,6 +970,20 @@ pub(crate) fn run_git_ok(runner: &dyn CommandRunner, cwd: &Path, args: &[&str]) 
 fn run_git_ok_bytes(runner: &dyn CommandRunner, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = runner.run(cwd, "git", args).ok()?;
     (output.status == 0).then_some(output.stdout)
+}
+
+/// WP-08B FS-005 / WI-6b (#324), policy ratified 2026-12-27: decode git
+/// output that becomes an IDENTITY — a ref or branch name, an oid, anything
+/// passed back to git as an argument or used as a map key — strictly. A name
+/// that is not UTF-8 cannot be represented in this architecture's `&str`
+/// identities, so it is a said gap naming what could not be represented,
+/// never a lossy U+FFFD string that could alias two distinct names into one
+/// or be passed back to git corrupted. Lossy decoding remains for
+/// display-only text, where the policy allows it.
+pub(crate) fn strict_name(bytes: &[u8], what: &str) -> Result<String, String> {
+    std::str::from_utf8(bytes)
+        .map(str::to_string)
+        .map_err(|_| format!("{what} is not UTF-8 and cannot be represented exactly"))
 }
 
 /// The coverage source label for the merge-base branch diff.
@@ -1249,6 +1270,20 @@ mod tests {
             );
             self
         }
+
+        /// The same, with raw stdout bytes — for non-UTF-8 fixtures, which a
+        /// `&str` literal cannot carry (WP-08B WI-6b vectors).
+        fn with_bytes(mut self, args: &[&str], status: i32, stdout: &[u8]) -> Self {
+            self.outputs.insert(
+                args.iter().map(|arg| arg.to_string()).collect(),
+                CommandOutput {
+                    status,
+                    stdout: stdout.to_vec(),
+                    stderr: Vec::new(),
+                },
+            );
+            self
+        }
     }
 
     impl CommandRunner for FakeRunner {
@@ -1453,6 +1488,25 @@ R094\tsrc/old.rs\tsrc/renamed.rs
             spawn,
             Err("git failed to spawn: entity not found".to_string())
         );
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): identity decodes are strict — a
+    /// non-UTF-8 name is a said gap, never a lossy U+FFFD string that could
+    /// alias two distinct names. The strictness removed, the lossy alias
+    /// appears and this test goes red.
+    #[test]
+    fn identity_names_decode_strictly_never_lossy() {
+        assert_eq!(
+            strict_name(b"refs/heads/main", "ref"),
+            Ok("refs/heads/main".to_string())
+        );
+        let error = strict_name(b"bad\xffname", "branch").unwrap_err();
+        assert!(error.contains("not UTF-8"), "{error}");
+        assert!(error.contains("branch"), "{error}");
+        // Two distinct non-UTF-8 byte sequences must never decode to the
+        // same identity: both are refused, not lossy-aliased.
+        assert!(strict_name(b"bad\xffname", "branch").is_err());
+        assert!(strict_name(b"bad\xfename", "branch").is_err());
     }
 
     /// What [`DISCOVERY`] prints at the root of a plain checkout at `/repo`.
@@ -1779,6 +1833,82 @@ R094\tsrc/old.rs\tsrc/renamed.rs
                 remote: false,
             }))
         );
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): the base-discovery reads decode ref
+    /// names strictly — a non-UTF-8 name is a said gap (`Err` naming what
+    /// could not be represented), never a lossy U+FFFD string that could
+    /// alias two distinct refs into one base. Either site reverted to lossy
+    /// decoding, its assertion goes red.
+    #[test]
+    fn base_discovery_refuses_unrepresentable_ref_names() {
+        // The origin/HEAD symbolic-ref answer carries a non-UTF-8 name.
+        let runner = FakeRunner::default().with_bytes(
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+            0,
+            b"remotes/origin/bad\xff\n",
+        );
+        let error = discover_base(&runner, Path::new(".")).unwrap_err();
+        assert!(error.contains("not UTF-8"), "{error}");
+        assert!(error.contains("origin/HEAD symbolic-ref output"), "{error}");
+
+        // The for-each-ref fallback listing carries a non-UTF-8 ref name.
+        let runner = FakeRunner::default()
+            .with(
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+                1,
+                "",
+            )
+            .with_bytes(&REMOTE_DEFAULTS, 0, b"refs/remotes/origin/bad\xff \n");
+        let error = discover_base(&runner, Path::new(".")).unwrap_err();
+        assert!(error.contains("not UTF-8"), "{error}");
+        assert!(error.contains("remote default branch listing"), "{error}");
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): the merge-base answer is an oid — an
+    /// identity — so it decodes strictly; an unrepresentable answer fails
+    /// the branch-diff coverage with the said gap, never a lossy oid passed
+    /// back to git. The strict decode removed, the lossy oid flows into the
+    /// diff and this goes red.
+    #[test]
+    fn an_unrepresentable_merge_base_fails_coverage_with_the_gap() {
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with(&STATUS, 0, "# branch.oid headoid\0# branch.head feat/x\0")
+            .with(
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+                1,
+                "",
+            )
+            .with(&REMOTE_DEFAULTS, 0, "refs/remotes/origin/main \n")
+            .with_bytes(
+                &["merge-base", "HEAD", "refs/remotes/origin/main"],
+                0,
+                b"bad\xffoid\n",
+            );
+        let (state, _warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(
+            state.branch_diff_coverage.status,
+            crate::coverage::CoverageStatus::Failed
+        );
+        let reason = state.branch_diff_coverage.reason.as_deref().unwrap_or("");
+        assert!(reason.contains("not UTF-8"), "{reason}");
+        assert!(reason.contains("merge-base output"), "{reason}");
     }
 
     #[test]
