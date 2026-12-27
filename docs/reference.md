@@ -991,11 +991,20 @@ facts and no detail:
 - **review**: the level of the review sykli keeps for the commit's tree as a
   git note (`refs/notes/sykli/review`, written by `sykli review`): `fine`,
   `look`, `BLOCKING`, `overruled` (a person let a blocking review cross),
-  `stale` or `none`. Findings are not shown. A review answers for the base it
-  was read against. `stale` means a review is kept for the tree, but it was
-  read against another commit than the one where this tip and the base part
-  now, so it says nothing of the tip as it stands. Checking that costs one
-  `git merge-base` for each tip that has a review.
+  `stale`, `unreadable` or `none`. Findings are not shown. A verdict is
+  displayed only from the typed `sykli-review.v1` record sykli writes — the
+  schema, the note's content tree equal to the tree it is attached to, and
+  the reviewer evidence it carries; anything else is `unreadable`, with a
+  warning, never `fine` (WP-08B REV-001/REV-002). A review answers for the
+  base it was read against. `stale` means a review is kept for the tree, but
+  it was read against another commit than the one where this tip and the
+  base part now, so it says nothing of the tip as it stands. Checking that
+  costs one `git merge-base` for each tip that has a review. **Limitation**
+  (WP-08B REV-003, owner-ratified 2026-12-27): git notes carry no signature,
+  so a note forged with complete well-formed evidence by anyone with write
+  access to the clone is indistinguishable from a real review — toimija
+  reads what the note says; it does not verify authorship, and no verdict
+  here is proof of who wrote it.
 - **who is there**: the open sessions on that branch in any worktree of the
   clone, live or stale, each with its intent.
 - **person**, only where the branch's landing asks something of a person or

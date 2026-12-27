@@ -214,6 +214,13 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(branch) = name.to_str().and_then(branch_of) else {
+            // WP-08B FS-005 (ratified 2026-12-27): a handover file whose
+            // name cannot be read as a work is said, never silently
+            // skipped — where a name cannot be represented it is a gap.
+            unreadable.push(format!(
+                "{}: the file name is not a work this view can name",
+                entry.path().display()
+            ));
             continue;
         };
         match read_handover_at(&entry.path()) {
@@ -1523,6 +1530,28 @@ mod tests {
             HandoverLook::Mismatch(named) => assert_eq!(named, "elsewhere"),
             other => panic!("expected Mismatch, got {other:?}"),
         }
+    }
+
+    /// WP-08B FS-005 (ratified 2026-12-27): a handover file whose name
+    /// cannot be read as a work is a said gap, never a silent skip. The
+    /// said gap removed, the file vanishes and this test goes red. (The
+    /// name is valid UTF-8 but not a work encoding — `%zz` is not hex — so
+    /// the fixture can be created on any filesystem, APFS included.)
+    #[test]
+    fn a_handover_file_with_an_unreadable_name_is_a_said_gap() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        let dir = common.join(HANDOVERS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        write_handover(&common, &note(100, "main", "on main")).unwrap();
+        // A file whose name branch_of cannot decode as a work.
+        fs::write(dir.join("%zz.json"), "{}").unwrap();
+
+        let (all, unreadable) = handovers(&common);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(unreadable[0].contains("not a work"), "{unreadable:?}");
+        assert!(unreadable[0].contains("%zz.json"), "{unreadable:?}");
     }
 
     #[test]
