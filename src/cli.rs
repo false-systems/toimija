@@ -2170,20 +2170,14 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
         "git",
         &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
     ) {
-        Ok(output) if output.status == 0 => {
-            let text = output.stdout_lossy();
-            let mut lines = text.lines().map(str::trim);
-            let head = lines
-                .next()
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned);
-            let branch = lines
-                .next()
-                .and_then(|line| line.strip_prefix("refs/heads/"))
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned);
-            (head, branch)
-        }
+        Ok(output) if output.status == 0 => match head_and_branch(&output.stdout) {
+            Ok(pair) => pair,
+            Err(reason) => {
+                return Err(anyhow::anyhow!(
+                    "HEAD could not be represented: {reason}; no handover is written"
+                ));
+            }
+        },
         _ => (None, None),
     };
     // A branch with no commit yet: Git names no HEAD, and the HEAD file
@@ -2225,11 +2219,72 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
     Ok(())
 }
 
+/// HEAD's oid and branch name from `git rev-parse HEAD --symbolic-full-name
+/// HEAD`, decoded strictly (WP-08B FS-005 / WI-6b #324, review round 1
+/// look): both are identities — the branch becomes the handover's file
+/// name, the oid is recorded and compared — so an unrepresentable answer
+/// is a said error, never a lossy name that could overwrite another
+/// branch's handover. An unborn HEAD answers neither line; a detached one
+/// names no branch.
+fn head_and_branch(stdout: &[u8]) -> Result<(Option<String>, Option<String>), String> {
+    // As str::trim: the ASCII whitespace off both ends of each line.
+    fn trim(line: &[u8]) -> &[u8] {
+        let start = line
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or(line.len());
+        let end = line
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .map_or(start, |at| at + 1);
+        &line[start..end]
+    }
+    let mut lines = stdout.split(|byte| *byte == b'\n');
+    let head = Some(git::strict_name(
+        trim(lines.next().unwrap_or_default()),
+        "HEAD oid",
+    )?)
+    .filter(|head| !head.is_empty());
+    let branch = match lines.next() {
+        Some(line) => git::strict_name(trim(line), "HEAD branch name")?
+            .strip_prefix("refs/heads/")
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
+        None => None,
+    };
+    Ok((head, branch))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git::GitState;
     use std::path::PathBuf;
+
+    /// WP-08B WI-6b (review round 1, look): HEAD's oid and branch name
+    /// decode strictly — the branch becomes the handover's file name, so a
+    /// lossy name could overwrite another branch's handover. The strict
+    /// decodes removed, the lossy values appear and this goes red.
+    #[test]
+    fn head_and_branch_decode_strictly() {
+        let (head, branch) = head_and_branch(b"abc123\nrefs/heads/feat/x\n").expect("decodes");
+        assert_eq!(head.as_deref(), Some("abc123"));
+        assert_eq!(branch.as_deref(), Some("feat/x"));
+        // A detached HEAD names no branch; an unborn one answers neither.
+        let (head, branch) = head_and_branch(b"abc123\nHEAD\n").expect("decodes");
+        assert_eq!(head.as_deref(), Some("abc123"));
+        assert_eq!(branch, None);
+        let (head, branch) = head_and_branch(b"").expect("decodes");
+        assert_eq!(head, None);
+        assert_eq!(branch, None);
+        // An unrepresentable oid or branch name is a said error.
+        let error = head_and_branch(b"bad\xffoid\nrefs/heads/x\n").unwrap_err();
+        assert!(error.contains("HEAD oid"), "{error}");
+        assert!(error.contains("not UTF-8"), "{error}");
+        let error = head_and_branch(b"abc123\nrefs/heads/bad\xffname\n").unwrap_err();
+        assert!(error.contains("HEAD branch name"), "{error}");
+        assert!(error.contains("not UTF-8"), "{error}");
+    }
 
     fn not_found() -> std::io::Error {
         std::io::Error::from(std::io::ErrorKind::NotFound)

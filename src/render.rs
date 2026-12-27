@@ -684,6 +684,21 @@ fn write_workset_contract(output: &mut String) {
 
 /// `<n> ahead, <m> behind <ref> (<what the ref is>)`, or why it is unknown.
 fn ahead_behind_label(git: &crate::git::GitState) -> String {
+    // WP-08B WI-6b (review round 1, blocking): an unrepresentable upstream
+    // name is never read as "no upstream and no remote default branch" — the
+    // gap says what is unknown, and kept counts are attributed to it.
+    if let Some(gap) = git
+        .identity_gaps
+        .iter()
+        .find(|gap| gap.contains("branch.upstream"))
+    {
+        return match (git.ahead, git.behind) {
+            (Some(ahead), Some(behind)) => format!(
+                "{ahead} ahead, {behind} behind an upstream whose name could not be represented ({gap})"
+            ),
+            _ => format!("unknown — {gap}"),
+        };
+    }
     match (git.ahead, git.behind, git.ahead_behind_ref.as_deref()) {
         (Some(ahead), Some(behind), Some(against)) => {
             let kind = match git.upstream.as_deref() {
@@ -905,6 +920,56 @@ fn source_label(source: &ValidationSource) -> &'static str {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// WP-08B WI-6b (review round 1, blocking): an unrepresentable upstream
+    /// name is never rendered as "no upstream and no remote default
+    /// branch" — the gap says what is unknown, and kept counts are
+    /// attributed to it. The gap arm removed, the old catch-all lies and
+    /// this goes red.
+    #[test]
+    fn an_unrepresentable_upstream_is_not_rendered_as_no_upstream() {
+        let git = |ahead, behind| crate::git::GitState {
+            repo_root: PathBuf::from("/repo"),
+            git_dir: None,
+            branch: Some("feat/x".to_string()),
+            head_oid: Some("abc".to_string()),
+            upstream: None,
+            ahead,
+            behind,
+            ahead_behind_ref: None,
+            base: None,
+            merge_base: None,
+            detached: false,
+            dirty: false,
+            staged_files: Vec::new(),
+            unstaged_files: Vec::new(),
+            untracked_files: Vec::new(),
+            conflicted_files: Vec::new(),
+            conflict_entries: Vec::new(),
+            branch_files: Vec::new(),
+            branch_diff_coverage: crate::coverage::Coverage::unrecorded(),
+            recent_commits: Vec::new(),
+            identity_gaps: vec![
+                "branch.upstream is not UTF-8 and cannot be represented exactly".to_string(),
+            ],
+        };
+        // Counts kept: attributed to the unrepresentable upstream, not dropped.
+        let label = ahead_behind_label(&git(Some(2), Some(1)));
+        assert!(label.contains("2 ahead, 1 behind"), "{label}");
+        assert!(label.contains("could not be represented"), "{label}");
+        assert!(
+            !label.contains("no upstream and no remote default branch"),
+            "{label}"
+        );
+        // No counts: unknown, with the gap said.
+        let label = ahead_behind_label(&git(None, None));
+        assert!(label.contains("unknown"), "{label}");
+        assert!(label.contains("branch.upstream"), "{label}");
+        assert!(
+            !label.contains("no upstream and no remote default branch"),
+            "{label}"
+        );
+    }
 
     #[test]
     fn utc_minute_is_the_civil_date_and_time() {

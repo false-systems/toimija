@@ -495,6 +495,15 @@ impl RefListing {
     /// `origin/HEAD`'s target, else what [`git::remote_default_branch`] picks.
     /// A full ref (`refs/remotes/origin/main`); `None` with no remote one.
     fn base(&self) -> Option<String> {
+        // WP-08B WI-6b (review round 1, blocking): a line that could not be
+        // represented may have been the origin/HEAD determinant — its
+        // refname itself may be the unreadable field — so with any gap the
+        // base is unknown, never a fallback that could name the wrong
+        // default branch and suggest a worktree's removal against it. The
+        // gaps are said through with_said_gaps.
+        if !self.gaps.is_empty() {
+            return None;
+        }
         let remotes = || {
             self.rows
                 .iter()
@@ -572,6 +581,25 @@ fn shell_word(text: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// WP-08B WI-6b (review round 1, blocking): with any unrepresentable
+    /// line the base is unknown — a dropped line may have been the
+    /// origin/HEAD determinant (its refname itself may be the unreadable
+    /// field), and falling back could name the wrong default branch and
+    /// suggest a worktree's removal against it. The guard removed, the
+    /// fallback answers and this goes red.
+    #[test]
+    fn a_listing_with_an_unrepresentable_line_has_no_base() {
+        let mut bytes = b"refs/remotes/origin/main\0\0\0\0\n".to_vec();
+        bytes.extend_from_slice(b"refs/remotes/origin/bad\xffHEAD\0\0\0refs/remotes/origin/main\n");
+        let refs = RefListing::parse(&bytes);
+        assert_eq!(refs.gaps.len(), 1, "{:?}", refs.gaps);
+        assert_eq!(refs.base(), None, "a gap poisons the base, said elsewhere");
+        // The same listing without the bad line names its base as before.
+        let clean = RefListing::parse(b"refs/remotes/origin/main\0\0\0\0\n".as_slice());
+        assert_eq!(clean.gaps.len(), 0);
+        assert_eq!(clean.base().as_deref(), Some("refs/remotes/origin/main"));
+    }
 
     #[test]
     fn the_porcelain_listing_names_each_worktree_and_its_state() {
