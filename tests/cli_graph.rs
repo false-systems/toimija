@@ -215,10 +215,14 @@ fn the_base_check_costs_one_git_process_per_reviewed_tip_and_none_otherwise() {
             .unwrap();
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     };
-    let note = format!(
-        r#"{{"schema":"sykli-review.v1","level":"fine","base":"{}","overruled":null}}"#,
-        rev("origin/main")
-    );
+    let tree = rev("work^{tree}");
+    let head = rev("work");
+    let first_base = rev("origin/main");
+    let note = |tree: &str, head: &str| {
+        format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{first_base}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":null}}"#
+        )
+    };
     run_git(
         dir.path(),
         &[
@@ -227,8 +231,8 @@ fn the_base_check_costs_one_git_process_per_reviewed_tip_and_none_otherwise() {
             "refs/notes/sykli/review",
             "add",
             "-m",
-            &note,
-            &rev("work^{tree}"),
+            &note(&tree, &head),
+            &tree,
         ],
     );
     let reviewed = git_verbs(dir.path());
@@ -263,7 +267,7 @@ fn the_base_check_costs_one_git_process_per_reviewed_tip_and_none_otherwise() {
             "refs/notes/sykli/review",
             "add",
             "-m",
-            &note,
+            &note(&rev("work^{tree}"), &rev("work")),
             &rev("work^{tree}"),
         ],
     );

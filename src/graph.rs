@@ -252,12 +252,13 @@ pub fn build(
                     review: if base_id.as_deref() == Some(sha) {
                         // The base is measured against nothing: its review
                         // is the one it was landed with.
-                        review_of(runner, repo_root, reviews.get(tree), Measured::Base)
+                        review_of(runner, repo_root, reviews.get(tree), tree, Measured::Base)
                     } else {
                         review_of(
                             runner,
                             repo_root,
                             reviews.get(tree),
+                            tree,
                             Measured::Against {
                                 tip: sha,
                                 base: base_id.as_deref(),
@@ -297,7 +298,7 @@ pub fn build(
                     branches: vec![name],
                     subject: subject.to_string(),
                     proof: prover(repo_root, id),
-                    review: review_of(runner, repo_root, reviews.get(tree), Measured::Base),
+                    review: review_of(runner, repo_root, reviews.get(tree), tree, Measured::Base),
                     sessions: Vec::new(),
                     approval: None,
                 },
@@ -382,6 +383,7 @@ fn review_of(
     runner: &dyn CommandRunner,
     repo_root: &Path,
     blob: Option<&String>,
+    tree: &str,
     measured: Measured<'_>,
 ) -> Review {
     let Some(blob) = blob else {
@@ -393,6 +395,20 @@ fn review_of(
     let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Review::Unreadable;
     };
+    // WP-08B REV-001/REV-002 (ratified 2026-12-27): a verdict is displayed
+    // only from a typed `sykli-review.v1` record — the schema sykli writes,
+    // the content tree equal to the tree the note is attached to, and
+    // reviewer evidence (who reviewed, and whether independently). An
+    // evidence-free or wrong-tree note is unreadable, never fine.
+    if note["schema"].as_str() != Some("sykli-review.v1") {
+        return Review::Unreadable;
+    }
+    if note["tree"].as_str() != Some(tree) {
+        return Review::Unreadable;
+    }
+    if note["reviewer"].as_str().unwrap_or("").is_empty() || !note["independent"].is_string() {
+        return Review::Unreadable;
+    }
     let level = (note["level"].as_str(), note["overruled"].is_null());
     if !matches!(level.0, Some("fine" | "look" | "blocking")) {
         return Review::Unreadable;
@@ -1047,6 +1063,15 @@ mod tests {
             .collect()
     }
 
+    /// A well-formed `sykli-review.v1` note, as sykli writes it: the typed
+    /// record a verdict is displayed from (WP-08B REV-001/REV-002, ratified
+    /// 2026-12-27). `overruled` is the JSON value of that field.
+    fn review_note(tree: &str, head: &str, base: &str, level: &str, overruled: &str) -> String {
+        format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{base}","level":"{level}","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":{overruled}}}"#
+        )
+    }
+
     fn tip<'a>(graph: &'a Graph, branch: &str) -> &'a Tip {
         tips(graph)
             .into_iter()
@@ -1076,17 +1101,22 @@ mod tests {
             );
         };
         let base = run(root, &["rev-parse", "origin/main"]);
+        let work = run(root, &["rev-parse", "work"]);
+        let other = run(root, &["rev-parse", "other"]);
         note(
             &work_tree,
-            &format!(r#"{{"level":"look","base":"{base}","overruled":null}}"#),
+            &review_note(&work_tree, &work, &base, "look", "null"),
         );
         note(
             &other_tree,
-            &format!(
-                r#"{{"level":"blocking","base":"{base}","overruled":{{"why":"accepted","at":1}}}}"#
+            &review_note(
+                &other_tree,
+                &other,
+                &base,
+                "blocking",
+                r#"{"why":"accepted","at":1}"#,
             ),
         );
-        let work = run(root, &["rev-parse", "work"]);
         let prover = |_: &Path, commit: &str| {
             if commit == work {
                 Proof::Passed
@@ -1122,6 +1152,8 @@ mod tests {
         let root = dir.path();
         let work_tree = run(root, &["rev-parse", "work^{tree}"]);
         let other_tree = run(root, &["rev-parse", "other^{tree}"]);
+        let base = run(root, &["rev-parse", "origin/main"]);
+        let work = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1130,10 +1162,7 @@ mod tests {
                 REVIEW_NOTES,
                 "add",
                 "-m",
-                &format!(
-                    r#"{{"level":"blocking","base":"{}","overruled":null}}"#,
-                    run(root, &["rev-parse", "origin/main"])
-                ),
+                &review_note(&work_tree, &work, &base, "blocking", "null"),
                 &work_tree,
             ],
         );
@@ -1166,11 +1195,10 @@ mod tests {
         let Some(dir) = repo() else { return };
         let root = dir.path();
         let base = run(root, &["rev-parse", "origin/main"]);
-        let fine = format!(
-            r#"{{"schema":"sykli-review.v1","level":"fine","base":"{base}","overruled":null}}"#
-        );
         let note = |notes: &str, branch: &str| {
             let tree = run(root, &["rev-parse", &format!("{branch}^{{tree}}")]);
+            let head = run(root, &["rev-parse", branch]);
+            let fine = review_note(&tree, &head, &base, "fine", "null");
             run(root, &["notes", "--ref", notes, "add", "-m", &fine, &tree]);
         };
         note("refs/notes/sykli/review", "work");
@@ -1181,6 +1209,125 @@ mod tests {
         assert_eq!(tip(&graph, "other").review, Review::None);
     }
 
+    /// WP-08B REV-001 (ratified 2026-12-27): an evidence-free note is never
+    /// a fine. The typed checks removed, the evidence-free note below would
+    /// display as fine and this test goes red.
+    #[test]
+    fn an_evidence_free_note_is_unreadable_never_fine() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        let base = run(root, &["rev-parse", "origin/main"]);
+        let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
+        // The old minimal shape: a level and a base, no schema, no tree, no
+        // reviewer evidence.
+        let bare = format!(r#"{{"level":"fine","base":"{base}","overruled":null}}"#);
+        run(
+            root,
+            &["notes", "--ref", REVIEW_NOTES, "add", "-m", &bare, &tree],
+        );
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+        let text = render_text(&graph);
+        assert!(!text.contains("review: fine"), "{text}");
+        assert!(
+            graph.warnings.iter().any(|w| w.contains("work")),
+            "{:?}",
+            graph.warnings
+        );
+
+        // The same note complete in every field but the reviewer evidence.
+        let no_reviewer = format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{base}","level":"fine","findings":[],"authors":["ada"],"at":1,"overruled":null}}"#
+        );
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &no_reviewer,
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+
+        // Complete in every field but the schema: another schema is not a
+        // review this view can read, whatever else it carries.
+        let wrong_schema = format!(
+            r#"{{"schema":"sykli-review.v0","tree":"{tree}","head":"{head}","base":"{base}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":null}}"#
+        );
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &wrong_schema,
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+
+        // Positive control: the complete typed record displays its verdict.
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &review_note(&tree, &head, &base, "fine", "null"),
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Fine);
+    }
+
+    /// WP-08B REV-002 (ratified 2026-12-27): a note whose content names
+    /// another tree than the one it is attached to is unreadable. The tree
+    /// check removed, it would display as fine and this test goes red.
+    #[test]
+    fn a_note_naming_another_tree_is_unreadable() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        let base = run(root, &["rev-parse", "origin/main"]);
+        let work_tree = run(root, &["rev-parse", "work^{tree}"]);
+        let other_tree = run(root, &["rev-parse", "other^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
+        // Attached to work's tree, but its content names other's tree.
+        let wrong_tree = review_note(&other_tree, &head, &base, "fine", "null");
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-m",
+                &wrong_tree,
+                &work_tree,
+            ],
+        );
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+        let text = render_text(&graph);
+        assert!(!text.contains("review: fine"), "{text}");
+    }
+
     /// A review answers for the base it was read against. Where the tip is
     /// now measured against another commit, the review is stale, whatever it
     /// said, and is never shown as its level.
@@ -1188,25 +1335,19 @@ mod tests {
     fn a_review_read_against_another_base_is_stale_never_its_level() {
         let Some(dir) = repo() else { return };
         let root = dir.path();
-        let note = |branch: &str, json: &str| {
+        let note = |branch: &str, base: &str, level: &str, overruled: &str| {
             let tree = run(root, &["rev-parse", &format!("{branch}^{{tree}}")]);
+            let head = run(root, &["rev-parse", branch]);
+            let json = review_note(&tree, &head, base, level, overruled);
             run(
                 root,
-                &["notes", "--ref", REVIEW_NOTES, "add", "-m", json, &tree],
+                &["notes", "--ref", REVIEW_NOTES, "add", "-m", &json, &tree],
             );
         };
         // Read against a commit that is not where `work` and the base part.
         let elsewhere = run(root, &["rev-parse", "other"]);
-        note(
-            "work",
-            &format!(r#"{{"level":"fine","base":"{elsewhere}","overruled":null}}"#),
-        );
-        note(
-            "other",
-            &format!(
-                r#"{{"level":"blocking","base":"{elsewhere}","overruled":{{"why":"x","at":1}}}}"#
-            ),
-        );
+        note("work", &elsewhere, "fine", "null");
+        note("other", &elsewhere, "blocking", r#"{"why":"x","at":1}"#);
         let none = |_: &Path, _: &str| Proof::NotRun;
         let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
         assert_eq!(tip(&graph, "work").review, Review::Stale);
@@ -1221,6 +1362,7 @@ mod tests {
         // The base moves on: a review that held for the earlier base is stale.
         let first = run(root, &["rev-parse", "origin/main"]);
         let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1230,7 +1372,7 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{first}","overruled":null}}"#),
+                &review_note(&tree, &head, &first, "fine", "null"),
                 &tree,
             ],
         );
@@ -1240,6 +1382,7 @@ mod tests {
         run(root, &["merge", "-q", "--no-edit", "other"]);
         run(root, &["update-ref", "refs/remotes/origin/main", "other"]);
         let merged_tree = run(root, &["rev-parse", "work^{tree}"]);
+        let merged_head = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1249,14 +1392,18 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{first}","overruled":null}}"#),
+                &review_note(&merged_tree, &merged_head, &first, "fine", "null"),
                 &merged_tree,
             ],
         );
         let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
         assert_eq!(tip(&graph, "work").review, Review::Stale);
 
-        // A note that names no base is not a review this view can place.
+        // A note that names no base is not a review this view can place:
+        // complete in every other field, so the base check is what refuses it.
+        let no_base = format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{merged_tree}","head":"{merged_head}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":null}}"#
+        );
         run(
             root,
             &[
@@ -1266,7 +1413,7 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                r#"{"level":"fine","overruled":null}"#,
+                &no_base,
                 &merged_tree,
             ],
         );
@@ -1305,6 +1452,7 @@ mod tests {
         let root = dir.path();
         let base = run(root, &["rev-parse", "origin/main"]);
         let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1313,7 +1461,7 @@ mod tests {
                 REVIEW_NOTES,
                 "add",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{base}","overruled":null}}"#),
+                &review_note(&tree, &head, &base, "fine", "null"),
                 &tree,
             ],
         );
@@ -1333,6 +1481,7 @@ mod tests {
         run(root, &["checkout", "-q", "--orphan", "apart"]);
         run(root, &["commit", "-q", "--allow-empty", "-m", "apart"]);
         let apart_tree = run(root, &["rev-parse", "apart^{tree}"]);
+        let apart_head = run(root, &["rev-parse", "apart"]);
         run(
             root,
             &[
@@ -1342,7 +1491,7 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{base}","overruled":null}}"#),
+                &review_note(&apart_tree, &apart_head, &base, "fine", "null"),
                 &apart_tree,
             ],
         );
