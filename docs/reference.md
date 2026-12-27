@@ -306,7 +306,10 @@ whole packet as JSON. It writes nothing. An agent that `run` did not start
 runs it first; any agent runs it again for the state as it is now. Under
 `run` it carries the session's intent and scope, as the marker says them now.
 `--for-diff` adds a section that lists committed, staged, unstaged, untracked
-and conflicted files apart, and `--budget` caps the Markdown.
+and conflicted files apart, and `--budget` caps the Markdown. When a handover
+in the clone could not be read, the packet is printed all the same with the
+warning, and `enter` exits 4 — partial status, not a clean packet (WP-08B
+TOI-002); a whole packet exits 0.
 
 ### What it holds
 
@@ -914,7 +917,11 @@ toimija handovers --json
 Lists the handovers the clone keeps, one line per work (branch): what the last
 agent on each left for the next one, dated. Read-only: it reads the handover
 files in the clone's common git dir, runs no check, assigns nothing and asks no
-network. `--json` emits the same as `toimija-handovers.v1`.
+network. `--json` emits the same as `toimija-handovers.v1`. A handover that
+cannot be read, or whose content names another work than its file, is listed in
+the unreadable reasons (on stderr, and in the JSON `unreadable` array) and the
+command exits 4 — partial, not a clean report; the readable handovers are
+printed all the same (WP-08B TOI-002). A whole report exits 0.
 
 ## What needs you: `pending`
 
@@ -991,11 +998,20 @@ facts and no detail:
 - **review**: the level of the review sykli keeps for the commit's tree as a
   git note (`refs/notes/sykli/review`, written by `sykli review`): `fine`,
   `look`, `BLOCKING`, `overruled` (a person let a blocking review cross),
-  `stale` or `none`. Findings are not shown. A review answers for the base it
-  was read against. `stale` means a review is kept for the tree, but it was
-  read against another commit than the one where this tip and the base part
-  now, so it says nothing of the tip as it stands. Checking that costs one
-  `git merge-base` for each tip that has a review.
+  `stale`, `unreadable` or `none`. Findings are not shown. A verdict is
+  displayed only from the typed `sykli-review.v1` record sykli writes — the
+  schema, the note's content tree equal to the tree it is attached to, and
+  the reviewer evidence it carries; anything else is `unreadable`, with a
+  warning, never `fine` (WP-08B REV-001/REV-002). A review answers for the
+  base it was read against. `stale` means a review is kept for the tree, but
+  it was read against another commit than the one where this tip and the
+  base part now, so it says nothing of the tip as it stands. Checking that
+  costs one `git merge-base` for each tip that has a review. **Limitation**
+  (WP-08B REV-003, owner-ratified 2026-12-27): git notes carry no signature,
+  so a note forged with complete well-formed evidence by anyone with write
+  access to the clone is indistinguishable from a real review — toimija
+  reads what the note says; it does not verify authorship, and no verdict
+  here is proof of who wrote it.
 - **who is there**: the open sessions on that branch in any worktree of the
   clone, live or stale, each with its intent.
 - **person**, only where the branch's landing asks something of a person or
@@ -1490,7 +1506,8 @@ and never with `--no-color` or a non-empty `NO_COLOR`. When toimija cannot do
 what was asked, it says why once, on stderr, and exits 1 (`side --open`
 with neither tmux nor Ghostty prints the command to run on standard output
 instead). When `sessions`,
-`graph` or `side --once` could read only part of what it shows, it prints it
+`graph`, `side --once`, `enter`, `handovers` or `pending` could read only
+part of what it shows, it prints it
 and exits 4. `run` exits with its agent's status. `-v` also logs when each command starts and
 finishes. A command run in a folder that has been deleted, such as
 a removed worktree, says so and names the folder.

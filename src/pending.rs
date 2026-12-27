@@ -65,10 +65,28 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool)
     // A handover on a branch the default branch already contains is a note
     // on merged work, not something that needs a human now. The base is read
     // from files first, then from git, exactly as the packet reads it.
-    let base = work::default_branch(common).or_else(|| {
-        git::default_branch_full(runner, root)
-            .map(|(name, full)| work::DefaultBranch { name, full })
-    });
+    // WP-08B TOI-003: a failed git lookup is said with its kind, and a base
+    // that was never established is noted — not silent.
+    let mut base_lookup_failed = false;
+    let base =
+        work::default_branch(common).or_else(|| match git::default_branch_full(runner, root) {
+            Ok(Some((name, full))) => Some(work::DefaultBranch { name, full }),
+            Ok(None) => None,
+            Err(reason) => {
+                base_lookup_failed = true;
+                gaps.push(format!(
+                    "works: the default branch could not be determined: {reason}"
+                ));
+                None
+            }
+        });
+    if base.is_none() && !base_lookup_failed && !handovers.is_empty() {
+        gaps.push(
+            "works: no default branch (origin/HEAD, origin/main, origin/master, main, master); \
+             in-base work cannot be told"
+                .to_string(),
+        );
+    }
     let in_base = match &base {
         Some(base) => work::base_report(runner, root, common, base, &handovers),
         None => work::BaseReport::default(),

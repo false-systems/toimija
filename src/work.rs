@@ -137,13 +137,52 @@ pub fn write_handover(common: &Path, handover: &Handover) -> Result<()> {
 /// a missing file is quiet.
 pub fn read_handover(common: &Path, branch: &str) -> Option<Handover> {
     let path = handover_path(common, branch);
-    match read_handover_at(&path) {
-        // Only the branch the handover says it is for is shown it.
-        Ok(handover) => handover.filter(|handover| handover.branch.as_deref() == Some(branch)),
-        Err(error) => {
+    match look_handover(common, branch) {
+        HandoverLook::Read(handover) => Some(handover),
+        // WP-08B TOI-002: a handover whose content names another work is
+        // said, not silently filtered out of this branch's reading.
+        HandoverLook::Mismatch(named) => {
+            warn!(
+                event = "toimija.handover.branch_mismatch",
+                path = %path.display(),
+                file_branch = %branch,
+                named = %named
+            );
+            None
+        }
+        HandoverLook::Unreadable(error) => {
             warn!(event = "toimija.handover.unreadable", path = %path.display(), error = %error);
             None
         }
+        HandoverLook::Missing => None,
+    }
+}
+
+/// What looking up a branch's handover found, keeping the reason one that
+/// exists was not shown (WP-08B TOI-002: a caller must not call an
+/// unreadable or mismatched handover "no handover").
+#[derive(Debug)]
+pub enum HandoverLook {
+    /// No handover file for the branch.
+    Missing,
+    /// A file exists but could not be read or parsed.
+    Unreadable(String),
+    /// The file's content names this work instead of the branch's.
+    Mismatch(String),
+    Read(Handover),
+}
+
+/// Look up `branch`'s handover, keeping the reason it was not shown.
+pub fn look_handover(common: &Path, branch: &str) -> HandoverLook {
+    let path = handover_path(common, branch);
+    match read_handover_at(&path) {
+        Ok(None) => HandoverLook::Missing,
+        Ok(Some(handover)) => match handover.branch.as_deref() {
+            // Only the branch the handover says it is for is shown it.
+            Some(named) if named == branch => HandoverLook::Read(handover),
+            other => HandoverLook::Mismatch(other.unwrap_or("none").to_string()),
+        },
+        Err(reason) => HandoverLook::Unreadable(reason),
     }
 }
 
@@ -175,11 +214,36 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(branch) = name.to_str().and_then(branch_of) else {
+            // WP-08B FS-005 (ratified 2026-12-27): a handover file whose
+            // name cannot be read as a work is said, never silently
+            // skipped — where a name cannot be represented it is a gap.
+            unreadable.push(format!(
+                "{}: the file name is not a work this view can name",
+                crate::path_codec::display(&entry.path())
+            ));
             continue;
         };
         match read_handover_at(&entry.path()) {
-            // The branch it says it is for, where it says one.
-            Ok(Some(handover)) => found.push((handover.branch.clone().unwrap_or(branch), handover)),
+            Ok(Some(handover)) => {
+                // WP-08B TOI-002: a handover whose content names another work
+                // than its file (or none) is a said mismatch gap — never
+                // listed under the wrong branch.
+                match handover.branch.as_deref() {
+                    Some(named) if named == branch => found.push((branch.to_string(), handover)),
+                    other => unreadable.push(format!(
+                        "{}: the handover names work {} but its file is {}'s",
+                        // The path is hand-named input too: displayed escaped,
+                        // so a filename carrying a newline or escape cannot
+                        // forge the reason (review round 3, look).
+                        crate::path_codec::display(&entry.path()),
+                        // Both names are hand-writable or hand-named input:
+                        // escaped, so neither can forge a line or emit a raw
+                        // escape into the reason (review rounds 1 and 2).
+                        crate::path_codec::escape_text(other.unwrap_or("none")),
+                        crate::path_codec::escape_text(&branch)
+                    )),
+                }
+            }
             Ok(None) => {}
             Err(reason) => unreadable.push(format!("{}: {reason}", entry.path().display())),
         }
@@ -1402,22 +1466,177 @@ mod tests {
         assert!(unreadable[0].contains("broken.json: malformed JSON"));
         assert_eq!(read_handover(&common, "broken"), None);
 
-        // A file holding another branch's handover is shown only for the
-        // branch it names.
+        // A file holding another work's handover is a said mismatch gap:
+        // shown under neither name and named in the unreadable list
+        // (WP-08B TOI-002, ratified 2026-12-27). The cross-check removed,
+        // it would be listed under the wrong branch and this goes red.
         fs::write(
             handover_path(&common, "fix"),
-            serde_json::to_string(&note(500, "Fix", "on Fix")).unwrap(),
+            serde_json::to_string(&note(500, "elsewhere", "on elsewhere")).unwrap(),
         )
         .unwrap();
         assert_eq!(read_handover(&common, "fix"), None);
-        let (all, _) = handovers(&common);
-        assert!(all.iter().any(|(branch, _)| branch == "Fix"), "{all:?}");
+        assert_eq!(read_handover(&common, "elsewhere"), None);
+        let (all, unreadable) = handovers(&common);
+        assert!(
+            !all.iter().any(|(branch, _)| branch == "elsewhere"),
+            "{all:?}"
+        );
         assert!(!all.iter().any(|(branch, _)| branch == "fix"), "{all:?}");
+        assert!(
+            unreadable
+                .iter()
+                .any(|reason| reason.contains("fix.json") && reason.contains("elsewhere")),
+            "{unreadable:?}"
+        );
 
         // No branch, no work: nothing is written.
         let mut detached = note(400, "x", "detached");
         detached.branch = None;
         assert!(write_handover(&common, &detached).is_err());
+    }
+
+    /// WP-08B TOI-002: the lookup keeps the reason a handover was not
+    /// shown, so a caller never calls an unreadable or mismatched handover
+    /// "no handover". Each arm removed, its assertion goes red.
+    #[test]
+    fn look_handover_keeps_the_reason_a_handover_was_not_shown() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+
+        // Missing: no file for the branch.
+        assert!(matches!(
+            look_handover(&common, "nope"),
+            HandoverLook::Missing
+        ));
+
+        // Read: a well-formed handover for the branch.
+        write_handover(&common, &note(100, "feat/x", "first")).unwrap();
+        match look_handover(&common, "feat/x") {
+            HandoverLook::Read(handover) => {
+                assert_eq!(handover.branch.as_deref(), Some("feat/x"))
+            }
+            other => panic!("expected Read, got {other:?}"),
+        }
+
+        // Unreadable: a file that is not JSON.
+        fs::write(handover_path(&common, "broken"), "{not json").unwrap();
+        match look_handover(&common, "broken") {
+            HandoverLook::Unreadable(reason) => assert!(reason.contains("malformed JSON")),
+            other => panic!("expected Unreadable, got {other:?}"),
+        }
+
+        // Mismatch: the file's content names another work.
+        fs::write(
+            handover_path(&common, "fix"),
+            serde_json::to_string(&note(500, "elsewhere", "on elsewhere")).unwrap(),
+        )
+        .unwrap();
+        match look_handover(&common, "fix") {
+            HandoverLook::Mismatch(named) => assert_eq!(named, "elsewhere"),
+            other => panic!("expected Mismatch, got {other:?}"),
+        }
+    }
+
+    /// WP-08B FS-005 (ratified 2026-12-27): a handover file whose name
+    /// cannot be read as a work is a said gap, never a silent skip. The
+    /// said gap removed, the file vanishes and this test goes red. (The
+    /// name is valid UTF-8 but not a work encoding — `%zz` is not hex — so
+    /// the fixture can be created on any filesystem, APFS included.)
+    #[test]
+    fn a_handover_file_with_an_unreadable_name_is_a_said_gap() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        let dir = common.join(HANDOVERS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        write_handover(&common, &note(100, "main", "on main")).unwrap();
+        // A file whose name branch_of cannot decode as a work.
+        fs::write(dir.join("%zz.json"), "{}").unwrap();
+
+        let (all, unreadable) = handovers(&common);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(unreadable[0].contains("not a work"), "{unreadable:?}");
+        assert!(unreadable[0].contains("%zz.json"), "{unreadable:?}");
+    }
+
+    /// Review round 1 (blocking): the mismatch reason escapes hand-writable
+    /// content — an embedded newline or terminal escape cannot forge output.
+    /// The escape removed, the raw characters appear and this test goes red.
+    #[test]
+    fn a_mismatch_reason_escapes_the_named_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(common.join(HANDOVERS_DIR)).unwrap();
+        let hostile = note(500, "bad\nforge\u{1b}[31m", "x");
+        fs::write(
+            handover_path(&common, "fix"),
+            serde_json::to_string(&hostile).unwrap(),
+        )
+        .unwrap();
+
+        let (_all, unreadable) = handovers(&common);
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(
+            !unreadable[0].contains('\n'),
+            "raw newline in reason: {:?}",
+            unreadable[0]
+        );
+        assert!(
+            !unreadable[0].contains('\u{1b}'),
+            "raw escape in reason: {:?}",
+            unreadable[0]
+        );
+        assert!(
+            unreadable[0].contains("bad\\nforge"),
+            "escaped form missing: {:?}",
+            unreadable[0]
+        );
+    }
+
+    /// Review round 2 (look): the decoded file branch is escaped too — a
+    /// file named `bad%0Aforge.json` decodes to a branch carrying a newline,
+    /// which must not reach the reason raw. The branch escape removed, the
+    /// raw newline appears and this test goes red.
+    #[test]
+    fn a_mismatch_reason_escapes_the_decoded_file_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(common.join(HANDOVERS_DIR)).unwrap();
+        // The file name decodes via branch_of to a branch with a newline.
+        fs::write(
+            common.join(HANDOVERS_DIR).join("bad%0Aforge.json"),
+            serde_json::to_string(&note(500, "elsewhere", "x")).unwrap(),
+        )
+        .unwrap();
+
+        let (_all, unreadable) = handovers(&common);
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(
+            !unreadable[0].contains('\n'),
+            "raw newline in reason: {:?}",
+            unreadable[0]
+        );
+        assert!(
+            unreadable[0].contains("bad\\nforge"),
+            "escaped form missing: {:?}",
+            unreadable[0]
+        );
+
+        // Review round 3 (look): a filename carrying a literal newline is
+        // displayed escaped too, so the path cannot forge the reason.
+        fs::write(
+            common.join(HANDOVERS_DIR).join("bad\nname.json"),
+            serde_json::to_string(&note(600, "elsewhere", "x")).unwrap(),
+        )
+        .unwrap();
+        let (_all, unreadable) = handovers(&common);
+        assert_eq!(unreadable.len(), 2, "{unreadable:?}");
+        assert!(
+            unreadable.iter().all(|reason| !reason.contains('\n')),
+            "raw newline in a reason: {unreadable:?}"
+        );
     }
 
     #[test]

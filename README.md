@@ -28,7 +28,10 @@ toimija enter
 
 Look for **Git**, **Read first** and **Validation plan**. If someone left a
 note on this branch, you'll also see **Last handover**. No setup or agent
-is needed to inspect the repository.
+is needed to inspect the repository. If a handover in the clone cannot be
+read, `enter` still prints the packet with the warning and exits 4 —
+partial, not clean — and `toimija handovers` lists what could not be read
+and exits 4 the same way (WP-08B TOI-002).
 
 <img src="docs/assets/see-it.svg" alt="Example on fix/login: Git says login.rs changed. A handover says to add a retry test." width="100%">
 

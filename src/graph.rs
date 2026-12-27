@@ -252,12 +252,13 @@ pub fn build(
                     review: if base_id.as_deref() == Some(sha) {
                         // The base is measured against nothing: its review
                         // is the one it was landed with.
-                        review_of(runner, repo_root, reviews.get(tree), Measured::Base)
+                        review_of(runner, repo_root, reviews.get(tree), tree, Measured::Base)
                     } else {
                         review_of(
                             runner,
                             repo_root,
                             reviews.get(tree),
+                            tree,
                             Measured::Against {
                                 tip: sha,
                                 base: base_id.as_deref(),
@@ -297,7 +298,7 @@ pub fn build(
                     branches: vec![name],
                     subject: subject.to_string(),
                     proof: prover(repo_root, id),
-                    review: review_of(runner, repo_root, reviews.get(tree), Measured::Base),
+                    review: review_of(runner, repo_root, reviews.get(tree), tree, Measured::Base),
                     sessions: Vec::new(),
                     approval: None,
                 },
@@ -382,6 +383,7 @@ fn review_of(
     runner: &dyn CommandRunner,
     repo_root: &Path,
     blob: Option<&String>,
+    tree: &str,
     measured: Measured<'_>,
 ) -> Review {
     let Some(blob) = blob else {
@@ -393,6 +395,28 @@ fn review_of(
     let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Review::Unreadable;
     };
+    // WP-08B REV-001/REV-002 (ratified 2026-12-27): a verdict is displayed
+    // only from a typed `sykli-review.v1` record — the schema sykli writes,
+    // the content tree equal to the tree the note is attached to, and
+    // reviewer evidence (who reviewed, and whether independently). An
+    // evidence-free or wrong-tree note is unreadable, never fine.
+    if note["schema"].as_str() != Some("sykli-review.v1") {
+        return Review::Unreadable;
+    }
+    if note["tree"].as_str() != Some(tree) {
+        return Review::Unreadable;
+    }
+    if note["reviewer"].as_str().unwrap_or("").is_empty()
+        // sykli records independence as exactly yes/no/unknown; any other
+        // value is not the evidence the typed record carries (review
+        // round 1, look).
+        || !matches!(
+            note["independent"].as_str(),
+            Some("yes" | "no" | "unknown")
+        )
+    {
+        return Review::Unreadable;
+    }
     let level = (note["level"].as_str(), note["overruled"].is_null());
     if !matches!(level.0, Some("fine" | "look" | "blocking")) {
         return Review::Unreadable;
@@ -543,6 +567,157 @@ pub fn sykli_said(repo_root: &Path, commit: &str) -> (Proof, Gate) {
     said_from("sykli", repo_root, commit)
 }
 
+/// WP-08B TOI-004 (ratified 2026-12-27): the deadline and output cap for
+/// one tool child asked by the graph or the side pane.
+const TOOL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const TOOL_OUTPUT_CAP: usize = 1 << 20; // 1 MiB
+
+/// Why a bounded tool child did not answer.
+#[derive(Debug)]
+pub(crate) enum ToolFailed {
+    /// The program was not found.
+    NotFound,
+    /// Killed at the deadline, over the output cap, or another failure —
+    /// said with its reason.
+    Said(String),
+}
+
+/// Kill the child's whole process group on Unix — descendants holding its
+/// pipes die too — then reap the direct child (review round 2, look).
+fn stop_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: the child leads its own process group (process_group(0)
+        // before spawn), so the group id is the child's pid; signal only
+        // asks that group to die.
+        if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Read one pipe up to `cap` bytes on a thread, saying whether it overflowed.
+fn read_capped<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+    cap: usize,
+) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let mut over = false;
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if buf.len() + n > cap {
+                        let keep = cap.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..keep]);
+                        over = true;
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(_) => break,
+            }
+        }
+        (buf, over)
+    })
+}
+
+/// Run one tool child with a deadline and an output cap (WP-08B TOI-004,
+/// ratified 2026-12-27): on timeout or over-cap the child is killed and
+/// reaped and the failure is said — never a hang, never an unbounded read.
+/// Both pipes are drained on threads so a full pipe never blocks the child.
+pub(crate) fn bounded_tool_output(
+    asked: &mut std::process::Command,
+    deadline: std::time::Duration,
+    cap: usize,
+) -> Result<std::process::Output, ToolFailed> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // The child leads its own process group, so a timeout kills the
+        // descendants that inherited its pipes too: their readers see EOF
+        // instead of leaking a thread and descriptors on every refresh
+        // (review round 2, look).
+        asked.process_group(0);
+    }
+    let mut child = asked
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ToolFailed::NotFound
+            } else {
+                ToolFailed::Said(format!("the tool could not be started: {error}"))
+            }
+        })?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let out_handle = read_capped(stdout, cap);
+    let err_handle = read_capped(stderr, cap);
+    let started = std::time::Instant::now();
+    // One deadline bounds the whole exchange — the child's exit AND both
+    // pipes draining. A descendant that inherits a pipe keeps it open after
+    // the direct child dies, so the readers are polled, never joined
+    // unconditionally: a join that outlives the deadline would defeat it
+    // (review round 1, blocking). Unfinished readers are detached, not
+    // joined; they end when the pipe eventually closes.
+    let status = loop {
+        let exited = match child.try_wait() {
+            Ok(Some(status)) => Some(status),
+            Ok(None) => None,
+            Err(error) => {
+                stop_child(&mut child);
+                break Err(ToolFailed::Said(format!(
+                    "the tool could not be waited on: {error}"
+                )));
+            }
+        };
+        let drained = out_handle.is_finished() && err_handle.is_finished();
+        if let (Some(status), true) = (exited, drained) {
+            break Ok(status);
+        }
+        if started.elapsed() >= deadline {
+            stop_child(&mut child);
+            break Err(ToolFailed::Said(format!(
+                "the tool did not answer within {}s",
+                deadline.as_secs()
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    // Join only what has finished; detach the rest rather than hang on a
+    // pipe a descendant still holds.
+    let (stdout, stdout_over) = if out_handle.is_finished() {
+        out_handle.join().unwrap_or_default()
+    } else {
+        (Vec::new(), false)
+    };
+    let (stderr, stderr_over) = if err_handle.is_finished() {
+        err_handle.join().unwrap_or_default()
+    } else {
+        (Vec::new(), false)
+    };
+    let status = status?;
+    if stdout_over || stderr_over {
+        return Err(ToolFailed::Said(format!(
+            "the tool answered over the {cap} byte bound"
+        )));
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// As [`sykli_said`], of the sykli named.
 pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     let mut asked = std::process::Command::new(sykli);
@@ -552,12 +727,22 @@ pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     // As for toimija's own git: no inherited GIT_DIR points sykli elsewhere.
     crate::command::scrub_git_location_env(&mut asked);
     let only = |proof: Proof| (proof, Gate::default());
-    let output = match asked.output() {
+    let output = match bounded_tool_output(&mut asked, TOOL_DEADLINE, TOOL_OUTPUT_CAP) {
         Ok(output) => output,
         // Without sykli the one thing still known is whether the commit
         // carries a contract at all: one that does not is gated by nothing.
-        Err(_) if !carries_contract(repo_root, commit) => return only(Proof::NoGate),
-        Err(_) => return only(Proof::Unknown("sykli is not installed".to_string())),
+        Err(ToolFailed::NotFound) if !carries_contract(repo_root, commit) => {
+            return only(Proof::NoGate);
+        }
+        Err(ToolFailed::NotFound) => {
+            return only(Proof::Unknown("sykli is not installed".to_string()));
+        }
+        Err(ToolFailed::Said(reason)) => {
+            if !carries_contract(repo_root, commit) {
+                return only(Proof::NoGate);
+            }
+            return only(Proof::Unknown(reason));
+        }
     };
     let Ok(status) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
         let said = String::from_utf8_lossy(&output.stderr);
@@ -704,9 +889,13 @@ fn branch_status_from(sykli: &str, repo_root: &Path) -> Result<serde_json::Value
         .stdin(std::process::Stdio::null());
     // As for toimija's own git: no inherited GIT_DIR points sykli elsewhere.
     crate::command::scrub_git_location_env(&mut asked);
-    let output = asked
-        .output()
-        .map_err(|_| "sykli is not installed".to_string())?;
+    let output =
+        bounded_tool_output(&mut asked, TOOL_DEADLINE, TOOL_OUTPUT_CAP).map_err(|failed| {
+            match failed {
+                ToolFailed::NotFound => "sykli is not installed".to_string(),
+                ToolFailed::Said(reason) => reason,
+            }
+        })?;
     serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .ok()
         .filter(|status| status["branches"].is_array())
@@ -1047,6 +1236,15 @@ mod tests {
             .collect()
     }
 
+    /// A well-formed `sykli-review.v1` note, as sykli writes it: the typed
+    /// record a verdict is displayed from (WP-08B REV-001/REV-002, ratified
+    /// 2026-12-27). `overruled` is the JSON value of that field.
+    fn review_note(tree: &str, head: &str, base: &str, level: &str, overruled: &str) -> String {
+        format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{base}","level":"{level}","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":{overruled}}}"#
+        )
+    }
+
     fn tip<'a>(graph: &'a Graph, branch: &str) -> &'a Tip {
         tips(graph)
             .into_iter()
@@ -1076,17 +1274,22 @@ mod tests {
             );
         };
         let base = run(root, &["rev-parse", "origin/main"]);
+        let work = run(root, &["rev-parse", "work"]);
+        let other = run(root, &["rev-parse", "other"]);
         note(
             &work_tree,
-            &format!(r#"{{"level":"look","base":"{base}","overruled":null}}"#),
+            &review_note(&work_tree, &work, &base, "look", "null"),
         );
         note(
             &other_tree,
-            &format!(
-                r#"{{"level":"blocking","base":"{base}","overruled":{{"why":"accepted","at":1}}}}"#
+            &review_note(
+                &other_tree,
+                &other,
+                &base,
+                "blocking",
+                r#"{"why":"accepted","at":1}"#,
             ),
         );
-        let work = run(root, &["rev-parse", "work"]);
         let prover = |_: &Path, commit: &str| {
             if commit == work {
                 Proof::Passed
@@ -1122,6 +1325,8 @@ mod tests {
         let root = dir.path();
         let work_tree = run(root, &["rev-parse", "work^{tree}"]);
         let other_tree = run(root, &["rev-parse", "other^{tree}"]);
+        let base = run(root, &["rev-parse", "origin/main"]);
+        let work = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1130,10 +1335,7 @@ mod tests {
                 REVIEW_NOTES,
                 "add",
                 "-m",
-                &format!(
-                    r#"{{"level":"blocking","base":"{}","overruled":null}}"#,
-                    run(root, &["rev-parse", "origin/main"])
-                ),
+                &review_note(&work_tree, &work, &base, "blocking", "null"),
                 &work_tree,
             ],
         );
@@ -1166,11 +1368,10 @@ mod tests {
         let Some(dir) = repo() else { return };
         let root = dir.path();
         let base = run(root, &["rev-parse", "origin/main"]);
-        let fine = format!(
-            r#"{{"schema":"sykli-review.v1","level":"fine","base":"{base}","overruled":null}}"#
-        );
         let note = |notes: &str, branch: &str| {
             let tree = run(root, &["rev-parse", &format!("{branch}^{{tree}}")]);
+            let head = run(root, &["rev-parse", branch]);
+            let fine = review_note(&tree, &head, &base, "fine", "null");
             run(root, &["notes", "--ref", notes, "add", "-m", &fine, &tree]);
         };
         note("refs/notes/sykli/review", "work");
@@ -1181,6 +1382,147 @@ mod tests {
         assert_eq!(tip(&graph, "other").review, Review::None);
     }
 
+    /// WP-08B REV-001 (ratified 2026-12-27): an evidence-free note is never
+    /// a fine. The typed checks removed, the evidence-free note below would
+    /// display as fine and this test goes red.
+    #[test]
+    fn an_evidence_free_note_is_unreadable_never_fine() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        let base = run(root, &["rev-parse", "origin/main"]);
+        let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
+        // The old minimal shape: a level and a base, no schema, no tree, no
+        // reviewer evidence.
+        let bare = format!(r#"{{"level":"fine","base":"{base}","overruled":null}}"#);
+        run(
+            root,
+            &["notes", "--ref", REVIEW_NOTES, "add", "-m", &bare, &tree],
+        );
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+        let text = render_text(&graph);
+        assert!(!text.contains("review: fine"), "{text}");
+        assert!(
+            graph.warnings.iter().any(|w| w.contains("work")),
+            "{:?}",
+            graph.warnings
+        );
+
+        // The same note complete in every field but the reviewer evidence.
+        let no_reviewer = format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{base}","level":"fine","findings":[],"authors":["ada"],"at":1,"overruled":null}}"#
+        );
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &no_reviewer,
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+
+        // Complete in every field but the schema: another schema is not a
+        // review this view can read, whatever else it carries.
+        let wrong_schema = format!(
+            r#"{{"schema":"sykli-review.v0","tree":"{tree}","head":"{head}","base":"{base}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":null}}"#
+        );
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &wrong_schema,
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+
+        // Reviewer evidence present but arbitrary: independence is exactly
+        // yes/no/unknown in sykli's record, not any string (review round 1,
+        // look).
+        let wrong_independent = format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{base}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"banana","at":1,"overruled":null}}"#
+        );
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &wrong_independent,
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+
+        // Positive control: the complete typed record displays its verdict.
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &review_note(&tree, &head, &base, "fine", "null"),
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Fine);
+    }
+
+    /// WP-08B REV-002 (ratified 2026-12-27): a note whose content names
+    /// another tree than the one it is attached to is unreadable. The tree
+    /// check removed, it would display as fine and this test goes red.
+    #[test]
+    fn a_note_naming_another_tree_is_unreadable() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        let base = run(root, &["rev-parse", "origin/main"]);
+        let work_tree = run(root, &["rev-parse", "work^{tree}"]);
+        let other_tree = run(root, &["rev-parse", "other^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
+        // Attached to work's tree, but its content names other's tree.
+        let wrong_tree = review_note(&other_tree, &head, &base, "fine", "null");
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-m",
+                &wrong_tree,
+                &work_tree,
+            ],
+        );
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+        let text = render_text(&graph);
+        assert!(!text.contains("review: fine"), "{text}");
+    }
+
     /// A review answers for the base it was read against. Where the tip is
     /// now measured against another commit, the review is stale, whatever it
     /// said, and is never shown as its level.
@@ -1188,25 +1530,19 @@ mod tests {
     fn a_review_read_against_another_base_is_stale_never_its_level() {
         let Some(dir) = repo() else { return };
         let root = dir.path();
-        let note = |branch: &str, json: &str| {
+        let note = |branch: &str, base: &str, level: &str, overruled: &str| {
             let tree = run(root, &["rev-parse", &format!("{branch}^{{tree}}")]);
+            let head = run(root, &["rev-parse", branch]);
+            let json = review_note(&tree, &head, base, level, overruled);
             run(
                 root,
-                &["notes", "--ref", REVIEW_NOTES, "add", "-m", json, &tree],
+                &["notes", "--ref", REVIEW_NOTES, "add", "-m", &json, &tree],
             );
         };
         // Read against a commit that is not where `work` and the base part.
         let elsewhere = run(root, &["rev-parse", "other"]);
-        note(
-            "work",
-            &format!(r#"{{"level":"fine","base":"{elsewhere}","overruled":null}}"#),
-        );
-        note(
-            "other",
-            &format!(
-                r#"{{"level":"blocking","base":"{elsewhere}","overruled":{{"why":"x","at":1}}}}"#
-            ),
-        );
+        note("work", &elsewhere, "fine", "null");
+        note("other", &elsewhere, "blocking", r#"{"why":"x","at":1}"#);
         let none = |_: &Path, _: &str| Proof::NotRun;
         let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
         assert_eq!(tip(&graph, "work").review, Review::Stale);
@@ -1221,6 +1557,7 @@ mod tests {
         // The base moves on: a review that held for the earlier base is stale.
         let first = run(root, &["rev-parse", "origin/main"]);
         let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1230,7 +1567,7 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{first}","overruled":null}}"#),
+                &review_note(&tree, &head, &first, "fine", "null"),
                 &tree,
             ],
         );
@@ -1240,6 +1577,7 @@ mod tests {
         run(root, &["merge", "-q", "--no-edit", "other"]);
         run(root, &["update-ref", "refs/remotes/origin/main", "other"]);
         let merged_tree = run(root, &["rev-parse", "work^{tree}"]);
+        let merged_head = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1249,14 +1587,18 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{first}","overruled":null}}"#),
+                &review_note(&merged_tree, &merged_head, &first, "fine", "null"),
                 &merged_tree,
             ],
         );
         let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
         assert_eq!(tip(&graph, "work").review, Review::Stale);
 
-        // A note that names no base is not a review this view can place.
+        // A note that names no base is not a review this view can place:
+        // complete in every other field, so the base check is what refuses it.
+        let no_base = format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{merged_tree}","head":"{merged_head}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"yes","at":1,"overruled":null}}"#
+        );
         run(
             root,
             &[
@@ -1266,7 +1608,7 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                r#"{"level":"fine","overruled":null}"#,
+                &no_base,
                 &merged_tree,
             ],
         );
@@ -1299,12 +1641,145 @@ mod tests {
     /// stale: it is unreadable, with the warning that makes the graph partial.
     /// Two histories with nothing in common are another matter: there the
     /// answer is known, and the review is stale.
+    /// WP-08B TOI-004 (ratified 2026-12-27): the bounded tool runner keeps
+    /// a fast child's answer, kills and reaps a child past the deadline,
+    /// stops a child over the output cap, and says a missing program. Each
+    /// bound removed, its assertion goes red.
+    #[test]
+    fn a_tool_child_is_bounded_by_deadline_and_output_cap() {
+        // A fast child: its output and exit status come back whole.
+        let mut fast = std::process::Command::new("/bin/sh");
+        fast.args(["-c", "printf hi; exit 3"]);
+        let output = bounded_tool_output(&mut fast, std::time::Duration::from_secs(5), 1 << 20)
+            .expect("a fast child answers");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"hi");
+
+        // Past the deadline: killed, reaped, and said — and the call itself
+        // returns promptly, which is what reap means here.
+        let mut slow = std::process::Command::new("/bin/sh");
+        slow.args(["-c", "sleep 30"]);
+        let started = std::time::Instant::now();
+        let failed =
+            bounded_tool_output(&mut slow, std::time::Duration::from_millis(1500), 1 << 20)
+                .unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
+            "{failed:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "a killed child is reaped, not joined forever"
+        );
+
+        // Over the output cap: killed and said.
+        let mut flood = std::process::Command::new("/bin/sh");
+        flood.args(["-c", "yes x | head -c 100000"]);
+        let failed =
+            bounded_tool_output(&mut flood, std::time::Duration::from_secs(5), 1024).unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("over the 1024 byte bound")),
+            "{failed:?}"
+        );
+
+        // A missing program is distinguished from a failed one.
+        let mut missing = std::process::Command::new("/nonexistent-toimija-test-tool");
+        assert!(matches!(
+            bounded_tool_output(&mut missing, std::time::Duration::from_secs(5), 1 << 20),
+            Err(ToolFailed::NotFound)
+        ));
+
+        // A descendant that inherits the pipe keeps it open after the direct
+        // child exits: the deadline still bounds the call, and the readers
+        // are never joined unconditionally (review round 1, blocking). The
+        // unconditional join restored, this phase hangs out the sleep and
+        // then fails.
+        let mut orphan = std::process::Command::new("/bin/sh");
+        orphan.args(["-c", "sleep 5 & printf hi"]);
+        let started = std::time::Instant::now();
+        let failed =
+            bounded_tool_output(&mut orphan, std::time::Duration::from_millis(1500), 1 << 20)
+                .unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
+            "{failed:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "a pipe held by a descendant must not outlive the deadline"
+        );
+    }
+
+    /// Review round 2 (look): the deadline kills the child's whole process
+    /// group, so a descendant holding the pipes dies too and no reader is
+    /// left detached. The process-group kill removed, the grandchild
+    /// survives and this test goes red.
+    #[cfg(unix)]
+    #[test]
+    fn a_deadline_kills_the_descendants_holding_the_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("grandchild.pid");
+        let mut orphan = std::process::Command::new("/bin/sh");
+        orphan.args([
+            "-c",
+            &format!("sleep 30 & echo $! > {}; wait", pidfile.display()),
+        ]);
+        let failed =
+            bounded_tool_output(&mut orphan, std::time::Duration::from_millis(1500), 1 << 20)
+                .unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
+            "{failed:?}"
+        );
+        // The grandchild was killed with the group. It may linger as a
+        // zombie until its reaper collects it — and in a container whose
+        // PID 1 does not reap orphans, forever — so assert it is DEAD, not
+        // that it was reaped (review rounds 3 and 4, blocking). kill(pid, 0)
+        // answering ESRCH is unambiguous; when the pid still exists, only a
+        // successful ps showing a zombie state proves death — a failed ps
+        // proves nothing, so a surviving grandchild cannot pass (review
+        // round 5, look).
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .expect("the grandchild wrote its pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            // SAFETY: signal 0 only asks whether the pid exists.
+            let rc = unsafe { libc::kill(pid, 0) };
+            let gone =
+                rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            let zombie = rc == 0
+                && match std::process::Command::new("ps")
+                    .args(["-o", "stat=", "-p", &pid.to_string()])
+                    .output()
+                {
+                    Ok(output) if output.status.success() => {
+                        String::from_utf8_lossy(&output.stdout)
+                            .trim()
+                            .starts_with('Z')
+                    }
+                    _ => false,
+                };
+            if gone || zombie {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < reap_deadline,
+                "the grandchild survived the group kill"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn a_base_that_cannot_be_compared_is_unreadable_not_stale() {
         let Some(dir) = repo() else { return };
         let root = dir.path();
         let base = run(root, &["rev-parse", "origin/main"]);
         let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
         run(
             root,
             &[
@@ -1313,7 +1788,7 @@ mod tests {
                 REVIEW_NOTES,
                 "add",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{base}","overruled":null}}"#),
+                &review_note(&tree, &head, &base, "fine", "null"),
                 &tree,
             ],
         );
@@ -1333,6 +1808,7 @@ mod tests {
         run(root, &["checkout", "-q", "--orphan", "apart"]);
         run(root, &["commit", "-q", "--allow-empty", "-m", "apart"]);
         let apart_tree = run(root, &["rev-parse", "apart^{tree}"]);
+        let apart_head = run(root, &["rev-parse", "apart"]);
         run(
             root,
             &[
@@ -1342,7 +1818,7 @@ mod tests {
                 "add",
                 "-f",
                 "-m",
-                &format!(r#"{{"level":"fine","base":"{base}","overruled":null}}"#),
+                &review_note(&apart_tree, &apart_head, &base, "fine", "null"),
                 &apart_tree,
             ],
         );

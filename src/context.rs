@@ -218,6 +218,11 @@ fn is_zero(count: &usize) -> bool {
     *count == 0
 }
 
+/// The warning prefix `work_out` pushes for each handover that could not be
+/// read; `enter` exits 4 when one is present (WP-08B TOI-002: unreadable
+/// handovers are partial status, not a clean packet).
+pub const HANDOVER_UNREADABLE_PREFIX: &str = "works: handover unreadable: ";
+
 /// Read the Git state of `worktree` once and work the packet out from it.
 /// The packet names no session; [`for_ambient_session`] or the caller adds one.
 /// What it says of the clone beyond this worktree — the handover of the work
@@ -236,7 +241,7 @@ pub fn work_out(
     for reason in unreadable {
         packet
             .warnings
-            .push(format!("works: handover unreadable: {reason}"));
+            .push(format!("{HANDOVER_UNREADABLE_PREFIX}{reason}"));
     }
     if let (Some(common), Some(branch)) = (common, packet.git.branch.as_deref()) {
         packet.handover = crate::work::read_handover(common, branch);
@@ -270,11 +275,25 @@ pub fn work_out(
     // The same file-based default branch the workspace uses, with its full
     // ref. A reftable clone's ref files name nothing; the Git section has
     // already found the base with git, so ask it for the full ref then.
+    // WP-08B TOI-003: a failed lookup is said, not read as no default branch.
+    let git_base_known = packet.git.base.is_some();
+    let mut base_lookup_failed: Option<String> = None;
     let base = common.and_then(crate::work::default_branch).or_else(|| {
-        packet.git.base.as_ref()?;
-        crate::git::default_branch_full(runner, &worktree.root)
-            .map(|(name, full)| crate::work::DefaultBranch { name, full })
+        git_base_known.then_some(())?;
+        match crate::git::default_branch_full(runner, &worktree.root) {
+            Ok(Some((name, full))) => Some(crate::work::DefaultBranch { name, full }),
+            Ok(None) => None,
+            Err(reason) => {
+                base_lookup_failed = Some(reason);
+                None
+            }
+        }
     });
+    if let Some(reason) = base_lookup_failed {
+        packet.warnings.push(format!(
+            "in-base work: the default branch could not be determined: {reason}"
+        ));
+    }
     let branch = packet.git.branch.clone();
     let on_trunk = match (&base, branch.as_deref()) {
         (Some(base), Some(branch)) => base.local_name() == branch,

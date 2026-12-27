@@ -644,7 +644,7 @@ pub fn run(cli: Cli) -> Result<i32> {
 
     let result = match cli.command {
         Command::Run(args) => run_run(args),
-        Command::Enter(args) => run_enter(args).map(|()| 0),
+        Command::Enter(args) => run_enter(args),
         Command::Sessions(args) => run_sessions(args),
         Command::Graph(args) => run_graph(args),
         Command::Side(args) => run_side(args),
@@ -725,11 +725,12 @@ fn say_no_intent(args: &RunArgs) {
     }
 }
 
-fn run_enter(args: EnterArgs) -> Result<()> {
+fn run_enter(args: EnterArgs) -> Result<i32> {
     let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
     if args.identity {
-        return print_identity(&runner, &cwd);
+        print_identity(&runner, &cwd)?;
+        return Ok(0);
     }
     let worktree = match git::discover(&runner, &cwd) {
         Ok(worktree) => worktree,
@@ -744,7 +745,19 @@ fn run_enter(args: EnterArgs) -> Result<()> {
     } else {
         println!("{}", render_packet(&packet, args.budget));
     }
-    Ok(())
+    // WP-08B TOI-002: a handover that could not be read is partial status —
+    // the packet is printed all the same, but automation receives exit 4.
+    Ok(
+        if packet
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with(context::HANDOVER_UNREADABLE_PREFIX))
+        {
+            4
+        } else {
+            0
+        },
+    )
 }
 
 /// What the repository says it is, from `.toimija/repo.yaml` alone: one git
@@ -775,7 +788,7 @@ fn print_workspace_packet(
     runner: &ProcessCommandRunner,
     cwd: &std::path::Path,
     args: &EnterArgs,
-) -> Result<()> {
+) -> Result<i32> {
     let Some(root) = workspace::find(cwd) else {
         anyhow::bail!(
             "not a Git repository, and no workspace above it: move into a repository, or \
@@ -796,7 +809,14 @@ fn print_workspace_packet(
     } else {
         print!("{}", workspace::render_markdown(&packet));
     }
-    Ok(())
+    // WP-08B TOI-002: a handover that could not be read is partial status.
+    Ok(
+        if packet.not_read.iter().any(|note| note.what == "handover") {
+            4
+        } else {
+            0
+        },
+    )
 }
 
 /// How often `run` stamps its session marker while the agent runs: a file
@@ -2024,7 +2044,9 @@ fn run_handovers(args: HandoversArgs) -> Result<i32> {
             eprintln!("handover unreadable: {reason}");
         }
     }
-    Ok(0)
+    // WP-08B TOI-002: a handover that could not be read is partial status,
+    // not a clean report — the readable ones are printed all the same.
+    Ok(if report.unreadable.is_empty() { 0 } else { 4 })
 }
 
 fn run_pending(args: PendingArgs) -> Result<i32> {
@@ -2075,12 +2097,19 @@ fn run_hook(args: HookArgs) -> Result<i32> {
             let common = here
                 .common_dir
                 .context("cannot locate the clone's handovers")?;
-            if !work::read_handover(&common, &branch)
-                .is_some_and(|h| h.head.as_ref() == Some(&head))
-            {
-                println!(
+            // WP-08B TOI-002: say which of the three it is — an unreadable
+            // or mismatched handover is not "no handover".
+            match work::look_handover(&common, &branch) {
+                work::HandoverLook::Read(handover) if handover.head.as_ref() == Some(&head) => {}
+                work::HandoverLook::Unreadable(reason) => println!(
+                    "{branch:?}: the handover kept here could not be read ({reason}). Leave one with `toimija handover` on that branch."
+                ),
+                work::HandoverLook::Mismatch(named) => println!(
+                    "{branch:?}: the handover file here names work {named:?}, not this branch, so it is not shown as this branch's. Leave one with `toimija handover` on that branch."
+                ),
+                _ => println!(
                     "{branch:?}: no matching handover found for this commit. Leave one with `toimija handover` on that branch."
-                );
+                ),
             }
             println!("Learned something reusable? Suggest it with `ohjaa propose`.");
             Ok(0)

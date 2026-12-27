@@ -460,6 +460,15 @@ pub fn touch(root: &Path, id: &str) -> Result<()> {
     };
     let mut marker: SessionMarker = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse {}", marker_path.display()))?;
+    // WP-08B TOI-001 (ratified 2026-12-27): a marker whose id disagrees with
+    // its directory is not stamped — the heartbeat refuses to keep a
+    // mismatched identity live.
+    anyhow::ensure!(
+        marker.id == id,
+        "session marker at {} records id {} but its directory is {id}; refusing to stamp a mismatched marker",
+        marker_path.display(),
+        marker.id
+    );
     marker.last_seen_at = Some(now_secs());
     let json = serde_json::to_string_pretty(&marker)?;
     crate::owned::replace(root, &marker_path, format!("{json}\n").as_bytes())
@@ -530,6 +539,15 @@ pub fn declare_intent(
     })?;
     let mut marker: SessionMarker = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse {}", marker_path.display()))?;
+    // WP-08B TOI-001 (ratified 2026-12-27): a marker whose id disagrees with
+    // its directory is not written — the declaration refuses a mismatched
+    // identity rather than echoing it.
+    anyhow::ensure!(
+        marker.id == id,
+        "session marker at {} records id {} but its directory is {id}; refusing to write a mismatched marker",
+        marker_path.display(),
+        marker.id
+    );
     marker.intent = Some(intent);
     if name.is_some() {
         marker.name = name;
@@ -663,6 +681,40 @@ mod tests {
         fs::write(session.dir.join("session.json"), "not json").unwrap();
         let error = touch(temp.path(), &session.id).unwrap_err();
         assert!(error.to_string().contains("failed to parse"));
+    }
+
+    /// WP-08B TOI-001 (ratified 2026-12-27): a marker whose id disagrees
+    /// with its directory is never stamped or written. The cross-checks
+    /// removed, both writes would succeed and this test goes red.
+    #[test]
+    fn a_mismatched_marker_is_never_stamped_or_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let session =
+            Session::open(temp.path(), &["claude".to_string()], None, Vec::new()).unwrap();
+        // The marker records another id than its directory.
+        let marker_path = session.dir.join("session.json");
+        let mut mismatched = read_marker(temp.path(), &session.id);
+        mismatched.id = "999-999".to_string();
+        fs::write(
+            &marker_path,
+            serde_json::to_string_pretty(&mismatched).unwrap(),
+        )
+        .unwrap();
+
+        let error = touch(temp.path(), &session.id).unwrap_err();
+        assert!(error.to_string().contains("mismatched"), "{error}");
+        let error = declare_intent(
+            temp.path(),
+            &session.id,
+            "intent".to_string(),
+            Vec::new(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("mismatched"), "{error}");
+        // Nothing was rewritten.
+        assert_eq!(read_marker(temp.path(), &session.id).id, "999-999");
     }
 
     #[test]
