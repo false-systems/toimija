@@ -433,11 +433,26 @@ fn repository(
             let base = if handovers.is_empty() && !has_sessions {
                 None
             } else {
-                let base = work::default_branch(common).or_else(|| {
-                    crate::git::default_branch_full(runner, dir)
-                        .map(|(name, full)| work::DefaultBranch { name, full })
-                });
-                if base.is_none() {
+                // WP-08B TOI-003: a failed lookup is said with its kind, not
+                // read as no default branch.
+                let mut base_lookup_failed: Option<String> = None;
+                let base =
+                    work::default_branch(common).or_else(|| match crate::git::default_branch_full(
+                        runner, dir,
+                    ) {
+                        Ok(Some((name, full))) => Some(work::DefaultBranch { name, full }),
+                        Ok(None) => None,
+                        Err(reason) => {
+                            base_lookup_failed = Some(reason);
+                            None
+                        }
+                    });
+                if let Some(reason) = base_lookup_failed {
+                    note(
+                        "in-base work",
+                        format!("the default branch could not be determined: {reason}"),
+                    );
+                } else if base.is_none() {
                     note(
                         "in-base work",
                         "no default branch (origin/HEAD, origin/main, origin/master, \

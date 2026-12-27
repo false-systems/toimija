@@ -488,6 +488,11 @@ struct RefFacts {
     /// Ahead/behind counted against the base, when `status` counted none.
     base_counted: Option<((u32, u32), String)>,
     shallow: bool,
+    /// WP-08B TOI-003: a base lookup that failed, with its kind — said, never
+    /// read as "no base".
+    base_error: Option<String>,
+    /// A merge-base lookup that failed, with its kind.
+    merge_base_error: Option<String>,
 }
 
 fn upstream_counted(parsed: &ParsedStatus) -> bool {
@@ -537,21 +542,36 @@ fn read_ref_facts(
     shallow: Option<bool>,
 ) -> RefFacts {
     let head_oid = parsed.head_oid.as_deref();
-    let discovered = discover_base(runner, repo_root);
+    // WP-08B TOI-003: a failed base lookup is said with its kind, not read
+    // as "no base".
+    let (discovered, base_error) = match discover_base(runner, repo_root) {
+        Ok(discovered) => (discovered, None),
+        Err(reason) => (None, Some(reason)),
+    };
     let base = discovered.as_ref().map(|base| base.name.clone());
-    let merge_base = if head_oid.is_some() {
-        discovered.as_ref().and_then(|base| {
-            run_git_ok(runner, repo_root, &["merge-base", "HEAD", &base.full])
-                .map(|text| text.trim().to_string())
-        })
+    let (merge_base, merge_base_error) = if head_oid.is_some() {
+        match discovered.as_ref() {
+            Some(base) => {
+                match run_git_answered(runner, repo_root, &["merge-base", "HEAD", &base.full]) {
+                    Ok(Some(bytes)) => (
+                        Some(String::from_utf8_lossy(&bytes).trim().to_string()),
+                        None,
+                    ),
+                    Ok(None) => (None, None),
+                    Err(reason) => (None, Some(reason)),
+                }
+            }
+            None => (None, None),
+        }
     } else {
-        None
+        (None, None)
     };
     if merge_base.is_none() {
         debug!(
             event = "toimija.git.merge_base.unavailable",
             base = base.as_deref().unwrap_or("none"),
-            head_available = head_oid.is_some()
+            head_available = head_oid.is_some(),
+            failed = merge_base_error.is_some()
         );
     }
     let (branch_files, branch_diff_coverage) = match (merge_base.as_deref(), head_oid) {
@@ -571,13 +591,20 @@ fn read_ref_facts(
         // Merge-base equals HEAD: the branch adds no commits, so an empty list
         // is a real observation, not a skipped one.
         (Some(_), Some(_)) => (Vec::new(), Coverage::available(BRANCH_DIFF_SOURCE)),
-        _ => (
-            Vec::new(),
-            Coverage::degraded(
-                BRANCH_DIFF_SOURCE,
-                "no merge-base; branch surface unavailable",
+        _ => match &merge_base_error {
+            // A failed lookup is a blind spot, not a "no merge-base" answer.
+            Some(reason) => (
+                Vec::new(),
+                Coverage::failed(BRANCH_DIFF_SOURCE, reason.clone()),
             ),
-        ),
+            None => (
+                Vec::new(),
+                Coverage::degraded(
+                    BRANCH_DIFF_SOURCE,
+                    "no merge-base; branch surface unavailable",
+                ),
+            ),
+        },
     };
     // An unborn HEAD has no history: `git log` could only fail.
     let recent_commits = head_oid
@@ -610,6 +637,8 @@ fn read_ref_facts(
         recent_commits,
         base_counted,
         shallow,
+        base_error,
+        merge_base_error,
     }
 }
 
@@ -630,7 +659,16 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
             warnings.push("HEAD unavailable.".to_string());
         }
     }
-    if refs.merge_base.is_none() {
+    if let Some(reason) = &refs.base_error {
+        warnings.push(format!(
+            "Base branch could not be determined: {reason}. Branch surface is unknown, not absent."
+        ));
+    }
+    if let Some(reason) = &refs.merge_base_error {
+        warnings.push(format!(
+            "Merge-base could not be read: {reason}. Branch surface is unknown, not empty."
+        ));
+    } else if refs.merge_base.is_none() && refs.base_error.is_none() {
         match refs.base.as_deref() {
             Some(base) => warnings.push(format!(
                 "No merge-base with {base}. Branch surface is unavailable."
@@ -758,11 +796,14 @@ struct Base {
     remote: bool,
 }
 
-fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Option<Base> {
+/// Discover the base branch. `Ok(None)` is a known absence (no candidate
+/// ref exists); `Err` is a lookup that failed — spawn error or an unexpected
+/// exit — whose kind is said, never read as "no base" (WP-08B TOI-003).
+fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Result<Option<Base>, String> {
     // Branch surface compares against the integration trunk, not the branch's
     // push/pull upstream. A pushed feature branch commonly tracks
     // origin/<feature>, which would make merge-base collapse to HEAD.
-    if let Some(short) = run_git_ok(
+    if let Some(bytes) = run_git_answered(
         runner,
         repo_root,
         &[
@@ -771,29 +812,30 @@ fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Option<Base> {
             "--short",
             "refs/remotes/origin/HEAD",
         ],
-    )
-    .map(|text| text.trim().to_string())
-    .filter(|text| !text.is_empty())
-    {
-        // `--short` disambiguates (`remotes/origin/main` when a local branch
-        // or tag shares the name); the full ref is rebuilt from what it chose,
-        // never by stripping a name by hand.
-        let full = if let Some(rest) = short.strip_prefix("remotes/") {
-            format!("refs/remotes/{rest}")
-        } else if short.starts_with("refs/") {
-            short.clone()
-        } else {
-            format!("refs/remotes/{short}")
-        };
-        return Some(Base {
-            name: strip_ref_prefix(&short).to_string(),
-            full,
-            remote: true,
-        });
+    )? {
+        let short = String::from_utf8_lossy(&bytes).trim().to_string();
+        if !short.is_empty() {
+            // `--short` disambiguates (`remotes/origin/main` when a local
+            // branch or tag shares the name); the full ref is rebuilt from
+            // what it chose, never by stripping a name by hand.
+            let full = if let Some(rest) = short.strip_prefix("remotes/") {
+                format!("refs/remotes/{rest}")
+            } else if short.starts_with("refs/") {
+                short.clone()
+            } else {
+                format!("refs/remotes/{short}")
+            };
+            return Ok(Some(Base {
+                name: strip_ref_prefix(&short).to_string(),
+                full,
+                remote: true,
+            }));
+        }
     }
     // No `origin/HEAD`: one read names every remote's `HEAD`, `main` and
-    // `master`, so a remote not named `origin` is found too.
-    if let Some(name) = run_git_ok(
+    // `master`, so a remote not named `origin` is found too. An empty
+    // listing is a known absence; a failed read is not.
+    let listing = run_git_observed(
         runner,
         repo_root,
         &[
@@ -803,39 +845,47 @@ fn discover_base(runner: &dyn CommandRunner, repo_root: &Path) -> Option<Base> {
             "refs/remotes/*/main",
             "refs/remotes/*/master",
         ],
-    )
-    .and_then(|listing| remote_default_branch(&listing))
-    {
-        return Some(Base {
+    )?;
+    if let Some(name) = remote_default_branch(&String::from_utf8_lossy(&listing)) {
+        return Ok(Some(Base {
             full: format!("refs/remotes/{name}"),
             name,
             remote: true,
-        });
+        }));
     }
     for candidate in ["main", "master"] {
         // The full ref, so a tag called `main` cannot stand in for the
         // branch; where the ref files cannot say (a reftable clone), this is
-        // what keeps the next candidate in play.
+        // what keeps the next candidate in play. `--quiet` makes a missing
+        // ref a clean exit 1, so a corrupt ref (any other failure) is said,
+        // not read as absent.
         let full = format!("refs/heads/{candidate}");
-        if run_git_ok(runner, repo_root, &["rev-parse", "--verify", &full]).is_some() {
-            return Some(Base {
+        if run_git_answered(
+            runner,
+            repo_root,
+            &["rev-parse", "--verify", "--quiet", &full],
+        )?
+        .is_some()
+        {
+            return Ok(Some(Base {
                 name: candidate.to_string(),
                 full,
                 remote: false,
-            });
+            }));
         }
     }
-    None
+    Ok(None)
 }
 
 /// The default branch and the full ref it came from, for the work check.
 /// Used where the ref files cannot say (a reftable clone): one or two git
-/// processes, and only then.
+/// processes, and only then. `Err` is a lookup that failed, said with its
+/// kind (WP-08B TOI-003).
 pub(crate) fn default_branch_full(
     runner: &dyn CommandRunner,
     repo_root: &Path,
-) -> Option<(String, String)> {
-    discover_base(runner, repo_root).map(|base| (base.name, base.full))
+) -> Result<Option<(String, String)>, String> {
+    discover_base(runner, repo_root).map(|base| base.map(|base| (base.name, base.full)))
 }
 
 /// `refs/remotes/origin/main` -> `origin/main`, `refs/heads/main` -> `main`.
@@ -926,6 +976,23 @@ pub(crate) fn run_git_observed(
 ) -> Result<Vec<u8>, String> {
     match runner.run(cwd, "git", args) {
         Ok(output) if output.status == 0 => Ok(output.stdout),
+        Ok(output) => Err(format!("git exited with status {}", output.status)),
+        Err(error) => Err(format!("git failed to spawn: {}", error.kind())),
+    }
+}
+
+/// Run a git command whose exit 1 is a known answer (no common ancestor, a
+/// ref absent under `--quiet`): `Ok(None)` is that answer, `Ok(Some)` the
+/// stdout, and `Err` a failure whose kind is said — never collapsed into
+/// absence (WP-08B TOI-003: a failed lookup is not a "no base").
+pub(crate) fn run_git_answered(
+    runner: &dyn CommandRunner,
+    cwd: &Path,
+    args: &[&str],
+) -> Result<Option<Vec<u8>>, String> {
+    match runner.run(cwd, "git", args) {
+        Ok(output) if output.status == 0 => Ok(Some(output.stdout)),
+        Ok(output) if output.status == 1 => Ok(None),
         Ok(output) => Err(format!("git exited with status {}", output.status)),
         Err(error) => Err(format!("git failed to spawn: {}", error.kind())),
     }
@@ -1462,13 +1529,33 @@ R094\tsrc/old.rs\tsrc/renamed.rs
 
     #[test]
     fn missing_merge_base_degrades_branch_diff_coverage() {
-        // No base branch resolvable at all: coverage says why the surface is
-        // unavailable instead of presenting an empty list as an observation.
-        let runner = FakeRunner::default().with(&DISCOVERY, 0, DISCOVERED).with(
-            &STATUS,
-            0,
-            "# branch.oid headoid\0# branch.head feat/x\0",
-        );
+        // No base branch resolvable at all — every lookup answers its known
+        // absence — so coverage says why the surface is unavailable instead
+        // of presenting an empty list as an observation.
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with(&STATUS, 0, "# branch.oid headoid\0# branch.head feat/x\0")
+            .with(
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+                1,
+                "",
+            )
+            .with(&REMOTE_DEFAULTS, 0, "")
+            .with(
+                &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+                1,
+                "",
+            )
+            .with(
+                &["rev-parse", "--verify", "--quiet", "refs/heads/master"],
+                1,
+                "",
+            );
         let (state, _warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
         assert_eq!(
             state.branch_diff_coverage.status,
@@ -1478,6 +1565,111 @@ R094\tsrc/old.rs\tsrc/renamed.rs
             state.branch_diff_coverage.reason.as_deref(),
             Some("no merge-base; branch surface unavailable")
         );
+    }
+
+    /// WP-08B TOI-003: a merge-base lookup that fails (here exit 128) is a
+    /// said blind spot, not a "no merge-base" answer. The kind-preserving
+    /// read removed, it would degrade as "no merge-base" and this goes red.
+    #[test]
+    fn a_failed_merge_base_lookup_is_said_not_read_as_absent() {
+        let runner = runner_with_merge_base().with(
+            &["merge-base", "HEAD", "refs/remotes/origin/main"],
+            128,
+            "",
+        );
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(
+            state.branch_diff_coverage.status,
+            crate::coverage::CoverageStatus::Failed
+        );
+        assert_eq!(
+            state.branch_diff_coverage.reason.as_deref(),
+            Some("git exited with status 128")
+        );
+        assert!(
+            warnings.iter().any(|warning| warning
+                .contains("Merge-base could not be read: git exited with status 128")),
+            "expected a said merge-base failure, got {warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("No merge-base with")),
+            "a failed lookup must not be reported as absence: {warnings:?}"
+        );
+    }
+
+    /// WP-08B TOI-003: exit 1 from merge-base is a known answer (no common
+    /// ancestor) and keeps the degraded "no merge-base" reading — the
+    /// distinction the failed-lookup vector above depends on.
+    #[test]
+    fn a_merge_base_exit_1_is_a_known_answer_not_a_failure() {
+        let runner = runner_with_merge_base().with(
+            &["merge-base", "HEAD", "refs/remotes/origin/main"],
+            1,
+            "",
+        );
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(
+            state.branch_diff_coverage.status,
+            crate::coverage::CoverageStatus::Degraded
+        );
+        assert_eq!(
+            state.branch_diff_coverage.reason.as_deref(),
+            Some("no merge-base; branch surface unavailable")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("No merge-base with")),
+            "{warnings:?}"
+        );
+    }
+
+    /// WP-08B TOI-003: a failed base lookup (for-each-ref exit 128) comes
+    /// back as Err with its kind, never as Ok(None) "no base"; known
+    /// absences still read as Ok(None). The kind-preserving discovery
+    /// removed, the first assertion goes red.
+    #[test]
+    fn a_failed_base_lookup_is_an_error_not_an_absence() {
+        let runner = FakeRunner::default().with(&REMOTE_DEFAULTS, 128, "").with(
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+            1,
+            "",
+        );
+        let error = discover_base(&runner, Path::new(".")).unwrap_err();
+        assert_eq!(error, "git exited with status 128");
+
+        // Known absences: symbolic-ref exit 1, an empty for-each-ref
+        // listing, rev-parse --verify --quiet exit 1 for both candidates.
+        let runner = FakeRunner::default()
+            .with(&REMOTE_DEFAULTS, 0, "")
+            .with(
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+                1,
+                "",
+            )
+            .with(
+                &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+                1,
+                "",
+            )
+            .with(
+                &["rev-parse", "--verify", "--quiet", "refs/heads/master"],
+                1,
+                "",
+            );
+        assert_eq!(discover_base(&runner, Path::new(".")), Ok(None));
     }
 
     const REMOTE_DEFAULTS: [&str; 5] = [
@@ -1507,7 +1699,7 @@ R094\tsrc/old.rs\tsrc/renamed.rs
         );
         assert_eq!(
             discover_base(&runner, Path::new(".")),
-            remote("origin/main")
+            Ok(remote("origin/main"))
         );
     }
 
@@ -1525,24 +1717,24 @@ R094\tsrc/old.rs\tsrc/renamed.rs
         );
         assert_eq!(
             discover_base(&runner, Path::new(".")),
-            remote("origin/trunk")
+            Ok(remote("origin/trunk"))
         );
     }
 
     #[test]
     fn base_discovery_falls_back_to_common_branch_names() {
         let runner = FakeRunner::default().with(&REMOTE_DEFAULTS, 0, "").with(
-            &["rev-parse", "--verify", "refs/heads/main"],
+            &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
             0,
             "abc\n",
         );
         assert_eq!(
             discover_base(&runner, Path::new(".")),
-            Some(Base {
+            Ok(Some(Base {
                 name: "main".to_string(),
                 full: "refs/heads/main".to_string(),
                 remote: false,
-            })
+            }))
         );
     }
 
