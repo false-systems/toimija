@@ -130,6 +130,13 @@ pub fn find<R: CommandRunner>(
         Ok(bytes) => parse_worktree_list(&bytes),
         Err(reason) => return Finished::failed(format!("git worktree list: {reason}")),
     };
+    // WP-08B FS-005 / WI-6b: values that could not be represented exactly
+    // are said gaps, gathered before the entries are filtered so an
+    // excluded worktree is never a silent omission.
+    let mut gaps: Vec<String> = Vec::new();
+    for entry in &listing {
+        gaps.extend(entry.gaps.iter().cloned());
+    }
     let current = canonical(&here.root);
     let linked: Vec<Listed> = listing
         .into_iter()
@@ -138,12 +145,21 @@ pub fn find<R: CommandRunner>(
         .filter(|entry| entry.head.is_some() && canonical(&entry.path) != current)
         .collect();
     if linked.is_empty() {
-        return Finished::none();
+        return with_said_gaps(Finished::none(), gaps);
     }
     let refs = match git::run_git_observed(runner, &here.root, &FOR_EACH_REF) {
-        Ok(bytes) => RefListing::parse(&String::from_utf8_lossy(&bytes)),
-        Err(reason) => return Finished::failed(format!("git for-each-ref: {reason}")),
+        Ok(bytes) => RefListing::parse(&bytes),
+        Err(reason) => {
+            return with_said_gaps(
+                Finished::failed(format!("git for-each-ref: {reason}")),
+                gaps,
+            );
+        }
     };
+    // WP-08B WI-6b (review round 2, blocking): clone the gaps, never append
+    // them away — refs.base() reads refs.gaps to refuse a fallback base, and
+    // emptying the vector here would disarm that guard.
+    gaps.extend(refs.gaps.iter().cloned());
 
     // Gone on origin first. A branch pushed to an upstream of its own that is
     // still there is finished if the remote default branch already has its
@@ -180,11 +196,29 @@ pub fn find<R: CommandRunner>(
         args.extend(unsettled.iter().map(|(_, head)| head.as_str()));
         args.extend(["--not", base.as_str()]);
         let lacking: BTreeSet<String> = match git::run_git_observed(runner, &here.root, &args) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes)
-                .lines()
-                .map(str::to_owned)
-                .collect(),
-            Err(reason) => return Finished::failed(format!("git rev-list: {reason}")),
+            Ok(bytes) => {
+                // WP-08B FS-005 / WI-6b: these oids are compared against the
+                // worktrees' HEADs (`lacking.contains(&head)`) — identities,
+                // decoded strictly. A line that cannot be represented is a
+                // said gap and left out; its bytes could never equal a UTF-8
+                // head, so no answer changes.
+                let mut lacking = BTreeSet::new();
+                for line in byte_lines(&bytes) {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    match git::strict_name(line, "rev-list object name") {
+                        Ok(oid) => {
+                            lacking.insert(oid);
+                        }
+                        Err(reason) => gaps.push(format!("git rev-list: {reason}")),
+                    }
+                }
+                lacking
+            }
+            Err(reason) => {
+                return with_said_gaps(Finished::failed(format!("git rev-list: {reason}")), gaps);
+            }
         };
         for (mut candidate, head) in unsettled {
             if !lacking.contains(&head) {
@@ -196,18 +230,21 @@ pub fn find<R: CommandRunner>(
     }
 
     if candidates.is_empty() {
-        return Finished::none();
+        return with_said_gaps(Finished::none(), gaps);
     }
     let held = held();
     if let Some(reason) = held.unknown {
         // A session that could not be read may use any of them.
-        return Finished {
-            worktrees: Vec::new(),
-            coverage: Coverage::degraded(
-                SOURCE,
-                format!("none is listed while sessions cannot all be read: {reason}"),
-            ),
-        };
+        return with_said_gaps(
+            Finished {
+                worktrees: Vec::new(),
+                coverage: Coverage::degraded(
+                    SOURCE,
+                    format!("none is listed while sessions cannot all be read: {reason}"),
+                ),
+            },
+            gaps,
+        );
     }
     let mut finished = Finished::none();
     for candidate in candidates {
@@ -231,7 +268,53 @@ pub fn find<R: CommandRunner>(
         }
     }
     finished.worktrees.sort_by(|a, b| a.path.cmp(&b.path));
-    finished
+    with_said_gaps(finished, gaps)
+}
+
+/// WP-08B FS-005 / WI-6b: a value that could not be represented exactly is
+/// a said gap, never a silent omission. Fold the gaps into the coverage so
+/// [`Finished::warning`] says them whatever the listing concluded; a stage
+/// that already degraded or failed keeps its severity, with the gaps added
+/// to its reason.
+fn with_said_gaps(finished: Finished, gaps: Vec<String>) -> Finished {
+    if gaps.is_empty() {
+        return finished;
+    }
+    let mut reason = gaps.join("; ");
+    if let Some(existing) = finished.coverage.reason {
+        reason = format!("{existing}; {reason}");
+    }
+    let status = if finished.coverage.status == CoverageStatus::Available {
+        CoverageStatus::Degraded
+    } else {
+        finished.coverage.status
+    };
+    Finished {
+        worktrees: finished.worktrees,
+        coverage: Coverage {
+            status,
+            reason: Some(reason),
+            source: finished.coverage.source,
+        },
+    }
+}
+
+/// `bytes` split into lines as `str::lines` splits the same text: on `\n`,
+/// one trailing `\r` stripped, no line after a final newline, and no lines
+/// for empty input. The identity on each line is decoded strictly by the
+/// caller (WP-08B FS-005 / WI-6b), never lossily.
+fn byte_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    if bytes.last() == Some(&b'\n') {
+        lines.pop();
+    }
+    lines
 }
 
 /// Whether none of the repository's work is left uncommitted in the worktree
@@ -277,6 +360,9 @@ struct Listed {
     bare: bool,
     locked: bool,
     prunable: bool,
+    /// Values that could not be represented exactly and were left `None`:
+    /// said gaps, never lossy strings (WP-08B FS-005 / WI-6b).
+    gaps: Vec<String>,
 }
 
 /// Parse `git worktree list --porcelain -z`: one NUL-terminated attribute per
@@ -305,8 +391,24 @@ fn parse_worktree_list(bytes: &[u8]) -> Vec<Listed> {
             continue;
         };
         match key {
-            b"HEAD" => entry.head = Some(String::from_utf8_lossy(value).into_owned()),
-            b"branch" => entry.branch = Some(String::from_utf8_lossy(value).into_owned()),
+            // WP-08B FS-005 / WI-6b: HEAD and branch are identities — passed
+            // back to git as rev-list arguments and matched against the ref
+            // listing — so they decode strictly. One that cannot be
+            // represented stays `None` and is said in `gaps`, never lossy.
+            b"HEAD" => match git::strict_name(value, "worktree list HEAD") {
+                Ok(head) => entry.head = Some(head),
+                Err(reason) => entry.gaps.push(format!(
+                    "{}: {reason}",
+                    crate::path_codec::display(&entry.path)
+                )),
+            },
+            b"branch" => match git::strict_name(value, "worktree list branch") {
+                Ok(branch) => entry.branch = Some(branch),
+                Err(reason) => entry.gaps.push(format!(
+                    "{}: {reason}",
+                    crate::path_codec::display(&entry.path)
+                )),
+            },
             b"bare" => entry.bare = true,
             b"locked" => entry.locked = true,
             b"prunable" => entry.prunable = true,
@@ -333,23 +435,45 @@ const FOR_EACH_REF: [&str; 6] = [
 struct RefListing {
     /// `(refname, upstream, track, symref)` per ref.
     rows: Vec<(String, String, String, String)>,
+    /// Lines with a field that could not be represented exactly and were
+    /// left out: said gaps, never lossy rows (WP-08B FS-005 / WI-6b).
+    gaps: Vec<String>,
 }
 
 impl RefListing {
-    fn parse(text: &str) -> Self {
-        let rows = text
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split('\0');
-                Some((
-                    fields.next()?.to_owned(),
-                    fields.next()?.to_owned(),
-                    fields.next()?.to_owned(),
-                    fields.next()?.to_owned(),
-                ))
-            })
-            .collect();
-        Self { rows }
+    fn parse(bytes: impl AsRef<[u8]>) -> Self {
+        let mut listing = Self::default();
+        // WP-08B FS-005 / WI-6b: refname, upstream and symref are identities
+        // — matched against worktree branches and passed back to git — so
+        // every field decodes strictly. A line with a field that cannot be
+        // represented is a said gap and left out, never a lossy row that
+        // could alias another ref into it.
+        for line in byte_lines(bytes.as_ref()) {
+            let mut fields = line.split(|byte| *byte == 0);
+            let (Some(refname), Some(upstream), Some(track), Some(symref)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            match (
+                git::strict_name(refname, "for-each-ref refname"),
+                git::strict_name(upstream, "for-each-ref upstream"),
+                git::strict_name(track, "for-each-ref upstream:track"),
+                git::strict_name(symref, "for-each-ref symref"),
+            ) {
+                (Ok(refname), Ok(upstream), Ok(track), Ok(symref)) => {
+                    listing.rows.push((refname, upstream, track, symref));
+                }
+                results => {
+                    for result in [results.0, results.1, results.2, results.3] {
+                        if let Err(reason) = result {
+                            listing.gaps.push(format!("git for-each-ref: {reason}"));
+                        }
+                    }
+                }
+            }
+        }
+        listing
     }
 
     /// The short name of `branch`'s upstream when Git reports it gone.
@@ -374,6 +498,15 @@ impl RefListing {
     /// `origin/HEAD`'s target, else what [`git::remote_default_branch`] picks.
     /// A full ref (`refs/remotes/origin/main`); `None` with no remote one.
     fn base(&self) -> Option<String> {
+        // WP-08B WI-6b (review round 1, blocking): a line that could not be
+        // represented may have been the origin/HEAD determinant — its
+        // refname itself may be the unreadable field — so with any gap the
+        // base is unknown, never a fallback that could name the wrong
+        // default branch and suggest a worktree's removal against it. The
+        // gaps are said through with_said_gaps.
+        if !self.gaps.is_empty() {
+            return None;
+        }
         let remotes = || {
             self.rows
                 .iter()
@@ -450,6 +583,58 @@ fn shell_word(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    /// WP-08B WI-6b (review round 1, blocking): with any unrepresentable
+    /// line the base is unknown — a dropped line may have been the
+    /// origin/HEAD determinant (its refname itself may be the unreadable
+    /// field), and falling back could name the wrong default branch and
+    /// suggest a worktree's removal against it. The guard removed, the
+    /// fallback answers and this goes red.
+    #[test]
+    fn a_listing_with_an_unrepresentable_line_has_no_base() {
+        let mut bytes = b"refs/remotes/origin/main\0\0\0\0\n".to_vec();
+        bytes.extend_from_slice(b"refs/remotes/origin/bad\xffHEAD\0\0\0refs/remotes/origin/main\n");
+        let refs = RefListing::parse(&bytes);
+        assert_eq!(refs.gaps.len(), 1, "{:?}", refs.gaps);
+        assert_eq!(refs.base(), None, "a gap poisons the base, said elsewhere");
+        // The same listing without the bad line names its base as before.
+        let clean = RefListing::parse(b"refs/remotes/origin/main\0\0\0\0\n".as_slice());
+        assert_eq!(clean.gaps.len(), 0);
+        assert_eq!(clean.base().as_deref(), Some("refs/remotes/origin/main"));
+    }
+
+    /// WP-08B WI-6b (review round 2, blocking): find() must not empty
+    /// refs.gaps before refs.base() reads it — with the gaps moved away,
+    /// the guard is disarmed, the base falls back to origin/main, and the
+    /// worktree is marked finished against the wrong default branch with a
+    /// removal suggestion. Appending the gaps away instead of cloning
+    /// them makes this go red.
+    #[test]
+    fn a_gapped_ref_listing_never_marks_a_worktree_finished_against_a_fallback_base() {
+        // w1 tracks origin/w1 (still there, not the base); the listing
+        // carries an unrepresentable origin/HEAD target line.
+        let for_each_ref = b"refs/heads/w1\0refs/remotes/origin/w1\0\0\0\n\
+             refs/remotes/origin/w1\0\0\0\0\n\
+             refs/remotes/origin/main\0\0\0\0\n\
+             refs/remotes/origin/HEAD\0\0\0refs/remotes/origin/bad\xffmain\n"
+            .to_vec();
+        let head = "1".repeat(40);
+        let (_temp, here, _w1, runner) = found(
+            head.as_bytes(),
+            b"refs/heads/w1",
+            &for_each_ref,
+            b"", // rev-list: nothing lacking
+        );
+        let finished = find(&runner, &here, no_sessions);
+        assert!(
+            finished.worktrees.is_empty(),
+            "a gapped listing must not mark a worktree finished against a fallback base: {:?}",
+            finished.worktrees
+        );
+        let warning = finished.warning().expect("the gap is said");
+        assert!(warning.contains("not UTF-8"), "{warning}");
+    }
 
     #[test]
     fn the_porcelain_listing_names_each_worktree_and_its_state() {
@@ -542,5 +727,226 @@ mod tests {
             packet_line(&[one]).as_deref(),
             Some("- finished worktrees: 1 elsewhere (`toimija sessions` lists them)")
         );
+    }
+
+    /// A runner whose git answers are raw bytes, for the WI-6b non-UTF-8
+    /// fixtures a `&str` literal cannot carry. Answers the four commands
+    /// [`find`] asks; anything else exits 1.
+    struct FindRunner {
+        worktree_list: Vec<u8>,
+        for_each_ref: Vec<u8>,
+        rev_list: Vec<u8>,
+        status: Vec<u8>,
+    }
+
+    impl FindRunner {
+        /// Porcelain v2 `-z` with only branch headers: nothing uncommitted.
+        fn clean_status() -> Vec<u8> {
+            b"# branch.oid aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0# branch.head w1\0".to_vec()
+        }
+    }
+
+    impl CommandRunner for FindRunner {
+        fn run(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            assert_eq!(program, "git");
+            let stdout = if args.first().copied() == Some("worktree") {
+                self.worktree_list.clone()
+            } else if args.first().copied() == Some("for-each-ref") {
+                self.for_each_ref.clone()
+            } else if args.first().copied() == Some("rev-list") {
+                self.rev_list.clone()
+            } else if args.contains(&"status") {
+                self.status.clone()
+            } else {
+                return Ok(crate::command::CommandOutput {
+                    status: 1,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                });
+            };
+            Ok(crate::command::CommandOutput {
+                status: 0,
+                stdout,
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    fn no_sessions() -> crate::sessions::Held {
+        crate::sessions::Held {
+            paths: Vec::new(),
+            scopes: Vec::new(),
+            unknown: None,
+        }
+    }
+
+    /// The repository [`find`] looks at, with a runner whose git answers
+    /// are raw bytes: a main worktree, a common git dir with one linked
+    /// worktree on disk, and a `worktree list` naming both. `head` and
+    /// `branch` are the linked worktree's raw HEAD and branch bytes;
+    /// `for_each_ref` and `rev_list` answer those commands and `status`
+    /// always answers clean. Returns the tempdir (kept alive so the paths
+    /// stay), the worktree `find` starts from, the linked worktree's path,
+    /// and the runner.
+    fn found(
+        head: &[u8],
+        branch: &[u8],
+        for_each_ref: &[u8],
+        rev_list: &[u8],
+    ) -> (tempfile::TempDir, Worktree, PathBuf, FindRunner) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let common = temp.path().join("common");
+        let w1 = temp.path().join("w1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(common.join("worktrees").join("w1")).unwrap();
+        fs::create_dir_all(&w1).unwrap();
+        let here = Worktree {
+            root: root.clone(),
+            git_dir: None,
+            absolute_git_dir: Some(root.join(".git")),
+            common_dir: Some(common),
+            shallow: None,
+        };
+        let mut worktree_list = format!(
+            "worktree {}\0HEAD {}\0branch refs/heads/main\0\0worktree {}\0HEAD ",
+            root.display(),
+            "0".repeat(40),
+            w1.display()
+        )
+        .into_bytes();
+        worktree_list.extend_from_slice(head);
+        worktree_list.extend_from_slice(b"\0branch ");
+        worktree_list.extend_from_slice(branch);
+        worktree_list.extend_from_slice(b"\0\0");
+        let runner = FindRunner {
+            worktree_list,
+            for_each_ref: for_each_ref.to_vec(),
+            rev_list: rev_list.to_vec(),
+            status: FindRunner::clean_status(),
+        };
+        (temp, here, w1, runner)
+    }
+
+    /// WP-08B FS-005 / WI-6b: a for-each-ref line that is not UTF-8 is a
+    /// said gap and left out; lossily decoded its refname could alias the
+    /// worktree's branch and list a worktree that is not finished.
+    #[test]
+    fn a_non_utf8_for_each_ref_line_is_a_said_gap_and_never_aliases_a_branch() {
+        let head = "1".repeat(40);
+        // The branch holds a U+FFFD; the ref row below decodes lossily to
+        // exactly that branch name.
+        let branch = "refs/heads/w1\u{FFFD}";
+        let for_each_ref = b"refs/heads/w1\xff\0refs/remotes/origin/w1\0[gone]\0\n";
+        let (_temp, here, _w1, runner) =
+            found(head.as_bytes(), branch.as_bytes(), for_each_ref, b"");
+        let finished = find(&runner, &here, no_sessions);
+        assert!(finished.worktrees.is_empty(), "{:?}", finished.worktrees);
+        let warning = finished.warning().expect("the gap is said");
+        assert!(warning.contains("refname"), "{warning}");
+        assert!(warning.contains("not UTF-8"), "{warning}");
+    }
+
+    /// WP-08B FS-005 / WI-6b: `RefListing::parse` decodes every field
+    /// strictly; a line with an unrepresentable field is a said gap and
+    /// left out, and the well-formed rows still parse.
+    #[test]
+    fn a_ref_listing_line_that_cannot_be_represented_is_a_said_gap_and_left_out() {
+        let refs = RefListing::parse(
+            b"refs/heads/good\0refs/remotes/origin/good\0[gone]\0\n\
+              refs/heads/bad\xffname\0refs/remotes/origin/bad\0[gone]\0\n\
+              refs/heads/badup\0refs/remotes/origin/bad\xffup\0\0\n",
+        );
+        assert_eq!(refs.rows.len(), 1, "{:?}", refs.rows);
+        assert_eq!(refs.gaps.len(), 2, "{:?}", refs.gaps);
+        assert!(
+            refs.gaps.iter().any(|gap| gap.contains("refname")),
+            "{:?}",
+            refs.gaps
+        );
+        assert!(
+            refs.gaps.iter().any(|gap| gap.contains("upstream")),
+            "{:?}",
+            refs.gaps
+        );
+        assert_eq!(
+            refs.gone_upstream("refs/heads/good").as_deref(),
+            Some("origin/good")
+        );
+    }
+
+    /// WP-08B FS-005 / WI-6b: a rev-list line that is not UTF-8 is a said
+    /// gap and left out of `lacking`; lossily decoded it could alias the
+    /// worktree's HEAD and hide a worktree that is finished.
+    #[test]
+    fn a_non_utf8_rev_list_line_is_a_said_gap_and_never_aliases_a_head() {
+        // The HEAD holds a U+FFFD; the rev-list line below decodes lossily
+        // to exactly that head.
+        let head = "qq\u{FFFD}qq";
+        let for_each_ref = b"refs/heads/w1\0refs/remotes/origin/w1\0[ahead 1]\0\n\
+            refs/remotes/origin/HEAD\0\0\0refs/remotes/origin/main\n";
+        let (_temp, here, w1, runner) = found(
+            head.as_bytes(),
+            b"refs/heads/w1",
+            for_each_ref,
+            b"qq\xffqq\n",
+        );
+        let finished = find(&runner, &here, no_sessions);
+        assert_eq!(finished.worktrees.len(), 1, "{:?}", finished.worktrees);
+        assert_eq!(finished.worktrees[0].path, w1);
+        assert_eq!(finished.worktrees[0].branch, "w1");
+        assert_eq!(finished.worktrees[0].reason, Reason::InBase);
+        assert_eq!(finished.worktrees[0].against, "origin/main");
+        let warning = finished.warning().expect("the gap is said");
+        assert!(warning.contains("rev-list"), "{warning}");
+        assert!(warning.contains("not UTF-8"), "{warning}");
+    }
+
+    /// WP-08B FS-005 / WI-6b: a worktree whose HEAD cannot be represented
+    /// is excluded — and the exclusion is said, not silent.
+    #[test]
+    fn a_worktree_whose_head_cannot_be_represented_is_excluded_and_said() {
+        let for_each_ref = b"refs/heads/w1\0refs/remotes/origin/w1\0[gone]\0\n";
+        let (_temp, here, _w1, runner) = found(b"bad\xffhead", b"refs/heads/w1", for_each_ref, b"");
+        let finished = find(&runner, &here, no_sessions);
+        assert!(finished.worktrees.is_empty(), "{:?}", finished.worktrees);
+        let warning = finished.warning().expect("the exclusion is said");
+        assert!(warning.contains("HEAD"), "{warning}");
+        assert!(warning.contains("not UTF-8"), "{warning}");
+    }
+
+    /// WP-08B FS-005 / WI-6b: `parse_worktree_list` decodes HEAD and branch
+    /// strictly; one that cannot be represented stays `None` and is said in
+    /// the entry's gaps, never lossy.
+    #[test]
+    fn a_worktree_list_head_or_branch_that_cannot_be_represented_stays_none_and_is_said() {
+        let listed = parse_worktree_list(
+            b"worktree /w\0HEAD bad\xffhead\0branch refs/heads/bad\xffbranch\0\0\
+              worktree /ok\0HEAD aaa\0branch refs/heads/ok\0\0",
+        );
+        assert_eq!(listed.len(), 2);
+        let bad = &listed[0];
+        assert_eq!(bad.head, None);
+        assert_eq!(bad.branch, None);
+        assert_eq!(bad.gaps.len(), 2, "{:?}", bad.gaps);
+        assert!(
+            bad.gaps.iter().any(|gap| gap.contains("HEAD")),
+            "{:?}",
+            bad.gaps
+        );
+        assert!(
+            bad.gaps.iter().any(|gap| gap.contains("branch")),
+            "{:?}",
+            bad.gaps
+        );
+        let ok = &listed[1];
+        assert_eq!(ok.head.as_deref(), Some("aaa"));
+        assert_eq!(ok.branch.as_deref(), Some("refs/heads/ok"));
+        assert!(ok.gaps.is_empty(), "{:?}", ok.gaps);
     }
 }

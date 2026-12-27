@@ -961,6 +961,7 @@ mod tests {
             ],
             branch_diff_coverage: crate::coverage::Coverage::unrecorded(),
             recent_commits: Vec::new(),
+            identity_gaps: Vec::new(),
         };
 
         normalize_git_state(&mut git);

@@ -161,7 +161,12 @@ pub fn build(
     prover: Prover<'_>,
 ) -> Result<Graph> {
     let mut warnings = Vec::new();
-    let base_id = git(
+    // WP-08B WI-6b: the base commit id is an identity — compared against
+    // tips and passed back to git — so it decodes strictly; an
+    // unrepresentable answer is a said gap, not a lossy id and not
+    // "no base ref".
+    let mut base_gap = false;
+    let base_id = git_bytes(
         runner,
         repo_root,
         &[
@@ -171,9 +176,21 @@ pub fn build(
             &format!("{base}^{{commit}}"),
         ],
     )
-    .ok();
+    .ok()
+    .and_then(|bytes| {
+        match crate::git::strict_name(trim_ascii_end(&bytes), "base rev-parse output") {
+            Ok(id) => Some(id),
+            Err(reason) => {
+                base_gap = true;
+                warnings.push(format!(
+                    "the base commit id could not be represented: {reason}"
+                ));
+                None
+            }
+        }
+    });
     let base = base_id.as_ref().map(|_| base.to_string());
-    if base.is_none() {
+    if base.is_none() && !base_gap {
         warnings.push("no base ref here: every local branch is shown whole".to_string());
     }
     let mut log = vec![
@@ -189,11 +206,27 @@ pub fn build(
     if let Some(base) = &base {
         // The base under its full ref name, however it was given; a base
         // that is no ref (a commit id) has no name to show.
-        let full = git(
+        // WP-08B WI-6b: the full ref name is passed back to git as
+        // --decorate-refs — an identity — so it decodes strictly, with a
+        // said gap where it cannot be represented.
+        let full = git_bytes(
             runner,
             repo_root,
             &["rev-parse", "--symbolic-full-name", base],
         )
+        .ok()
+        .and_then(|bytes| {
+            match crate::git::strict_name(trim_ascii_end(&bytes), "base symbolic-full-name output")
+            {
+                Ok(name) => Some(name),
+                Err(reason) => {
+                    warnings.push(format!(
+                        "the base ref name could not be represented: {reason}"
+                    ));
+                    None
+                }
+            }
+        })
         .unwrap_or_default();
         if !full.is_empty() {
             log.insert(5, format!("--decorate-refs={full}"));
@@ -204,30 +237,47 @@ pub fn build(
         log.push(format!("{base}^@"));
     }
     let log: Vec<&str> = log.iter().map(String::as_str).collect();
-    let text = git(runner, repo_root, &log)?;
+    let text = git_bytes(runner, repo_root, &log)?;
+    // The whole answer's trailing whitespace, as the lossy path trimmed.
+    let text = trim_ascii_end(&text);
 
     let reviews = reviews(runner, repo_root, &mut warnings);
     let present = present(runner, repo_root, &mut warnings);
     let lines = text
-        .lines()
-        .map(|line| {
-            let Some((graph, commit)) = line.split_once('\u{1}') else {
-                return Line::Edge {
-                    graph: line.trim_end().to_string(),
-                };
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| {
+            let Some(at) = line.iter().position(|byte| *byte == 0x01) else {
+                // Display-only: the graph drawing stays lossy.
+                return Some(Line::Edge {
+                    graph: String::from_utf8_lossy(line).trim_end().to_string(),
+                });
             };
-            let mut fields = commit.splitn(4, '\u{2}');
-            let (sha, tree, refs, subject) = (
-                fields.next().unwrap_or_default(),
-                fields.next().unwrap_or_default(),
-                fields.next().unwrap_or_default(),
-                fields.next().unwrap_or_default(),
-            );
-            let mut branches = branches(refs);
-            if branches.is_empty() && base_id.as_deref() == Some(sha) {
+            let (graph, commit) = (&line[..at], &line[at + 1..]);
+            let graph = String::from_utf8_lossy(graph);
+            // WP-08B WI-6b: the identity fields decode strictly; a line
+            // whose identity cannot be represented is said and not shown,
+            // never drawn with a lossy name that could alias another.
+            let line = match log_line(commit) {
+                Ok(line) => line,
+                Err(reason) => {
+                    warnings.push(format!(
+                        "a commit in the graph could not be represented: {reason}; it is not shown"
+                    ));
+                    return None;
+                }
+            };
+            let LogLine {
+                sha,
+                tree,
+                refs,
+                subject,
+            } = line;
+            let mut branches = branches(&refs);
+            if branches.is_empty() && base_id.as_deref() == Some(sha.as_str()) {
                 // The base is a tip under whatever it was named by; a commit
                 // id is shown short.
-                let named = base.as_deref().unwrap_or(sha);
+                let named = base.as_deref().unwrap_or(sha.as_str());
                 branches.push(if sha.starts_with(named) {
                     sha[..sha.len().min(7)].to_string()
                 } else {
@@ -236,41 +286,41 @@ pub fn build(
             }
             if branches.is_empty() {
                 // Where branches part: a commit no branch points at.
-                return Line::Edge {
+                return Some(Line::Edge {
                     graph: format!("{graph}{}  (no branch)", &sha[..sha.len().min(7)]),
-                };
+                });
             }
             let sessions = branches
                 .iter()
                 .flat_map(|branch| present.get(branch).cloned().unwrap_or_default())
                 .collect();
-            Line::Tip {
+            Some(Line::Tip {
                 graph: graph.to_string(),
                 tip: Tip {
-                    commit: sha.to_string(),
-                    proof: prover(repo_root, sha),
-                    review: if base_id.as_deref() == Some(sha) {
+                    commit: sha.clone(),
+                    proof: prover(repo_root, &sha),
+                    review: if base_id.as_deref() == Some(sha.as_str()) {
                         // The base is measured against nothing: its review
                         // is the one it was landed with.
-                        review_of(runner, repo_root, reviews.get(tree), tree, Measured::Base)
+                        review_of(runner, repo_root, reviews.get(&tree), &tree, Measured::Base)
                     } else {
                         review_of(
                             runner,
                             repo_root,
-                            reviews.get(tree),
-                            tree,
+                            reviews.get(&tree),
+                            &tree,
                             Measured::Against {
-                                tip: sha,
+                                tip: sha.as_str(),
                                 base: base_id.as_deref(),
                             },
                         )
                     },
                     branches,
-                    subject: subject.to_string(),
+                    subject,
                     sessions,
                     approval: None,
                 },
-            }
+            })
         })
         .collect();
     let mut lines: Vec<Line> = lines;
@@ -282,27 +332,52 @@ pub fn build(
             Line::Edge { .. } => false,
         });
         if !shown {
-            let detail = git(runner, repo_root, &["log", "-1", "--format=%T%x02%s", id])?;
-            let (tree, subject) = detail.split_once('\u{2}').unwrap_or((&detail, ""));
-            let name = if id.starts_with(named.as_str()) {
-                id[..id.len().min(7)].to_string()
-            } else {
-                named.clone()
+            // WP-08B WI-6b: the tree id is an identity — a map key,
+            // compared against the note's tree — so it decodes strictly;
+            // the subject is display-only and stays lossy.
+            let detail = git_bytes(runner, repo_root, &["log", "-1", "--format=%T%x02%s", id])?;
+            let detail = trim_ascii_end(&detail);
+            let at = detail.iter().position(|byte| *byte == 0x02);
+            let (tree, subject) = match at {
+                Some(at) => (&detail[..at], &detail[at + 1..]),
+                None => (detail, &[][..]),
             };
-            lines.push(Line::Tip {
-                // Labelled, not drawn: git left it out of the graph, so no
-                // position in it would be true.
-                graph: "base".to_string(),
-                tip: Tip {
-                    commit: id.clone(),
-                    branches: vec![name],
-                    subject: subject.to_string(),
-                    proof: prover(repo_root, id),
-                    review: review_of(runner, repo_root, reviews.get(tree), tree, Measured::Base),
-                    sessions: Vec::new(),
-                    approval: None,
-                },
-            });
+            let tree = crate::git::strict_name(trim_ascii_end(tree), "base tree id in graph log");
+            match tree {
+                Ok(tree) => {
+                    let subject = String::from_utf8_lossy(subject);
+                    let name = if id.starts_with(named.as_str()) {
+                        id[..id.len().min(7)].to_string()
+                    } else {
+                        named.clone()
+                    };
+                    lines.push(Line::Tip {
+                        // Labelled, not drawn: git left it out of the graph, so no
+                        // position in it would be true.
+                        graph: "base".to_string(),
+                        tip: Tip {
+                            commit: id.clone(),
+                            branches: vec![name],
+                            subject: subject.into_owned(),
+                            proof: prover(repo_root, id),
+                            review: review_of(
+                                runner,
+                                repo_root,
+                                reviews.get(&tree),
+                                &tree,
+                                Measured::Base,
+                            ),
+                            sessions: Vec::new(),
+                            approval: None,
+                        },
+                    });
+                }
+                Err(reason) => {
+                    warnings.push(format!(
+                        "the base commit's tree could not be represented: {reason}; it is not shown"
+                    ));
+                }
+            }
         }
     }
     // A tip whose proof or review could not be read is a gap in the picture.
@@ -341,6 +416,34 @@ fn branches(decoration: &str) -> Vec<String> {
         .collect()
 }
 
+/// One `git log` line's commit part, decoded (WP-08B FS-005 / WI-6b #324,
+/// strict + said gap ratified 2026-12-27): the commit id, the tree id and
+/// the %D decorations are identities — compared, passed back to git, used
+/// as map keys — so they decode strictly, and a value that is not UTF-8
+/// is a said gap, never a lossy string. The subject is display-only and
+/// stays lossy.
+#[derive(Debug)]
+struct LogLine {
+    sha: String,
+    tree: String,
+    refs: String,
+    subject: String,
+}
+
+fn log_line(commit: &[u8]) -> Result<LogLine, String> {
+    let mut fields = commit.splitn(4, |byte| *byte == 0x02);
+    let sha = fields.next().unwrap_or_default();
+    let tree = fields.next().unwrap_or_default();
+    let refs = fields.next().unwrap_or_default();
+    let subject = fields.next().unwrap_or_default();
+    Ok(LogLine {
+        sha: crate::git::strict_name(sha, "commit id in graph log")?,
+        tree: crate::git::strict_name(tree, "tree id in graph log")?,
+        refs: crate::git::strict_name(refs, "decorations in graph log")?,
+        subject: String::from_utf8_lossy(subject).into_owned(),
+    })
+}
+
 /// Every tree that has a review note, with the note's blob.
 fn reviews(
     runner: &dyn CommandRunner,
@@ -356,12 +459,38 @@ fn reviews(
     {
         return BTreeMap::new();
     }
-    match git(runner, repo_root, &["notes", "--ref", REVIEW_NOTES, "list"]) {
-        Ok(list) => list
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .map(|(blob, tree)| (tree.to_string(), blob.to_string()))
-            .collect(),
+    match git_bytes(runner, repo_root, &["notes", "--ref", REVIEW_NOTES, "list"]) {
+        Ok(list) => {
+            let list = trim_ascii_end(&list);
+            let mut reviews = BTreeMap::new();
+            for line in list
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                let Some(at) = line.iter().position(|byte| *byte == b' ') else {
+                    continue;
+                };
+                let (blob, tree) = (&line[..at], &line[at + 1..]);
+                // WP-08B WI-6b: both oids are identities — the blob is
+                // passed back to git, the tree keys the map — so they
+                // decode strictly; an unrepresentable line is said and not
+                // read, never lossy.
+                match (
+                    crate::git::strict_name(blob, "review note blob id"),
+                    crate::git::strict_name(tree, "review note tree id"),
+                ) {
+                    (Ok(blob), Ok(tree)) => {
+                        reviews.insert(tree, blob);
+                    }
+                    (Err(reason), _) | (_, Err(reason)) => {
+                        warnings.push(format!(
+                            "a review note could not be represented: {reason}; it is not read"
+                        ));
+                    }
+                }
+            }
+            reviews
+        }
         Err(error) => {
             warnings.push(format!("the reviews could not be listed: {error}"));
             BTreeMap::new()
@@ -389,10 +518,13 @@ fn review_of(
     let Some(blob) = blob else {
         return Review::None;
     };
-    let Ok(text) = git(runner, repo_root, &["cat-file", "blob", blob]) else {
+    // WP-08B WI-6b: the note's bytes are read as they are — serde_json
+    // refuses invalid UTF-8, so a note that cannot be represented is
+    // unreadable, never lossy-decoded into a verdict.
+    let Ok(bytes) = git_bytes(runner, repo_root, &["cat-file", "blob", blob]) else {
         return Review::Unreadable;
     };
-    let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(note) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return Review::Unreadable;
     };
     // WP-08B REV-001/REV-002 (ratified 2026-12-27): a verdict is displayed
@@ -433,7 +565,17 @@ fn review_of(
             None => None,
             Some(base) => match runner.run(repo_root, "git", &["merge-base", tip, base]) {
                 Ok(output) if output.status == 0 => {
-                    Some(output.stdout_lossy().trim_end().to_string())
+                    // WP-08B WI-6b: the merge-base oid is compared against
+                    // the note's recorded base — an identity — so it
+                    // decodes strictly; an unrepresentable answer makes
+                    // the review unreadable, never stale on a lossy id.
+                    match crate::git::strict_name(
+                        trim_ascii_end(&output.stdout),
+                        "merge-base output",
+                    ) {
+                        Ok(oid) => Some(oid),
+                        Err(_) => return Review::Unreadable,
+                    }
                 }
                 Ok(output) if output.status == 1 => None,
                 Ok(_) | Err(_) => return Review::Unreadable,
@@ -1178,11 +1320,31 @@ fn shorten(intent: &str) -> String {
 }
 
 fn git(runner: &dyn CommandRunner, repo_root: &Path, args: &[&str]) -> Result<String> {
+    let bytes = git_bytes(runner, repo_root, args)?;
+    // Display-only callers keep the lossy decode (WP-08B WI-6b); identity
+    // callers use git_bytes and decode strictly themselves.
+    Ok(String::from_utf8_lossy(&bytes).trim_end().to_string())
+}
+
+/// The raw bytes of a git answer, for reads whose content is an identity
+/// — an oid, a ref name, a decoration — decoded strictly by the caller
+/// (WP-08B FS-005 / WI-6b #324, strict + said gap ratified 2026-12-27).
+fn git_bytes(runner: &dyn CommandRunner, repo_root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = runner.run(repo_root, "git", args)?;
     if output.status != 0 {
         bail!("git {}: {}", args.join(" "), output.stderr_lossy().trim());
     }
-    Ok(output.stdout_lossy().trim_end().to_string())
+    Ok(output.stdout)
+}
+
+/// Trim the trailing ASCII whitespace git terminates an answer with, on
+/// bytes — before the strict decode, so the decode sees the value itself.
+fn trim_ascii_end(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .rposition(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+        .map_or(0, |at| at + 1);
+    &bytes[..end]
 }
 
 #[cfg(test)]
@@ -1635,6 +1797,229 @@ mod tests {
             }
             ProcessCommandRunner.run(cwd, program, args)
         }
+    }
+
+    /// A runner that answers one git read with fixed bytes and delegates
+    /// every other read to the real git (WP-08B WI-6b vectors).
+    struct Intercept {
+        matches: fn(&[&str]) -> bool,
+        status: i32,
+        stdout: Vec<u8>,
+    }
+
+    impl CommandRunner for Intercept {
+        fn run(
+            &self,
+            cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            if (self.matches)(args) {
+                return Ok(crate::command::CommandOutput {
+                    status: self.status,
+                    stdout: self.stdout.clone(),
+                    stderr: Vec::new(),
+                });
+            }
+            ProcessCommandRunner.run(cwd, program, args)
+        }
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): the graph log's identity fields — the
+    /// commit id, the tree id, the %D decorations — decode strictly; a
+    /// non-UTF-8 value is a said gap, never a lossy string. The subject is
+    /// display-only and stays lossy. The strict decodes removed, the lossy
+    /// values appear and this goes red.
+    #[test]
+    fn graph_log_identity_fields_decode_strictly() {
+        let ok = log_line(b"abc123\x02tree456\x02HEAD -> work, origin/main\x02the subject")
+            .expect("valid UTF-8 decodes");
+        assert_eq!(ok.sha, "abc123");
+        assert_eq!(ok.tree, "tree456");
+        assert_eq!(ok.refs, "HEAD -> work, origin/main");
+        assert_eq!(ok.subject, "the subject");
+        for (line, what) in [
+            (
+                &b"bad\xffsha\x02tree\x02refs\x02subj"[..],
+                "commit id in graph log",
+            ),
+            (
+                &b"sha\x02bad\xfftree\x02refs\x02subj"[..],
+                "tree id in graph log",
+            ),
+            (
+                &b"sha\x02tree\x02bad\xffrefs\x02subj"[..],
+                "decorations in graph log",
+            ),
+        ] {
+            let error = log_line(line).unwrap_err();
+            assert!(error.contains("not UTF-8"), "{error}");
+            assert!(error.contains(what), "{error}");
+        }
+        // The subject is display-only: a non-UTF-8 byte there stays lossy.
+        let line =
+            log_line(b"sha\x02tree\x02refs\x02bad\xffsubj").expect("subject is display-only");
+        assert!(line.subject.contains('\u{FFFD}'));
+    }
+
+    /// A runner whose `git log --graph` answer carries a non-UTF-8 byte at
+    /// the start of the first commit line's %D field (WP-08B WI-6b vector).
+    struct BadDecoration;
+
+    impl CommandRunner for BadDecoration {
+        fn run(
+            &self,
+            cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            let output = ProcessCommandRunner.run(cwd, program, args)?;
+            if args.first() == Some(&"log") && args.contains(&"--graph") && output.status == 0 {
+                let mut stdout = output.stdout.clone();
+                if let Some(start) = stdout.iter().position(|byte| *byte == 0x01) {
+                    let commit = &stdout[start + 1..];
+                    let mut seps = commit
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, byte)| **byte == 0x02)
+                        .map(|(at, _)| at);
+                    // sha \x02 tree \x02 |refs... — insert at the refs start.
+                    if let (Some(_), Some(tree_end)) = (seps.next(), seps.next()) {
+                        stdout.insert(start + 1 + tree_end + 1, 0xff);
+                    }
+                }
+                return Ok(crate::command::CommandOutput {
+                    status: output.status,
+                    stdout,
+                    stderr: output.stderr,
+                });
+            }
+            Ok(output)
+        }
+    }
+
+    /// WP-08B WI-6b: a %D decoration that is not UTF-8 is a said gap — the
+    /// commit is not drawn with a lossy branch name that could alias
+    /// another, and no U+FFFD identity reaches the tips. The strict decode
+    /// removed, the lossy name is drawn and no warning is said: red.
+    #[test]
+    fn an_unrepresentable_decoration_is_said_and_not_drawn() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&BadDecoration, root, "origin/main", &none).unwrap();
+        assert!(
+            graph
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("a commit in the graph could not be represented")),
+            "the gap is said: {:?}",
+            graph.warnings
+        );
+        for tip in tips(&graph) {
+            assert!(
+                !tip.branches.iter().any(|name| name.contains('\u{FFFD}')),
+                "no lossy branch identity: {:?}",
+                tip.branches
+            );
+            assert!(!tip.commit.contains('\u{FFFD}'), "{}", tip.commit);
+        }
+    }
+
+    /// WP-08B WI-6b: a merge-base answer that is not UTF-8 makes the review
+    /// unreadable — never stale on a lossy oid. The strict decode removed,
+    /// the lossy oid mismatches the recorded base and the review reads
+    /// stale, which is this test's red.
+    #[test]
+    fn an_unrepresentable_merge_base_makes_the_review_unreadable_not_stale() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        // A note read against the real merge-base: with a true answer the
+        // review is fine.
+        let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
+        let base = run(root, &["merge-base", "work", "origin/main"]);
+        let json = review_note(&tree, &head, &base, "fine", "null");
+        run(
+            root,
+            &["notes", "--ref", REVIEW_NOTES, "add", "-m", &json, &tree],
+        );
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Fine);
+        // With an unrepresentable merge-base answer: unreadable, not stale.
+        let runner = Intercept {
+            matches: |args| args.first() == Some(&"merge-base"),
+            status: 0,
+            stdout: b"bad\xffoid\n".to_vec(),
+        };
+        let graph = build(&runner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+    }
+
+    /// WP-08B WI-6b: a review-note listing line that is not UTF-8 is said
+    /// and not read — both oids are identities (the blob is passed back to
+    /// git, the tree keys the map). The strict decode removed, the lossy
+    /// line is read silently: red.
+    #[test]
+    fn an_unrepresentable_review_note_listing_is_said_and_not_read() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        // A real note, so the notes ref exists and the listing is asked.
+        let tree = run(root, &["rev-parse", "work^{tree}"]);
+        let head = run(root, &["rev-parse", "work"]);
+        let json = review_note(&tree, &head, "", "fine", "null");
+        run(
+            root,
+            &["notes", "--ref", REVIEW_NOTES, "add", "-m", &json, &tree],
+        );
+        let runner = Intercept {
+            matches: |args| args.first() == Some(&"notes") && args.last() == Some(&"list"),
+            status: 0,
+            stdout: b"bad\xffblob treeoid\n".to_vec(),
+        };
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&runner, root, "origin/main", &none).unwrap();
+        assert!(
+            graph
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("a review note could not be represented")),
+            "the gap is said: {:?}",
+            graph.warnings
+        );
+    }
+
+    /// WP-08B WI-6b: a base commit id that is not UTF-8 is a said gap — not
+    /// a lossy id, and not misread as "no base ref here". The strict decode
+    /// removed, the lossy id is kept and no gap is said: red.
+    #[test]
+    fn an_unrepresentable_base_id_is_a_said_gap_not_no_base_ref() {
+        let Some(dir) = repo() else { return };
+        let root = dir.path();
+        let runner = Intercept {
+            matches: |args| args.iter().any(|arg| arg.ends_with("^{commit}")),
+            status: 0,
+            stdout: b"bad\xffoid\n".to_vec(),
+        };
+        let none = |_: &Path, _: &str| Proof::NotRun;
+        let graph = build(&runner, root, "origin/main", &none).unwrap();
+        assert!(
+            graph
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("the base commit id could not be represented")),
+            "the gap is said: {:?}",
+            graph.warnings
+        );
+        assert!(
+            !graph
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("no base ref here")),
+            "a gap is not an absent base ref: {:?}",
+            graph.warnings
+        );
     }
 
     /// Where the comparison itself cannot be made, the review is not called

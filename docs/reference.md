@@ -385,6 +385,16 @@ upstream, else `origin/<default>`, else the default branch of the only remote.
 `git.ahead_behind_ref` names which. In a shallow repository the counts are
 null and the line says `unknown — the repository is shallow`.
 
+Ref and branch names, and oids, are identities: Toimija decodes them
+strictly, never lossily (WP-08B FS-005 / WI-6b, ratified 2026-12-27). A name
+that is not UTF-8 cannot be represented in Toimija's `&str`/JSON identities,
+so the affected fact is said as a gap — never a U+FFFD string, never silently
+omitted, never misread as an absence (not detached, not unborn, not "no
+upstream"). The gaps travel in `git.identity_gaps` (absent from the JSON when
+empty, so ordinary repositories are unchanged) and are said in the warnings
+and in the rendered lines, e.g. `ahead/behind: unknown — branch.upstream is
+not UTF-8 …`. Lossy decoding remains for display-only text only.
+
 `dirty` counts the repository's work. A path in a generated-state folder
 (`.toimija/`, except `repo.yaml`, and `.sykli/`) never makes a state dirty.
 The JSON file lists still show everything `git status` reported. The Markdown
