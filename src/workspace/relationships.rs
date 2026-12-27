@@ -210,11 +210,13 @@ fn listed_name(name: &std::ffi::OsStr, source: &str, gaps: &mut Vec<NotRead>) ->
     Some(name.to_owned())
 }
 
-/// The gap a declared endpoint raises, if any (WP-08B WI-6b, Linux CI): a
-/// name that is listed raises none; an unlisted name with no unrepresentable
-/// folder name is genuinely "not present"; with one, absence cannot be
-/// claimed — the declared name might be that repository under a lossy
-/// spelling — so the gap says unmatched, never "not present".
+/// The gap a declared endpoint raises, if any (WP-08B WI-6b, Linux CI and
+/// review round 5 look): a name that is listed raises none; an unlisted name
+/// is genuinely "not present" — unless it carries the replacement character
+/// and some folder name could not be represented, in which case it might be
+/// that repository under a lossy spelling (lossy decoding always introduces
+/// U+FFFD, so only such endpoints can be) and the gap says unmatched, never
+/// "not present".
 fn endpoint_gap(
     endpoint: &str,
     listed_names: &BTreeSet<String>,
@@ -223,7 +225,7 @@ fn endpoint_gap(
     if listed_names.contains(endpoint) {
         return None;
     }
-    if unrepresentable > 0 {
+    if unrepresentable > 0 && endpoint.contains('\u{FFFD}') {
         Some(format!(
             "declared repository {endpoint:?} could not be matched: a repository name in the folder could not be represented"
         ))
@@ -522,17 +524,23 @@ fn locked_git_sources(text: &str, comment: char) -> Result<Vec<String>, &'static
 mod tests {
     use super::*;
 
-    /// WP-08B WI-6b (Linux CI): a declared endpoint that matches no listed
-    /// name is "not present" only when every folder name was representable;
-    /// with an unrepresentable name the gap says unmatched, never "not
-    /// present" — absence cannot be claimed. The ref-blind message restored,
-    /// the unrepresentable case goes red.
+    /// WP-08B WI-6b (Linux CI, review round 5 look): a declared endpoint
+    /// that matches no listed name is "not present" unless it carries the
+    /// replacement character while a folder name is unrepresentable — only
+    /// then could it be a lossy spelling of that repository. The
+    /// U+FFFD-condition removed, the ASCII case goes red.
     #[test]
     fn an_unmatched_endpoint_is_not_present_only_when_nothing_is_unrepresentable() {
         let listed = BTreeSet::from(["app".to_string()]);
         assert_eq!(endpoint_gap("app", &listed, 0), None);
         assert_eq!(
             endpoint_gap("gone", &listed, 0).as_deref(),
+            Some("declared repository \"gone\" is not present")
+        );
+        // An ASCII endpoint cannot be a lossy spelling of an unrepresentable
+        // name (lossy decoding always introduces U+FFFD): still not present.
+        assert_eq!(
+            endpoint_gap("gone", &listed, 1).as_deref(),
             Some("declared repository \"gone\" is not present")
         );
         let reason = endpoint_gap("odd\u{FFFD}", &listed, 1).expect("a gap");
