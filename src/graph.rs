@@ -1731,11 +1731,11 @@ mod tests {
             matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
             "{failed:?}"
         );
-        // The grandchild was killed with the group: the kernel keeps no
-        // record of its pid once it is reaped. Reaping a grandchild is the
-        // init's work, not ours, so poll briefly instead of asserting
-        // instantly — the immediate assertion raced the reap (review
-        // round 3, blocking).
+        // The grandchild was killed with the group. It may linger as a
+        // zombie until its reaper collects it — and in a container whose
+        // PID 1 does not reap orphans, forever — so assert it is DEAD (gone
+        // or a zombie), not that it was reaped: ESRCH depends on who reaps
+        // (review rounds 3 and 4, blocking).
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .expect("the grandchild wrote its pid")
             .trim()
@@ -1743,10 +1743,19 @@ mod tests {
             .expect("a pid");
         let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            // SAFETY: signal 0 only asks whether the pid exists.
-            if unsafe { libc::kill(pid, 0) } == -1
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-            {
+            let stat = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output();
+            let dead = match stat {
+                Ok(output) => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let state = text.trim();
+                    // No such process, or a zombie: dead either way.
+                    state.is_empty() || state.starts_with('Z')
+                }
+                Err(_) => false,
+            };
+            if dead {
                 break;
             }
             assert!(
