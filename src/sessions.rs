@@ -26,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::command::{CommandOutput, CommandRunner};
 use crate::coverage::Coverage;
@@ -666,7 +666,17 @@ fn scan_coverage(unreadable: usize) -> Coverage {
 /// probed. Returns how many were removed.
 pub fn prune_ended(runner: &dyn CommandRunner, root: &Path) -> Result<usize> {
     let mut removed = 0;
-    for (dir, marker) in read_markers(root)?.markers {
+    let scan = read_markers(root)?;
+    // Kept unreadable markers are said, not silent: removal demands proof,
+    // and a marker whose id disagrees with its directory is never removed
+    // (WP-08B TOI-001, ratified 2026-12-27).
+    for kept in &scan.unreadable {
+        warn!(
+            event = "toimija.session.prune_kept_unreadable",
+            marker = %kept
+        );
+    }
+    for (dir, marker) in scan.markers {
         if marker.pid == std::process::id() {
             continue;
         }
@@ -732,7 +742,29 @@ fn read_markers(root: &Path) -> Result<MarkerScan> {
             }
         };
         match serde_json::from_str::<SessionMarker>(&raw) {
-            Ok(marker) => markers.push((entry.path(), marker)),
+            Ok(marker) => {
+                // WP-08B TOI-001 (ratified 2026-12-27): a marker whose
+                // recorded id disagrees with its directory joins the
+                // unreadable class — listed as a said gap under neither
+                // identity, and never pruned. The directory is named by the
+                // session id, so the two must agree.
+                let dir_name = entry.file_name().to_string_lossy().into_owned();
+                if marker.id != dir_name {
+                    debug!(
+                        event = "toimija.session.marker_mismatch",
+                        path = %marker_path.display(),
+                        directory = %dir_name,
+                        found = %marker.id
+                    );
+                    unreadable.push(format!(
+                        "{} (marker id {} does not match its directory {dir_name})",
+                        marker_path.display(),
+                        marker.id
+                    ));
+                    continue;
+                }
+                markers.push((entry.path(), marker));
+            }
             Err(error) => {
                 debug!(
                     event = "toimija.session.marker_unreadable",
@@ -1362,6 +1394,45 @@ mod tests {
         assert!(scan.unreadable[0].contains("malformed JSON"));
     }
 
+    /// WP-08B TOI-001 (ratified 2026-12-27): a marker whose id disagrees
+    /// with its directory joins the unreadable class — listed under neither
+    /// identity, coverage degraded. The cross-check removed, it would be
+    /// listed under its internal id and this test goes red.
+    #[test]
+    fn marker_scan_reports_a_mismatched_id_as_unreadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions_dir = temp.path().join(SESSIONS_SUBDIR);
+        let good = sessions_dir.join("100-1");
+        fs::create_dir_all(&good).unwrap();
+        fs::write(
+            good.join("session.json"),
+            serde_json::to_string(&marker("100-1", 100)).unwrap(),
+        )
+        .unwrap();
+        // Directory 100-9 holds a marker recording 100-8.
+        let mismatched = sessions_dir.join("100-9");
+        fs::create_dir_all(&mismatched).unwrap();
+        fs::write(
+            mismatched.join("session.json"),
+            serde_json::to_string(&marker("100-8", 100)).unwrap(),
+        )
+        .unwrap();
+
+        let scan = read_markers(temp.path()).unwrap();
+
+        assert_eq!(scan.markers.len(), 1);
+        assert_eq!(scan.markers[0].1.id, "100-1");
+        assert_eq!(scan.unreadable.len(), 1);
+        assert!(scan.unreadable[0].contains("100-9"));
+        assert!(scan.unreadable[0].contains("100-8"));
+        assert!(scan.unreadable[0].contains("does not match"));
+        // Coverage is degraded, so a listing built on it is partial (exit 4).
+        assert_eq!(
+            scan_coverage(scan.unreadable.len()).status,
+            crate::coverage::CoverageStatus::Degraded
+        );
+    }
+
     fn probe(status: i32, stderr: &str) -> std::io::Result<CommandOutput> {
         Ok(CommandOutput {
             status,
@@ -1427,6 +1498,29 @@ mod tests {
         );
         assert!(!dir.exists());
         assert!(empty.exists() && broken.exists());
+    }
+
+    /// WP-08B TOI-001 (ratified 2026-12-27): prune never removes a
+    /// mismatched marker, even when its recorded process is provably gone.
+    /// The scan cross-check removed, the marker would be pruned and this
+    /// test goes red.
+    #[test]
+    fn prune_keeps_a_mismatched_marker_even_when_its_process_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        // Directory 100-9 holds a marker recording 100-8 (pid 4242).
+        let dir = temp.path().join(SESSIONS_SUBDIR).join("100-9");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("session.json"),
+            serde_json::to_string(&marker("100-8", 100)).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            prune_ended(&ProbeRunner(1, "kill: No such process"), temp.path()).unwrap(),
+            0
+        );
+        assert!(dir.exists(), "a mismatched marker is never pruned");
     }
 
     #[test]
