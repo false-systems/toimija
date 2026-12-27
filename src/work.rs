@@ -233,7 +233,10 @@ pub fn handovers(common: &Path) -> (Vec<(String, Handover)>, Vec<String>) {
                     other => unreadable.push(format!(
                         "{}: the handover names work {} but its file is {branch}'s",
                         entry.path().display(),
-                        other.unwrap_or("none")
+                        // The named work is hand-writable file content:
+                        // escaped, so it cannot forge a line or emit a raw
+                        // escape into the reason (review round 1, blocking).
+                        crate::path_codec::escape_text(other.unwrap_or("none"))
                     )),
                 }
             }
@@ -1552,6 +1555,40 @@ mod tests {
         assert_eq!(unreadable.len(), 1, "{unreadable:?}");
         assert!(unreadable[0].contains("not a work"), "{unreadable:?}");
         assert!(unreadable[0].contains("%zz.json"), "{unreadable:?}");
+    }
+
+    /// Review round 1 (blocking): the mismatch reason escapes hand-writable
+    /// content — an embedded newline or terminal escape cannot forge output.
+    /// The escape removed, the raw characters appear and this test goes red.
+    #[test]
+    fn a_mismatch_reason_escapes_the_named_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(common.join(HANDOVERS_DIR)).unwrap();
+        let hostile = note(500, "bad\nforge\u{1b}[31m", "x");
+        fs::write(
+            handover_path(&common, "fix"),
+            serde_json::to_string(&hostile).unwrap(),
+        )
+        .unwrap();
+
+        let (_all, unreadable) = handovers(&common);
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(
+            !unreadable[0].contains('\n'),
+            "raw newline in reason: {:?}",
+            unreadable[0]
+        );
+        assert!(
+            !unreadable[0].contains('\u{1b}'),
+            "raw escape in reason: {:?}",
+            unreadable[0]
+        );
+        assert!(
+            unreadable[0].contains("bad\\nforge"),
+            "escaped form missing: {:?}",
+            unreadable[0]
+        );
     }
 
     #[test]

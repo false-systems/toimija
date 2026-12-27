@@ -591,13 +591,15 @@ fn read_ref_facts(
         // Merge-base equals HEAD: the branch adds no commits, so an empty list
         // is a real observation, not a skipped one.
         (Some(_), Some(_)) => (Vec::new(), Coverage::available(BRANCH_DIFF_SOURCE)),
-        _ => match &merge_base_error {
-            // A failed lookup is a blind spot, not a "no merge-base" answer.
-            Some(reason) => (
+        _ => match (&base_error, &merge_base_error) {
+            // A failed lookup is a blind spot, not a "no merge-base" answer
+            // (review round 1, look: a failed base discovery must reach
+            // coverage too, not only the warning).
+            (Some(reason), _) | (None, Some(reason)) => (
                 Vec::new(),
                 Coverage::failed(BRANCH_DIFF_SOURCE, reason.clone()),
             ),
-            None => (
+            (None, None) => (
                 Vec::new(),
                 Coverage::degraded(
                     BRANCH_DIFF_SOURCE,
@@ -1670,6 +1672,47 @@ R094\tsrc/old.rs\tsrc/renamed.rs
                 "",
             );
         assert_eq!(discover_base(&runner, Path::new(".")), Ok(None));
+    }
+
+    /// WP-08B TOI-003, review round 1 (look): a failed base discovery reaches
+    /// coverage as a failure with its kind, not a degraded "no merge-base".
+    /// The base_error arm removed, coverage degrades and this goes red.
+    #[test]
+    fn a_failed_base_discovery_fails_coverage_with_its_kind() {
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with(&STATUS, 0, "# branch.oid headoid\0# branch.head feat/x\0")
+            .with(
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+                1,
+                "",
+            )
+            .with(&REMOTE_DEFAULTS, 128, "");
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(
+            state.branch_diff_coverage.status,
+            crate::coverage::CoverageStatus::Failed
+        );
+        assert_eq!(
+            state.branch_diff_coverage.reason.as_deref(),
+            Some("git exited with status 128")
+        );
+        assert!(
+            warnings.iter().any(|warning| warning
+                .contains("Base branch could not be determined: git exited with status 128")),
+            "expected a said base failure, got {warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("No base branch detected")),
+            "a failed lookup must not be reported as absence: {warnings:?}"
+        );
     }
 
     const REMOTE_DEFAULTS: [&str; 5] = [

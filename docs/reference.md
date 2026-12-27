@@ -306,7 +306,10 @@ whole packet as JSON. It writes nothing. An agent that `run` did not start
 runs it first; any agent runs it again for the state as it is now. Under
 `run` it carries the session's intent and scope, as the marker says them now.
 `--for-diff` adds a section that lists committed, staged, unstaged, untracked
-and conflicted files apart, and `--budget` caps the Markdown.
+and conflicted files apart, and `--budget` caps the Markdown. When a handover
+in the clone could not be read, the packet is printed all the same with the
+warning, and `enter` exits 4 — partial status, not a clean packet (WP-08B
+TOI-002); a whole packet exits 0.
 
 ### What it holds
 
@@ -914,7 +917,11 @@ toimija handovers --json
 Lists the handovers the clone keeps, one line per work (branch): what the last
 agent on each left for the next one, dated. Read-only: it reads the handover
 files in the clone's common git dir, runs no check, assigns nothing and asks no
-network. `--json` emits the same as `toimija-handovers.v1`.
+network. `--json` emits the same as `toimija-handovers.v1`. A handover that
+cannot be read, or whose content names another work than its file, is listed in
+the unreadable reasons (on stderr, and in the JSON `unreadable` array) and the
+command exits 4 — partial, not a clean report; the readable handovers are
+printed all the same (WP-08B TOI-002). A whole report exits 0.
 
 ## What needs you: `pending`
 

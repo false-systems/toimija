@@ -406,7 +406,15 @@ fn review_of(
     if note["tree"].as_str() != Some(tree) {
         return Review::Unreadable;
     }
-    if note["reviewer"].as_str().unwrap_or("").is_empty() || !note["independent"].is_string() {
+    if note["reviewer"].as_str().unwrap_or("").is_empty()
+        // sykli records independence as exactly yes/no/unknown; any other
+        // value is not the evidence the typed record carries (review
+        // round 1, look).
+        || !matches!(
+            note["independent"].as_str(),
+            Some("yes" | "no" | "unknown")
+        )
+    {
         return Review::Unreadable;
     }
     let level = (note["level"].as_str(), note["overruled"].is_null());
@@ -628,20 +636,16 @@ pub(crate) fn bounded_tool_output(
     let out_handle = read_capped(stdout, cap);
     let err_handle = read_capped(stderr, cap);
     let started = std::time::Instant::now();
+    // One deadline bounds the whole exchange — the child's exit AND both
+    // pipes draining. A descendant that inherits a pipe keeps it open after
+    // the direct child dies, so the readers are polled, never joined
+    // unconditionally: a join that outlives the deadline would defeat it
+    // (review round 1, blocking). Unfinished readers are detached, not
+    // joined; they end when the pipe eventually closes.
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {
-                if started.elapsed() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(ToolFailed::Said(format!(
-                        "the tool did not answer within {}s",
-                        deadline.as_secs()
-                    )));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+        let exited = match child.try_wait() {
+            Ok(Some(status)) => Some(status),
+            Ok(None) => None,
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -649,10 +653,33 @@ pub(crate) fn bounded_tool_output(
                     "the tool could not be waited on: {error}"
                 )));
             }
+        };
+        let drained = out_handle.is_finished() && err_handle.is_finished();
+        if let (Some(status), true) = (exited, drained) {
+            break Ok(status);
         }
+        if started.elapsed() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(ToolFailed::Said(format!(
+                "the tool did not answer within {}s",
+                deadline.as_secs()
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     };
-    let (stdout, stdout_over) = out_handle.join().unwrap_or_default();
-    let (stderr, stderr_over) = err_handle.join().unwrap_or_default();
+    // Join only what has finished; detach the rest rather than hang on a
+    // pipe a descendant still holds.
+    let (stdout, stdout_over) = if out_handle.is_finished() {
+        out_handle.join().unwrap_or_default()
+    } else {
+        (Vec::new(), false)
+    };
+    let (stderr, stderr_over) = if err_handle.is_finished() {
+        err_handle.join().unwrap_or_default()
+    } else {
+        (Vec::new(), false)
+    };
     let status = status?;
     if stdout_over || stderr_over {
         return Err(ToolFailed::Said(format!(
@@ -1399,6 +1426,28 @@ mod tests {
         let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
         assert_eq!(tip(&graph, "work").review, Review::Unreadable);
 
+        // Reviewer evidence present but arbitrary: independence is exactly
+        // yes/no/unknown in sykli's record, not any string (review round 1,
+        // look).
+        let wrong_independent = format!(
+            r#"{{"schema":"sykli-review.v1","tree":"{tree}","head":"{head}","base":"{base}","level":"fine","findings":[],"reviewer":"codex","authors":["ada"],"independent":"banana","at":1,"overruled":null}}"#
+        );
+        run(
+            root,
+            &[
+                "notes",
+                "--ref",
+                REVIEW_NOTES,
+                "add",
+                "-f",
+                "-m",
+                &wrong_independent,
+                &tree,
+            ],
+        );
+        let graph = build(&ProcessCommandRunner, root, "origin/main", &none).unwrap();
+        assert_eq!(tip(&graph, "work").review, Review::Unreadable);
+
         // Positive control: the complete typed record displays its verdict.
         run(
             root,
@@ -1614,6 +1663,26 @@ mod tests {
             bounded_tool_output(&mut missing, std::time::Duration::from_secs(5), 1 << 20),
             Err(ToolFailed::NotFound)
         ));
+
+        // A descendant that inherits the pipe keeps it open after the direct
+        // child exits: the deadline still bounds the call, and the readers
+        // are never joined unconditionally (review round 1, blocking). The
+        // unconditional join restored, this phase hangs out the sleep and
+        // then fails.
+        let mut orphan = std::process::Command::new("/bin/sh");
+        orphan.args(["-c", "sleep 5 & printf hi"]);
+        let started = std::time::Instant::now();
+        let failed =
+            bounded_tool_output(&mut orphan, std::time::Duration::from_millis(1500), 1 << 20)
+                .unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
+            "{failed:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "a pipe held by a descendant must not outlive the deadline"
+        );
     }
 
     #[test]
