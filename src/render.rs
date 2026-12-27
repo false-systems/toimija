@@ -952,6 +952,7 @@ mod tests {
                 branch_files: Vec::new(),
                 branch_diff_coverage: crate::coverage::Coverage::unrecorded(),
                 recent_commits: Vec::new(),
+                identity_gaps: Vec::new(),
             },
             changed_surface: Vec::new(),
             changed_surface_source: crate::context::ChangedSurfaceSource::WorkingTreeAndIndex,

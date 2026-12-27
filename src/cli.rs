@@ -1603,6 +1603,12 @@ fn render_run_summary(
         );
     }
 
+    // WP-08B WI-6b: identity fields that could not be represented are said
+    // here — this path has no warnings channel of its own.
+    for gap in &exit.identity_gaps {
+        let _ = writeln!(out, "  identity gap: {gap}");
+    }
+
     // Working tree as the session leaves it: the repository's work, never
     // Toimija's own files, which Git lists where they are not ignored.
     let conflicted = git::work_paths(&exit.conflicted_files).count();
@@ -2307,6 +2313,7 @@ mod tests {
             branch_files: Vec::new(),
             branch_diff_coverage: crate::coverage::Coverage::unrecorded(),
             recent_commits: Vec::new(),
+            identity_gaps: Vec::new(),
         }
     }
 

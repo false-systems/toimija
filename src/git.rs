@@ -57,6 +57,16 @@ pub struct GitState {
     #[serde(default = "Coverage::unrecorded")]
     pub branch_diff_coverage: Coverage,
     pub recent_commits: Vec<RecentCommit>,
+    /// WP-08B FS-005 / WI-6b (#324), strict + said gap (approach ratified
+    /// 2026-12-27): identity fields — the branch name, the HEAD oid, the
+    /// upstream name — whose git output was not UTF-8 and so cannot be
+    /// represented in this architecture's `&str` identities. Each entry
+    /// names the field and why; the field itself is `None`, and a gap is
+    /// never read as an absence (not detached, not unborn, not "no
+    /// upstream"). Empty in every ordinary repository, and skipped in
+    /// JSON there, so no consumer contract changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_gaps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,6 +123,16 @@ pub struct ParsedStatus {
     pub head_oid: Option<String>,
     pub branch: Option<String>,
     pub upstream: Option<String>,
+    /// WP-08B WI-6b: `# branch.oid` output that is not UTF-8 — a said gap,
+    /// never a lossy string. `head_oid` stays `None` and the gap is never
+    /// read as an unborn HEAD.
+    pub head_oid_gap: Option<String>,
+    /// `# branch.head` output that is not UTF-8 — a said gap. `branch`
+    /// stays `None` and the gap is never read as a detached HEAD.
+    pub branch_gap: Option<String>,
+    /// `# branch.upstream` output that is not UTF-8 — a said gap.
+    /// `upstream` stays `None` and the gap is never read as "no upstream".
+    pub upstream_gap: Option<String>,
     /// `# branch.ab +<ahead> -<behind>`: present only when the upstream exists.
     pub ahead_behind: Option<(u32, u32)>,
     pub detached: bool,
@@ -424,9 +444,29 @@ pub fn read_status_of(
     })
 }
 
+/// The said-gap reasons of a parsed status, for `GitState.identity_gaps`
+/// (WP-08B WI-6b): each names the identity field that could not be
+/// represented. Empty in every ordinary repository.
+fn identity_gap_reasons(parsed: &ParsedStatus) -> Vec<String> {
+    [
+        &parsed.head_oid_gap,
+        &parsed.branch_gap,
+        &parsed.upstream_gap,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect()
+}
+
 fn state_from_status(repo_root: &Path, git_dir: Option<PathBuf>, parsed: ParsedStatus) -> GitState {
     let dirty = is_dirty(&parsed);
-    let detached = parsed.detached || (parsed.branch.is_none() && parsed.head_oid.is_some());
+    // WP-08B WI-6b: a branch that is `None` because its name could not be
+    // represented is not a detached HEAD — the gap says unknown, and is
+    // never misread as detached.
+    let detached = parsed.detached
+        || (parsed.branch.is_none() && parsed.branch_gap.is_none() && parsed.head_oid.is_some());
+    let identity_gaps = identity_gap_reasons(&parsed);
     GitState {
         repo_root: repo_root.to_path_buf(),
         git_dir,
@@ -448,6 +488,7 @@ fn state_from_status(repo_root: &Path, git_dir: Option<PathBuf>, parsed: ParsedS
         branch_files: Vec::new(),
         branch_diff_coverage: Coverage::unrecorded(),
         recent_commits: Vec::new(),
+        identity_gaps,
     }
 }
 
@@ -549,7 +590,12 @@ fn read_ref_facts(
         Err(reason) => (None, Some(reason)),
     };
     let base = discovered.as_ref().map(|base| base.name.clone());
-    let (merge_base, merge_base_error) = if head_oid.is_some() {
+    let (merge_base, merge_base_error) = if let Some(reason) = &parsed.head_oid_gap {
+        // WP-08B WI-6b: the HEAD oid could not be represented, so no
+        // merge-base can be computed — the branch surface is unknown, said
+        // with the gap, never read as "no merge-base".
+        (None, Some(reason.clone()))
+    } else if head_oid.is_some() {
         match discovered.as_ref() {
             Some(base) => {
                 match run_git_answered(runner, repo_root, &["merge-base", "HEAD", &base.full]) {
@@ -656,12 +702,24 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
         duration_ms,
     } = status;
     let mut warnings = Vec::new();
-    if parsed.head_oid.is_none() {
+    // WP-08B WI-6b: identity fields that could not be represented are said
+    // as gaps, never read as absences.
+    if let Some(reason) = &parsed.head_oid_gap {
+        warnings.push(format!(
+            "HEAD oid could not be represented: {reason}. HEAD identity is unknown, not absent."
+        ));
+    } else if parsed.head_oid.is_none() {
         if parsed.branch.is_some() {
             warnings.push("HEAD unavailable; branch has no commits yet.".to_string());
-        } else {
+        } else if parsed.branch_gap.is_none() {
             warnings.push("HEAD unavailable.".to_string());
         }
+        // With a branch gap, the branch warning below says identity unknown.
+    }
+    if let Some(reason) = &parsed.branch_gap {
+        warnings.push(format!(
+            "Branch name could not be represented: {reason}. The branch identity is unknown, not absent."
+        ));
     }
     if let Some(reason) = &refs.base_error {
         warnings.push(format!(
@@ -689,6 +747,10 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
     }
     let (ahead_behind, ahead_behind_ref) = match (parsed.ahead_behind, &parsed.upstream) {
         (Some(counts), Some(upstream)) => (Some(counts), Some(upstream.clone())),
+        // WP-08B WI-6b: the counts are real observations; only the
+        // upstream's name is unrepresentable — kept, with the ref unknown
+        // and said as a gap below, never re-attributed to the base.
+        (Some(counts), None) if parsed.upstream_gap.is_some() => (Some(counts), None),
         _ => match &refs.base_counted {
             Some((counts, base)) => (Some(*counts), Some(base.clone())),
             None => (None, None),
@@ -699,7 +761,11 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
     // then counted as one side's (`+2 -1` for one commit ahead). The counts
     // are left unknown there; the ref they would be counted against is named.
     let ahead_behind = ahead_behind.filter(|_| !refs.shallow);
-    if parsed.upstream.is_none() {
+    if let Some(reason) = &parsed.upstream_gap {
+        warnings.push(format!(
+            "Upstream name could not be represented: {reason}. Ahead/behind attribution is unknown, not absent."
+        ));
+    } else if parsed.upstream.is_none() {
         warnings.push(match &ahead_behind_ref {
             Some(base) => format!("No upstream detected. Ahead/behind are counted against {base}."),
             None => "No upstream detected. Branch divergence is unavailable.".to_string(),
@@ -711,7 +777,9 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
                 .to_string(),
         );
     }
-    let detached = parsed.detached || (parsed.branch.is_none() && parsed.head_oid.is_some());
+    // WP-08B WI-6b: an unrepresentable branch name is not a detached HEAD.
+    let detached = parsed.detached
+        || (parsed.branch.is_none() && parsed.branch_gap.is_none() && parsed.head_oid.is_some());
     if detached {
         warnings.push("Detached HEAD. Broad agent work is risky here.".to_string());
     }
@@ -737,6 +805,7 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
         merge_base_available = refs.merge_base.is_some(),
         status_duration_ms = duration_ms
     );
+    let identity_gaps = identity_gap_reasons(&parsed);
     let state = GitState {
         repo_root,
         git_dir,
@@ -758,6 +827,7 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
         branch_files: refs.branch_files,
         branch_diff_coverage: refs.branch_diff_coverage,
         recent_commits: refs.recent_commits,
+        identity_gaps,
     };
     Collected { state, warnings }
 }
@@ -1036,23 +1106,33 @@ pub(crate) fn parse_porcelain_v2_bytes(bytes: &[u8]) -> ParsedStatus {
         .filter(|record| !record.is_empty());
     while let Some(record) = records.next() {
         if let Some(rest) = record.strip_prefix(b"# branch.oid ") {
-            let rest = String::from_utf8_lossy(rest);
-            if rest != "(initial)" {
-                parsed.head_oid = Some(rest.into_owned());
+            // WP-08B WI-6b: an oid is an identity — strict, never lossy.
+            if rest == b"(initial)" {
+                // Unborn HEAD: a known absence, not a gap.
+            } else {
+                match strict_name(rest, "branch.oid") {
+                    Ok(oid) => parsed.head_oid = Some(oid),
+                    Err(reason) => parsed.head_oid_gap = Some(reason),
+                }
             }
             continue;
         }
         if let Some(rest) = record.strip_prefix(b"# branch.head ") {
-            let rest = String::from_utf8_lossy(rest);
-            if rest == "(detached)" {
+            if rest == b"(detached)" {
                 parsed.detached = true;
             } else {
-                parsed.branch = Some(rest.into_owned());
+                match strict_name(rest, "branch.head") {
+                    Ok(name) => parsed.branch = Some(name),
+                    Err(reason) => parsed.branch_gap = Some(reason),
+                }
             }
             continue;
         }
         if let Some(rest) = record.strip_prefix(b"# branch.upstream ") {
-            parsed.upstream = Some(String::from_utf8_lossy(rest).into_owned());
+            match strict_name(rest, "branch.upstream") {
+                Ok(name) => parsed.upstream = Some(name),
+                Err(reason) => parsed.upstream_gap = Some(reason),
+            }
             continue;
         }
         if let Some(rest) = record.strip_prefix(b"# branch.ab ") {
@@ -1909,6 +1989,164 @@ R094\tsrc/old.rs\tsrc/renamed.rs
         let reason = state.branch_diff_coverage.reason.as_deref().unwrap_or("");
         assert!(reason.contains("not UTF-8"), "{reason}");
         assert!(reason.contains("merge-base output"), "{reason}");
+    }
+
+    /// WP-08B FS-005 / WI-6b (#324): the porcelain identity fields —
+    /// branch.oid, branch.head, branch.upstream — decode strictly; a
+    /// non-UTF-8 value is a said gap on its field, never a lossy string,
+    /// and never read as an absence (not unborn, not detached, not "no
+    /// upstream"). The strict arms removed, the lossy values appear and
+    /// this goes red.
+    #[test]
+    fn porcelain_identity_fields_decode_strictly() {
+        let parsed = parse_porcelain_v2_bytes(
+            b"# branch.oid bad\xffoid\0# branch.head bad\xffname\0# branch.upstream bad\xffup\0",
+        );
+        assert_eq!(parsed.head_oid, None);
+        assert_eq!(parsed.branch, None);
+        assert_eq!(parsed.upstream, None);
+        assert!(!parsed.detached);
+        for (gap, field) in [
+            (&parsed.head_oid_gap, "branch.oid"),
+            (&parsed.branch_gap, "branch.head"),
+            (&parsed.upstream_gap, "branch.upstream"),
+        ] {
+            let reason = gap
+                .as_deref()
+                .unwrap_or_else(|| panic!("missing {field} gap"));
+            assert!(reason.contains("not UTF-8"), "{reason}");
+            assert!(reason.contains(field), "{reason}");
+        }
+        // The known absences still decode as absences, not gaps.
+        let parsed =
+            parse_porcelain_v2_bytes(b"# branch.oid (initial)\0# branch.head (detached)\0");
+        assert_eq!(parsed.head_oid, None);
+        assert_eq!(parsed.head_oid_gap, None);
+        assert!(parsed.detached);
+        assert_eq!(parsed.branch_gap, None);
+    }
+
+    /// WP-08B WI-6b: a branch whose name is not UTF-8 is a said gap, not a
+    /// detached HEAD and not an absent branch. The gap-aware detached
+    /// inference removed, the old inference reads it as detached and this
+    /// goes red.
+    #[test]
+    fn an_unrepresentable_branch_is_not_read_as_detached() {
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with_bytes(
+                &STATUS,
+                0,
+                b"# branch.oid headoid\0# branch.head bad\xffname\0",
+            )
+            .with(&REMOTE_DEFAULTS, 0, "");
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert!(!state.detached, "a gap is not a detached HEAD");
+        assert_eq!(state.branch, None);
+        assert!(
+            state
+                .identity_gaps
+                .iter()
+                .any(|gap| gap.contains("branch.head")),
+            "the gap travels with the state: {:?}",
+            state.identity_gaps
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Branch name could not be represented")),
+            "the gap is said: {warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("Detached HEAD")),
+            "a gap must not be misread as detached: {warnings:?}"
+        );
+    }
+
+    /// WP-08B WI-6b: a HEAD oid that is not UTF-8 is a said gap — not an
+    /// unborn HEAD, not a silent skip; the branch-diff coverage fails with
+    /// the gap's reason. The gap arm removed, the oid decodes lossy and
+    /// this goes red.
+    #[test]
+    fn an_unrepresentable_head_oid_is_said_not_unborn() {
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with_bytes(
+                &STATUS,
+                0,
+                b"# branch.oid bad\xffoid\0# branch.head feat/x\0",
+            )
+            .with(&REMOTE_DEFAULTS, 0, "");
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(state.head_oid, None);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("HEAD oid could not be represented")),
+            "the gap is said: {warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("HEAD unavailable")),
+            "a gap is not an unborn HEAD: {warnings:?}"
+        );
+        assert_eq!(
+            state.branch_diff_coverage.status,
+            crate::coverage::CoverageStatus::Failed
+        );
+        let reason = state.branch_diff_coverage.reason.as_deref().unwrap_or("");
+        assert!(reason.contains("branch.oid"), "{reason}");
+        assert!(reason.contains("not UTF-8"), "{reason}");
+    }
+
+    /// WP-08B WI-6b: an upstream whose name is not UTF-8 is a said gap —
+    /// not "no upstream"; real ahead/behind counts are kept with the ref
+    /// unknown, never re-attributed to the base. The gap arms removed,
+    /// the counts fall back to the base and this goes red.
+    #[test]
+    fn an_unrepresentable_upstream_is_said_not_absent() {
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with_bytes(
+                &STATUS,
+                0,
+                b"# branch.oid headoid\0# branch.head feat/x\0# branch.upstream bad\xffup\0# branch.ab +2 -1\0",
+            )
+            .with(&REMOTE_DEFAULTS, 0, "");
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(state.upstream, None);
+        assert_eq!(state.ahead, Some(2));
+        assert_eq!(state.behind, Some(1));
+        assert_eq!(state.ahead_behind_ref, None);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Upstream name could not be represented")),
+            "the gap is said: {warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("No upstream detected")),
+            "a gap is not an absent upstream: {warnings:?}"
+        );
+    }
+
+    /// WP-08B WI-6b: the one-`status` path (`status_state`, what `run`
+    /// reads at agent exit) makes the same refusal — a gap is not
+    /// detached — and carries the gap on the state, where the run summary
+    /// says it. The old inference restored, this goes red.
+    #[test]
+    fn status_state_also_refuses_to_read_a_gap_as_detached() {
+        let parsed = parse_porcelain_v2_bytes(b"# branch.oid headoid\0# branch.head bad\xffname\0");
+        let state = state_from_status(Path::new("/repo"), None, parsed);
+        assert!(!state.detached, "a gap is not a detached HEAD");
+        assert_eq!(state.branch, None);
+        assert!(
+            state
+                .identity_gaps
+                .iter()
+                .any(|gap| gap.contains("branch.head")),
+            "the gap travels with the state: {:?}",
+            state.identity_gaps
+        );
     }
 
     #[test]
