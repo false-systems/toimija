@@ -762,9 +762,17 @@ fn assemble(status: Status, refs: RefFacts) -> Collected {
     // are left unknown there; the ref they would be counted against is named.
     let ahead_behind = ahead_behind.filter(|_| !refs.shallow);
     if let Some(reason) = &parsed.upstream_gap {
-        warnings.push(format!(
-            "Upstream name could not be represented: {reason}. Ahead/behind attribution is unknown, not absent."
-        ));
+        // WP-08B WI-6b (review round 3, look): when the counts fell back to
+        // a named ref, the warning names it too — never contradicting the
+        // rendered label by calling the attribution unknown.
+        warnings.push(match &ahead_behind_ref {
+            Some(against) => format!(
+                "Upstream name could not be represented: {reason}. Ahead/behind are counted against {against}."
+            ),
+            None => format!(
+                "Upstream name could not be represented: {reason}. Ahead/behind attribution is unknown, not absent."
+            ),
+        });
     } else if parsed.upstream.is_none() {
         warnings.push(match &ahead_behind_ref {
             Some(base) => format!("No upstream detected. Ahead/behind are counted against {base}."),
@@ -2126,6 +2134,46 @@ R094\tsrc/old.rs\tsrc/renamed.rs
         assert!(
             !warnings.iter().any(|w| w.contains("No upstream detected")),
             "a gap is not an absent upstream: {warnings:?}"
+        );
+        // When the counts fall back to the remote default branch (the
+        // upstream gone, no branch.ab), the warning names that ref too —
+        // never contradicting the rendered label (review round 3, look).
+        // The ref-blind warning restored, this goes red.
+        let runner = FakeRunner::default()
+            .with(&DISCOVERY, 0, DISCOVERED)
+            .with_bytes(
+                &STATUS,
+                0,
+                b"# branch.oid headoid\0# branch.head feat/x\0# branch.upstream bad\xffup\0",
+            )
+            .with(&REMOTE_DEFAULTS, 0, "refs/remotes/origin/main \n")
+            .with(
+                &[
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    "HEAD...refs/remotes/origin/main",
+                    "--",
+                ],
+                0,
+                "2\t1\n",
+            );
+        let (state, warnings) = collect_git_state(&runner, Path::new("/repo")).unwrap();
+        assert_eq!(state.ahead, Some(2));
+        assert_eq!(state.behind, Some(1));
+        assert_eq!(state.ahead_behind_ref.as_deref(), Some("origin/main"));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Upstream name could not be represented")
+                    && w.contains("counted against origin/main")),
+            "the warning names the comparison ref: {warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("attribution is unknown")),
+            "no contradiction with the rendered label: {warnings:?}"
         );
     }
 
