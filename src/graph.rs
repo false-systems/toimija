@@ -582,6 +582,24 @@ pub(crate) enum ToolFailed {
     Said(String),
 }
 
+/// Kill the child's whole process group on Unix — descendants holding its
+/// pipes die too — then reap the direct child (review round 2, look).
+fn stop_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: the child leads its own process group (process_group(0)
+        // before spawn), so the group id is the child's pid; signal only
+        // asks that group to die.
+        if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Read one pipe up to `cap` bytes on a thread, saying whether it overflowed.
 fn read_capped<R: std::io::Read + Send + 'static>(
     mut pipe: R,
@@ -619,6 +637,15 @@ pub(crate) fn bounded_tool_output(
     deadline: std::time::Duration,
     cap: usize,
 ) -> Result<std::process::Output, ToolFailed> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // The child leads its own process group, so a timeout kills the
+        // descendants that inherited its pipes too: their readers see EOF
+        // instead of leaking a thread and descriptors on every refresh
+        // (review round 2, look).
+        asked.process_group(0);
+    }
     let mut child = asked
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -647,8 +674,7 @@ pub(crate) fn bounded_tool_output(
             Ok(Some(status)) => Some(status),
             Ok(None) => None,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_child(&mut child);
                 break Err(ToolFailed::Said(format!(
                     "the tool could not be waited on: {error}"
                 )));
@@ -659,8 +685,7 @@ pub(crate) fn bounded_tool_output(
             break Ok(status);
         }
         if started.elapsed() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child(&mut child);
             break Err(ToolFailed::Said(format!(
                 "the tool did not answer within {}s",
                 deadline.as_secs()
@@ -1682,6 +1707,42 @@ mod tests {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(4),
             "a pipe held by a descendant must not outlive the deadline"
+        );
+    }
+
+    /// Review round 2 (look): the deadline kills the child's whole process
+    /// group, so a descendant holding the pipes dies too and no reader is
+    /// left detached. The process-group kill removed, the grandchild
+    /// survives and this test goes red.
+    #[cfg(unix)]
+    #[test]
+    fn a_deadline_kills_the_descendants_holding_the_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("grandchild.pid");
+        let mut orphan = std::process::Command::new("/bin/sh");
+        orphan.args([
+            "-c",
+            &format!("sleep 30 & echo $! > {}; wait", pidfile.display()),
+        ]);
+        let failed =
+            bounded_tool_output(&mut orphan, std::time::Duration::from_millis(1500), 1 << 20)
+                .unwrap_err();
+        assert!(
+            matches!(&failed, ToolFailed::Said(reason) if reason.contains("did not answer within 1s")),
+            "{failed:?}"
+        );
+        // The grandchild was killed with the group: the kernel keeps no
+        // record of its pid.
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .expect("the grandchild wrote its pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // SAFETY: signal 0 only asks whether the pid exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the grandchild survived");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
         );
     }
 

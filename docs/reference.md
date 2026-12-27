@@ -1506,7 +1506,8 @@ and never with `--no-color` or a non-empty `NO_COLOR`. When toimija cannot do
 what was asked, it says why once, on stderr, and exits 1 (`side --open`
 with neither tmux nor Ghostty prints the command to run on standard output
 instead). When `sessions`,
-`graph` or `side --once` could read only part of what it shows, it prints it
+`graph`, `side --once`, `enter`, `handovers` or `pending` could read only
+part of what it shows, it prints it
 and exits 4. `run` exits with its agent's status. `-v` also logs when each command starts and
 finishes. A command run in a folder that has been deleted, such as
 a removed worktree, says so and names the folder.
