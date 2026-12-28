@@ -786,8 +786,8 @@ pub(crate) fn bounded_tool_output(
 /// As [`bounded_tool_output`], with `input` fed to the child's standard
 /// input. The input is written on its own thread while both pipes drain,
 /// so a child that fills its output pipe before reading its input cannot
-/// deadlock the write; the writer is joined only when it has finished,
-/// the same policy as the readers.
+/// deadlock the write, and the feed is awaited within the same deadline
+/// as the readers (review round 1, look).
 pub(crate) fn bounded_tool_input(
     asked: &mut std::process::Command,
     deadline: std::time::Duration,
@@ -848,11 +848,12 @@ fn bounded_tool(
     let err_handle = read_capped(stderr, cap);
     let started = std::time::Instant::now();
     // One deadline bounds the whole exchange — the child's exit AND both
-    // pipes draining. A descendant that inherits a pipe keeps it open after
-    // the direct child dies, so the readers are polled, never joined
-    // unconditionally: a join that outlives the deadline would defeat it
-    // (review round 1, blocking). Unfinished readers are detached, not
-    // joined; they end when the pipe eventually closes.
+    // pipes draining, and the input feed finished when there is one. A
+    // descendant that inherits a pipe keeps it open after the direct child
+    // dies, so the readers are polled, never joined unconditionally: a join
+    // that outlives the deadline would defeat it (review round 1, blocking).
+    // Unfinished readers are detached, not joined; they end when the pipe
+    // eventually closes.
     let status = loop {
         let exited = match child.try_wait() {
             Ok(Some(status)) => Some(status),
@@ -864,7 +865,13 @@ fn bounded_tool(
                 )));
             }
         };
-        let drained = out_handle.is_finished() && err_handle.is_finished();
+        // The input feed is awaited like the readers (review round 1,
+        // look): a child that exited without reading its whole input leaves
+        // the writer to fail on the closed pipe within a tick, and a
+        // descendant holding the stdin pipe open bounds the call at the
+        // deadline exactly as a held output pipe does.
+        let fed = writer.as_ref().is_none_or(|writer| writer.is_finished());
+        let drained = out_handle.is_finished() && err_handle.is_finished() && fed;
         if let (Some(status), true) = (exited, drained) {
             break Ok(status);
         }
@@ -895,14 +902,13 @@ fn bounded_tool(
             "the tool answered over the {cap} byte bound"
         )));
     }
-    // The input feed, joined only when it has finished — the same policy
-    // as the readers, so a descendant holding the pipe cannot hang the
-    // call. A write that failed while the child succeeded means the child
+    // The input feed, awaited within the deadline like the readers (review
+    // round 1, look): on this path it has finished, so the join cannot
+    // hang. A write that failed while the child succeeded means the child
     // never got its whole input, and that is said; where the child failed,
-    // its own status and stderr say why.
-    if let Some(writer) = writer
-        && writer.is_finished()
-    {
+    // its own status and stderr say why. On the deadline path above, the
+    // process-group kill ends the writer together with the child.
+    if let Some(writer) = writer {
         match writer.join() {
             Ok(Ok(())) => {}
             Ok(Err(_)) if !status.success() => {}

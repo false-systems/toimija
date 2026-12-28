@@ -163,7 +163,7 @@ impl Memory {
     /// nothing to ask it is not called, and no process is started.
     pub fn view(
         &mut self,
-        runner: &dyn CommandRunner,
+        runner: &(dyn CommandRunner + Sync),
         root: &Path,
         only: Option<&str>,
         now: Instant,
@@ -306,7 +306,12 @@ pub fn session_project(
 
 /// Print the view once, or keep it on screen when standard output is a
 /// terminal. Exit code 4 when part of it could not be read.
-pub fn run(runner: &dyn CommandRunner, root: &Path, cwd: &Path, options: Options) -> Result<i32> {
+pub fn run(
+    runner: &(dyn CommandRunner + Sync),
+    root: &Path,
+    cwd: &Path,
+    options: Options,
+) -> Result<i32> {
     let start = follow::here(root, cwd);
     let members: Vec<(String, Vec<String>)> = workspace::load(root)?
         .projects
@@ -326,7 +331,7 @@ pub fn run(runner: &dyn CommandRunner, root: &Path, cwd: &Path, options: Options
     }
     #[cfg(unix)]
     {
-        live(runner, root, options, members, only, start)
+        live(root, options, members, only, start)
     }
     #[cfg(not(unix))]
     {
@@ -732,8 +737,10 @@ impl Seen {
             gates.borrow_mut().insert(commit.to_string(), gate);
             proof
         };
+        // The live pane's children go through the bounded runner (TOI-004,
+        // issue #328): this read is reachable only from the pane.
         let mut graph = crate::graph::build(
-            &crate::command::ProcessCommandRunner,
+            &crate::command::BoundedCommandRunner,
             dir,
             "origin/main",
             &prover,
@@ -749,7 +756,7 @@ impl Seen {
         }
         let mut committed_gaps = Vec::new();
         let committed = committed_by_branch(
-            &crate::command::ProcessCommandRunner,
+            &crate::command::BoundedCommandRunner,
             dir,
             &mut committed_gaps,
         );
@@ -1306,7 +1313,6 @@ impl Tools {
 
 #[cfg(unix)]
 fn live(
-    runner: &dyn CommandRunner,
     root: &Path,
     options: Options,
     members: Vec<(String, Vec<String>)>,
@@ -1447,7 +1453,7 @@ fn live(
                     changed_at = Some(Instant::now());
                     changing = Some((
                         top.clone(),
-                        Job::start(move || changed_in(&crate::command::ProcessCommandRunner, &top)),
+                        Job::start(move || changed_in(&crate::command::BoundedCommandRunner, &top)),
                     ));
                 }
             }
@@ -1596,12 +1602,16 @@ fn live(
                     palette,
                 )?;
             }
+            // Every child this refresh spawns goes through the bounded
+            // runner (TOI-004, issue #328): the workspace packet's git reads
+            // and the per-repository asks alike. One-shot renders
+            // (`side --once`, `graph --project`) keep their own runner.
             let view = memory.view(
-                runner,
+                &crate::command::BoundedCommandRunner,
                 root,
                 pane.only.as_deref(),
                 Instant::now(),
-                &mut |names| project::ask_many(root, names),
+                &mut |names| project::ask_many(root, names, &crate::command::BoundedCommandRunner),
             );
             if let Ok(view) = &view {
                 let mut names: Vec<String> = Vec::new();

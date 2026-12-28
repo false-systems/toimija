@@ -190,14 +190,21 @@ fn after_spaces(field: &[u8], spaces: usize) -> Option<&[u8]> {
 
 /// Ask git and sykli about each of `names`, repositories directly inside
 /// `root`, all at once: the answers do not depend on each other, and sykli
-/// takes a second or more in a repository with many branches.
-pub fn ask_many(root: &Path, names: &[String]) -> BTreeMap<String, Asked> {
+/// takes a second or more in a repository with many branches. The git children
+/// go through the `runner` given: the live pane passes its bounded runner,
+/// one-shot renders their own (issue #328 — the TOI-004 bound belongs to the
+/// side-pane class, not to every command).
+pub fn ask_many(
+    root: &Path,
+    names: &[String],
+    runner: &(dyn CommandRunner + Sync),
+) -> BTreeMap<String, Asked> {
     std::thread::scope(|scope| {
         let asking: Vec<_> = names
             .iter()
             .map(|name| {
                 let dir = root.join(name);
-                scope.spawn(move || ask(&crate::command::ProcessCommandRunner, &dir))
+                scope.spawn(move || ask(runner, &dir))
             })
             .collect();
         names
@@ -229,9 +236,9 @@ pub fn shown(packet: &WorkspacePacket, root: &Path, only: Option<&str>) -> Resul
 /// Build the view of the workspace at `root`. `only` keeps one project, by
 /// name, whatever its case. Each repository shown is asked once, however
 /// many projects it is in.
-pub fn build(runner: &dyn CommandRunner, root: &Path, only: Option<&str>) -> Result<View> {
+pub fn build(runner: &(dyn CommandRunner + Sync), root: &Path, only: Option<&str>) -> Result<View> {
     let packet = workspace::build(runner, root)?;
-    let mut answers = ask_many(root, &shown(&packet, root, only)?);
+    let mut answers = ask_many(root, &shown(&packet, root, only)?, runner);
     build_from(&packet, root, only, &mut |name, _| {
         answers.remove(name).unwrap_or_default()
     })
@@ -614,6 +621,53 @@ mod tests {
     fn a_long_value_is_cut_with_an_ellipsis_and_a_short_one_is_left() {
         assert_eq!(fit("docs/local-checks-workflow", 12), "docs/local-…");
         assert_eq!(fit("main", 12), "main");
+    }
+
+    /// A runner that records its calls and answers a clean status, to pin
+    /// which runner a path asks through.
+    struct RecordingRunner {
+        calls: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl crate::command::CommandRunner for RecordingRunner {
+        fn run(
+            &self,
+            _cwd: &Path,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<crate::command::CommandOutput> {
+            self.calls.lock().unwrap().push((
+                program.to_string(),
+                args.iter().map(|arg| arg.to_string()).collect(),
+            ));
+            Ok(crate::command::CommandOutput {
+                status: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// `ask_many` asks through the runner it is given, never a hardcoded
+    /// one: the live pane passes its bounded runner and one-shot renders
+    /// their own (issue #328, review round 1 — the TOI-004 bound belongs to
+    /// the side-pane class only, so the shared runner stays unbounded).
+    #[test]
+    fn ask_many_asks_through_the_runner_it_is_given() {
+        let temp = tempfile::tempdir().unwrap();
+        let runner = RecordingRunner {
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let names = vec!["repo".to_string()];
+        let answers = ask_many(temp.path(), &names, &runner);
+        {
+            let calls = runner.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(calls[0].0, "git", "{calls:?}");
+            assert_eq!(calls[0].1[..2], ["--no-optional-locks", "status"]);
+        }
+        let asked = &answers["repo"];
+        assert_eq!(asked.changed, Some(0), "{asked:?}");
     }
 
     /// Write an executable fake `sykli` running `script`, and return its
