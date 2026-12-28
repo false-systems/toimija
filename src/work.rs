@@ -985,8 +985,15 @@ fn packed_refs(common: &Path) -> Option<std::collections::BTreeSet<String>> {
 /// Whether the clone whose common git dir is `common` has the full ref
 /// `full`: `Some(true)`, `Some(false)`, or `None` where the files cannot say
 /// (a reftable store, a ref that cannot be read). Read from the reference's
-/// file or `packed-refs`; no git process.
-pub fn ref_present(common: &Path, full: &str) -> Option<bool> {
+/// file or the `packed` set `default_branch` read up front — passed in so
+/// packed-refs is read once per call, not once per missing loose ref, and
+/// a later read failure cannot go unreported (review round 2, look); no
+/// git process.
+pub fn ref_present(
+    common: &Path,
+    full: &str,
+    packed: &Option<std::collections::BTreeSet<String>>,
+) -> Option<bool> {
     use std::path::Component;
     if common.join("reftable").exists()
         || !full.starts_with("refs/")
@@ -1007,7 +1014,9 @@ pub fn ref_present(common: &Path, full: &str) -> Option<bool> {
             ) => {}
         Err(_) => return None,
     }
-    packed_refs(common).map(|refs| refs.contains(full))
+    // None means packed-refs could not be read: the files cannot say,
+    // and the gap was said where the set was read up front.
+    packed.as_ref().map(|refs| refs.contains(full))
 }
 
 /// The clone's default branch: the name the packet shows and the full ref
@@ -1084,7 +1093,7 @@ pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBr
         Ok(text) => {
             if let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
                 && target.starts_with("refs/remotes/")
-                && ref_present(common, target) != Some(false)
+                && ref_present(common, target, &packed) != Some(false)
             {
                 return Some(DefaultBranch {
                     name: short_ref(target),
@@ -1147,7 +1156,7 @@ pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBr
     // Git maintenance can pack a remote's branches and leave its loose
     // directory empty; `packed-refs` still names the remote. The read
     // and its gap happened up front, on every path.
-    if let Some(packed) = packed {
+    if let Some(packed) = &packed {
         for full in packed {
             if let Some(rest) = full.strip_prefix("refs/remotes/")
                 && let Some((remote, _)) = rest.split_once('/')
@@ -1161,7 +1170,7 @@ pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBr
             Ok(text) => {
                 if let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
                     && target.starts_with("refs/remotes/")
-                    && ref_present(common, target) != Some(false)
+                    && ref_present(common, target, &packed) != Some(false)
                 {
                     writeln!(listing, "refs/remotes/{remote}/HEAD {target}").unwrap();
                 }
@@ -1181,7 +1190,7 @@ pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBr
         }
         for branch in ["main", "master"] {
             let full = format!("refs/remotes/{remote}/{branch}");
-            if ref_present(common, &full) == Some(true) {
+            if ref_present(common, &full, &packed) == Some(true) {
                 writeln!(listing, "{full} ").unwrap();
             }
         }
@@ -1193,7 +1202,7 @@ pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBr
         });
     }
     for candidate in ["refs/heads/main", "refs/heads/master"] {
-        if ref_present(common, candidate) == Some(true) {
+        if ref_present(common, candidate, &packed) == Some(true) {
             return Some(DefaultBranch {
                 name: short_ref(candidate),
                 full: candidate.to_string(),
