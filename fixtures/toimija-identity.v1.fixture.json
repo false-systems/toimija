@@ -1,0 +1,18 @@
+{
+  "schema": "toimija-identity.v1",
+  "repo": {
+    "name": "demo",
+    "role": "CLI that tells a coding agent where the work stands",
+    "not_roles": [
+      "platform",
+      "web dashboard"
+    ],
+    "important_docs": [
+      "README.md",
+      "docs/reference.md"
+    ],
+    "boundaries": [
+      "Reports facts and refuses to decide."
+    ]
+  }
+}

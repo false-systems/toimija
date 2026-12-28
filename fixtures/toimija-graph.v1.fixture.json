@@ -1,0 +1,38 @@
+{
+  "schema": "toimija-graph.v1",
+  "base": "origin/main",
+  "lines": [
+    {
+      "graph": "* ",
+      "tip": {
+        "commit": "59649854bef09ec42eeb5940e2ff25879ae46eb3",
+        "branches": [
+          "work"
+        ],
+        "subject": "add gate",
+        "proof": {
+          "state": "passed"
+        },
+        "review": "none",
+        "sessions": []
+      }
+    },
+    {
+      "graph": "* ",
+      "tip": {
+        "commit": "6a509d67f6d25e1bde845d999afca85a4c059a1c",
+        "branches": [
+          "origin/main",
+          "main"
+        ],
+        "subject": "initial",
+        "proof": {
+          "state": "no_gate"
+        },
+        "review": "none",
+        "sessions": []
+      }
+    }
+  ],
+  "warnings": []
+}

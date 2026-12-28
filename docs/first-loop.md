@@ -123,7 +123,10 @@ passed: test
 receipt: /work/demo/.sykli/receipts/rcpt_515d4123….json
 ```
 
-The receipt is the proof: these checks passed on exactly this tree.
+The receipt says the checks' recorded results are consistent for exactly
+this tree: they agree with each other, the contract, and these bytes. It
+does not say the checks ran, who ran them, or what is running anywhere
+now.
 
 ## Review, then push
 
