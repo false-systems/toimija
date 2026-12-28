@@ -50,16 +50,17 @@ similar always-present keys are `null` when unknown.
 | --- | --- | --- |
 | `repo_root` | string | the working copy's absolute root |
 | `git_dir` | string \| null | the git dir, relative to the root where it can be |
-| `branch` | string \| null | the checked-out branch; `null` when detached or unborn |
-| `head_oid` | string \| null | HEAD's commit id |
+| `branch` | string \| null | the checked-out branch, from Git's `# branch.head`; `null` when detached or unrepresentable (a said gap). An **unborn branch keeps its name** — consumers distinguish an unborn branch by `head_oid`, never by `branch` |
+| `head_oid` | string \| null | HEAD's commit id; `null` for an unborn HEAD (`(initial)`) and when unrepresentable (a said gap, never read as unborn) |
 | `upstream` | string \| null | the upstream ref, when one is configured |
 | `ahead` / `behind` | number \| null | commits counted from local refs only, against `ahead_behind_ref`; `null` where they cannot be counted (shallow) |
 | `ahead_behind_ref` | string \| null | what `ahead`/`behind` are counted against |
 | `base` | string \| null | the default branch ref used as the base |
 | `merge_base` | string \| null | the merge base with the base |
 | `detached` / `dirty` | bool | HEAD detached; working tree or index not clean |
-| `staged_files` / `unstaged_files` | array | `{ "path", "status", "original_path"? }`, status one of `Added`, `Modified`, `Deleted`, `Renamed`, `Copied`, `Untracked`, or `Unknown` (carrying the raw word) |
+| `staged_files` / `unstaged_files` | array | `{ "path", "status", "original_path"?, "similarity"?, "index_entry"? }`, status one of `Added`, `Modified`, `Deleted`, `Renamed`, `Copied`, `Untracked`, or `Unknown` (carrying the raw word) |
 | `untracked_files` / `conflicted_files` | array of strings | repo-relative paths |
+| `conflict_entries` | array \| absent | during a conflicted state, each `{ "path", "stages": [{ "stage", "mode", "oid" }] }`; absent when there are none |
 | `branch_files` | array | files changed by commits since `merge_base`; empty is a real observation only where `branch_diff_coverage` says so |
 | `branch_diff_coverage` | object | `{ "status": "available" \| "degraded" \| "failed", "reason"?, "source" }` — coverage of the diff behind `branch_files`; absence of evidence is not evidence of absence |
 | `recent_commits` | array | `{ "oid", "summary" }`, newest first |
