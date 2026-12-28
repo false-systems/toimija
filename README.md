@@ -34,7 +34,9 @@ partial, not clean — and `toimija handovers` lists what could not be read
 and exits 4 the same way (WP-08B TOI-002). Ref and branch names and oids
 are decoded strictly, never lossily: a name that is not UTF-8 is said as a
 gap in the warnings and in `git.identity_gaps`, never a U+FFFD string and
-never misread as an absence (WP-08B FS-005 / WI-6b).
+never misread as an absence (WP-08B FS-005 / WI-6b). The same rule covers
+the default branch's ref-file reads: a file that exists but cannot be read
+is said as a gap, never read as an absence (WI-6b quick win, #326).
 
 <img src="docs/assets/see-it.svg" alt="Example on fix/login: Git says login.rs changed. A handover says to add a retry test." width="100%">
 

@@ -985,8 +985,15 @@ fn packed_refs(common: &Path) -> Option<std::collections::BTreeSet<String>> {
 /// Whether the clone whose common git dir is `common` has the full ref
 /// `full`: `Some(true)`, `Some(false)`, or `None` where the files cannot say
 /// (a reftable store, a ref that cannot be read). Read from the reference's
-/// file or `packed-refs`; no git process.
-pub fn ref_present(common: &Path, full: &str) -> Option<bool> {
+/// file or the `packed` set `default_branch` read up front — passed in so
+/// packed-refs is read once per call, not once per missing loose ref, and
+/// a later read failure cannot go unreported (review round 2, look); no
+/// git process.
+pub fn ref_present(
+    common: &Path,
+    full: &str,
+    packed: &Option<std::collections::BTreeSet<String>>,
+) -> Option<bool> {
     use std::path::Component;
     if common.join("reftable").exists()
         || !full.starts_with("refs/")
@@ -1007,7 +1014,9 @@ pub fn ref_present(common: &Path, full: &str) -> Option<bool> {
             ) => {}
         Err(_) => return None,
     }
-    packed_refs(common).map(|refs| refs.contains(full))
+    // None means packed-refs could not be read: the files cannot say,
+    // and the gap was said where the set was read up front.
+    packed.as_ref().map(|refs| refs.contains(full))
 }
 
 /// The clone's default branch: the name the packet shows and the full ref
@@ -1061,16 +1070,50 @@ fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
 /// The clone's default branch, read from its files: `origin/HEAD`'s target,
 /// else the remote default branch, else `main` or `master`. `None` where they
 /// name none; no git process.
-pub fn default_branch(common: &Path) -> Option<DefaultBranch> {
-    if let Ok(text) = fs::read_to_string(common.join("refs/remotes/origin/HEAD"))
-        && let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
-        && target.starts_with("refs/remotes/")
-        && ref_present(common, target) != Some(false)
-    {
-        return Some(DefaultBranch {
-            name: short_ref(target),
-            full: target.to_string(),
-        });
+pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBranch> {
+    // packed-refs is read once, up front: None unambiguously means a
+    // genuine failure (a missing file reads as an empty set), so the gap
+    // is said on every path — including the origin/HEAD early return
+    // below, which review round 1 showed would otherwise skip it — and
+    // no exists() guard can drop a genuine failure (review round 1,
+    // looks). The result is reused for the remote names in the listing.
+    let packed = packed_refs(common);
+    if packed.is_none() {
+        gaps.push(
+            "default branch: packed-refs could not be read (unreadable, over the read cap, \
+             or malformed); its remote names are missing"
+                .to_string(),
+        );
+    }
+    // WI-6b quick win (issue #326): a failed or unrepresentable file read
+    // is said as a gap, never read as an absence — NotFound is the normal
+    // "no origin/HEAD", everything else is said and the listing still
+    // runs, so the answer may come from the fallback but never silently.
+    match fs::read_to_string(common.join("refs/remotes/origin/HEAD")) {
+        Ok(text) => {
+            if let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
+                && target.starts_with("refs/remotes/")
+                && ref_present(common, target, &packed) != Some(false)
+            {
+                return Some(DefaultBranch {
+                    name: short_ref(target),
+                    full: target.to_string(),
+                });
+            }
+        }
+        // NotFound and NotADirectory are the normal absence: a ref path
+        // under a missing or non-directory parent cannot exist, and git
+        // probes refs the same way. The read_dir gap below says the
+        // corruption itself.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(error) => gaps.push(format!(
+            "default branch: refs/remotes/origin/HEAD could not be read ({error}); \
+             the remote listing was used instead"
+        )),
     }
     // No `origin/HEAD`: name every remote's `HEAD`, `main` and `master` as
     // git's own base discovery does, so a single remote not called `origin`
@@ -1079,16 +1122,41 @@ pub fn default_branch(common: &Path) -> Option<DefaultBranch> {
     let mut listing = String::new();
     let remotes = common.join("refs/remotes");
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    if let Ok(entries) = fs::read_dir(&remotes) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                names.insert(name.to_string());
+    match fs::read_dir(&remotes) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => match entry.file_name().to_str() {
+                        Some(name) => {
+                            names.insert(name.to_string());
+                        }
+                        // Display-only lossy naming of the skipped entry is
+                        // allowed; the skip itself is said (issue #326).
+                        None => gaps.push(format!(
+                            "default branch: the remote name {} under {} is not UTF-8 and was \
+                             skipped",
+                            entry.file_name().to_string_lossy(),
+                            remotes.display()
+                        )),
+                    },
+                    Err(error) => gaps.push(format!(
+                        "default branch: an entry under {} could not be read ({error})",
+                        remotes.display()
+                    )),
+                }
             }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => gaps.push(format!(
+            "default branch: {} could not be read ({error}); no remote names were listed \
+             from it",
+            remotes.display()
+        )),
     }
     // Git maintenance can pack a remote's branches and leave its loose
-    // directory empty; `packed-refs` still names the remote.
-    if let Some(packed) = packed_refs(common) {
+    // directory empty; `packed-refs` still names the remote. The read
+    // and its gap happened up front, on every path.
+    if let Some(packed) = &packed {
         for full in packed {
             if let Some(rest) = full.strip_prefix("refs/remotes/")
                 && let Some((remote, _)) = rest.split_once('/')
@@ -1098,16 +1166,31 @@ pub fn default_branch(common: &Path) -> Option<DefaultBranch> {
         }
     }
     for remote in names {
-        if let Ok(text) = fs::read_to_string(remotes.join(&remote).join("HEAD"))
-            && let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
-            && target.starts_with("refs/remotes/")
-            && ref_present(common, target) != Some(false)
-        {
-            writeln!(listing, "refs/remotes/{remote}/HEAD {target}").unwrap();
+        match fs::read_to_string(remotes.join(&remote).join("HEAD")) {
+            Ok(text) => {
+                if let Some(target) = text.trim().strip_prefix("ref:").map(str::trim)
+                    && target.starts_with("refs/remotes/")
+                    && ref_present(common, target, &packed) != Some(false)
+                {
+                    writeln!(listing, "refs/remotes/{remote}/HEAD {target}").unwrap();
+                }
+            }
+            // No HEAD file for a remote is the common case, never a gap;
+            // NotADirectory means the remote entry is a loose ref file,
+            // which cannot hold a HEAD under it.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => gaps.push(format!(
+                "default branch: refs/remotes/{remote}/HEAD could not be read ({error}); \
+                 that remote's HEAD was not listed"
+            )),
         }
         for branch in ["main", "master"] {
             let full = format!("refs/remotes/{remote}/{branch}");
-            if ref_present(common, &full) == Some(true) {
+            if ref_present(common, &full, &packed) == Some(true) {
                 writeln!(listing, "{full} ").unwrap();
             }
         }
@@ -1119,7 +1202,7 @@ pub fn default_branch(common: &Path) -> Option<DefaultBranch> {
         });
     }
     for candidate in ["refs/heads/main", "refs/heads/master"] {
-        if ref_present(common, candidate) == Some(true) {
+        if ref_present(common, candidate, &packed) == Some(true) {
             return Some(DefaultBranch {
                 name: short_ref(candidate),
                 full: candidate.to_string(),
@@ -1947,7 +2030,10 @@ mod tests {
         )
         .unwrap();
         fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
-        assert_eq!(default_branch(common), remote_branch("origin/main"));
+        assert_eq!(
+            default_branch(common, &mut Vec::new()),
+            remote_branch("origin/main")
+        );
 
         // Its target gone: `origin/main` is still a remote base.
         fs::write(
@@ -1955,20 +2041,29 @@ mod tests {
             "ref: refs/remotes/origin/trunk\n",
         )
         .unwrap();
-        assert_eq!(default_branch(common), remote_branch("origin/main"));
+        assert_eq!(
+            default_branch(common, &mut Vec::new()),
+            remote_branch("origin/main")
+        );
 
         // No remote at all: the local main, from a loose ref or packed-refs.
         let local = temp.path().join("local");
         fs::create_dir_all(local.join("refs/heads")).unwrap();
         fs::write(local.join("refs/heads/main"), OID).unwrap();
-        assert_eq!(default_branch(&local), local_branch("main"));
+        assert_eq!(
+            default_branch(&local, &mut Vec::new()),
+            local_branch("main")
+        );
         fs::remove_file(local.join("refs/heads/main")).unwrap();
         fs::write(
             local.join("packed-refs"),
             format!("{OID} refs/heads/main\n"),
         )
         .unwrap();
-        assert_eq!(default_branch(&local), local_branch("main"));
+        assert_eq!(
+            default_branch(&local, &mut Vec::new()),
+            local_branch("main")
+        );
 
         // A single remote not called `origin` is found too, as the
         // repository packet's own base discovery does.
@@ -1980,7 +2075,10 @@ mod tests {
         )
         .unwrap();
         fs::write(other.join("refs/remotes/upstream/trunk"), OID).unwrap();
-        assert_eq!(default_branch(&other), remote_branch("upstream/trunk"));
+        assert_eq!(
+            default_branch(&other, &mut Vec::new()),
+            remote_branch("upstream/trunk")
+        );
 
         // A remote git maintenance packed, leaving no loose directory, is
         // still found from `packed-refs`.
@@ -1991,7 +2089,10 @@ mod tests {
             format!("{OID} refs/remotes/origin/main\n"),
         )
         .unwrap();
-        assert_eq!(default_branch(&packed), remote_branch("origin/main"));
+        assert_eq!(
+            default_branch(&packed, &mut Vec::new()),
+            remote_branch("origin/main")
+        );
 
         // A remote named `heads` is not mistaken for the local namespace.
         let heads = temp.path().join("heads-remote");
@@ -2002,12 +2103,191 @@ mod tests {
         )
         .unwrap();
         fs::write(heads.join("refs/remotes/heads/main"), OID).unwrap();
-        assert_eq!(default_branch(&heads), remote_branch("heads/main"));
+        assert_eq!(
+            default_branch(&heads, &mut Vec::new()),
+            remote_branch("heads/main")
+        );
 
         // Nothing names a base: nothing is claimed.
         let none = temp.path().join("none");
         fs::create_dir_all(none.join("refs/heads")).unwrap();
-        assert_eq!(default_branch(&none), None);
+        assert_eq!(default_branch(&none, &mut Vec::new()), None);
+    }
+
+    /// WI-6b quick win (issue #326): a failed or unrepresentable file
+    /// read in `default_branch` is said as a gap, never read as an
+    /// absence — and the fall-through answer is unchanged. NotFound
+    /// stays the normal absence and says nothing.
+    #[test]
+    fn a_failed_default_branch_file_read_is_said_not_absent() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote_branch = |name: &str| {
+            Some(DefaultBranch {
+                name: name.to_string(),
+                full: format!("refs/remotes/{name}"),
+            })
+        };
+
+        // origin/HEAD with non-UTF-8 content: the direct read and the
+        // per-remote read of the same file both fail and both are said;
+        // the listing still finds origin/main.
+        let common = temp.path().join("nonutf8-head");
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(
+            common.join("refs/remotes/origin/HEAD"),
+            b"ref: refs/remotes/origin/ma\xffn\n",
+        )
+        .unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        assert!(
+            gaps.iter()
+                .all(|g| g.contains("origin/HEAD could not be read")),
+            "{gaps:?}"
+        );
+
+        // origin/HEAD as a directory: an io error, said the same way.
+        let common = temp.path().join("dir-head");
+        fs::create_dir_all(common.join("refs/remotes/origin/HEAD")).unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        assert!(
+            gaps.iter()
+                .all(|g| g.contains("origin/HEAD could not be read")),
+            "{gaps:?}"
+        );
+
+        // refs/remotes as a file: read_dir fails and is said; the local
+        // main is still found.
+        let common = temp.path().join("remotes-file");
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        fs::write(common.join("refs/heads/main"), OID).unwrap();
+        fs::write(
+            common.join("refs/remotes"),
+            "not a directory
+",
+        )
+        .unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            Some(DefaultBranch {
+                name: "main".to_string(),
+                full: "refs/heads/main".to_string(),
+            })
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("refs/remotes"), "{gaps:?}");
+        assert!(gaps[0].contains("could not be read"), "{gaps:?}");
+
+        // A non-origin remote's HEAD as a directory: said; origin's main
+        // still wins. (The direct origin/HEAD read is absent — NotFound,
+        // the normal absence, no gap.)
+        let common = temp.path().join("remote-head-dir");
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        fs::create_dir_all(common.join("refs/remotes/upstream/HEAD")).unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(
+            gaps[0].contains("refs/remotes/upstream/HEAD could not be read"),
+            "{gaps:?}"
+        );
+
+        // packed-refs exists but is malformed: said; the loose ref still
+        // answers.
+        let common = temp.path().join("bad-packed");
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        fs::write(
+            common.join("packed-refs"),
+            "not-an-oid refs/remotes/upstream/main
+",
+        )
+        .unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("packed-refs"), "{gaps:?}");
+
+        // A valid origin/HEAD returns early, but a broken packed-refs is
+        // still said — the up-front check covers the early-return path
+        // (review round 1, look).
+        let common = temp.path().join("early-return-bad-packed");
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(
+            common.join("refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/main
+",
+        )
+        .unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        fs::write(
+            common.join("packed-refs"),
+            "not-an-oid refs/remotes/upstream/main
+",
+        )
+        .unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("packed-refs"), "{gaps:?}");
+
+        // The happy path says nothing.
+        let common = temp.path().join("happy");
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(
+            common.join("refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/main
+",
+        )
+        .unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    /// WI-6b quick win (issue #326), Linux only: APFS refuses non-UTF-8
+    /// filenames, so the skipped-remote vector runs where the filesystem
+    /// allows the name — the same precedent as WI-6b's filename vectors.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_utf8_remote_name_is_said_and_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        fs::create_dir_all(common.join("refs/remotes")).unwrap();
+        let bad = std::ffi::OsStr::from_bytes(b"rem\xffte");
+        fs::create_dir(common.join("refs/remotes").join(bad)).unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(default_branch(common, &mut gaps), None);
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("not UTF-8"), "{gaps:?}");
+        assert!(gaps[0].contains("skipped"), "{gaps:?}");
     }
 
     struct MergedThenRevList {

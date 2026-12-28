@@ -436,17 +436,20 @@ fn repository(
                 // WP-08B TOI-003: a failed lookup is said with its kind, not
                 // read as no default branch.
                 let mut base_lookup_failed: Option<String> = None;
-                let base =
-                    work::default_branch(common).or_else(|| match crate::git::default_branch_full(
-                        runner, dir,
-                    ) {
+                let mut base_gaps: Vec<String> = Vec::new();
+                let base = work::default_branch(common, &mut base_gaps).or_else(|| {
+                    match crate::git::default_branch_full(runner, dir) {
                         Ok(Some((name, full))) => Some(work::DefaultBranch { name, full }),
                         Ok(None) => None,
                         Err(reason) => {
                             base_lookup_failed = Some(reason);
                             None
                         }
-                    });
+                    }
+                });
+                for reason in base_gaps {
+                    note("in-base work", reason);
+                }
                 if let Some(reason) = base_lookup_failed {
                     note(
                         "in-base work",
