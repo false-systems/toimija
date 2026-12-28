@@ -577,6 +577,41 @@ mod tests {
         assert_eq!(output.stdout, input);
     }
 
+    /// Review round 2 (look): the input feed is awaited within the
+    /// deadline like the readers. A child that exits successfully without
+    /// reading its input while a descendant holds the stdin pipe open must
+    /// bound the call at the deadline and say so. With the writer left out
+    /// of the wait, the call returned Ok at once — the write failure lost,
+    /// the blocked writer leaked — and this test goes red.
+    #[cfg(unix)]
+    #[test]
+    fn a_stdin_writer_is_awaited_within_the_deadline() {
+        // The child exits 0 at once; the background sleep inherits stdin
+        // (explicit <&0 — sh gives background jobs /dev/null otherwise) and
+        // holds it open without reading, its stdout and stderr aside. The
+        // input is far larger than a pipe holds, so the writer blocks.
+        let input = vec![b'x'; 1024 * 1024];
+        let started = Instant::now();
+        let error = BoundedCommandRunner
+            .run_stdin_bounded(
+                Path::new("."),
+                "sh",
+                &["-c", "sleep 30 <&0 >/dev/null 2>/dev/null & exit 0"],
+                &input,
+                std::time::Duration::from_millis(1500),
+                1 << 20,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("did not answer within 1s"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "a held stdin pipe is bounded at the deadline, not joined forever"
+        );
+    }
+
     /// The shared runner stays unbounded BY DECISION (issue #328, review
     /// round 1 blocking): the TOI-004 bound belongs to the side-pane class,
     /// and one-shot commands must read large outputs whole — a working tree
