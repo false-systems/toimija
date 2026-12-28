@@ -71,7 +71,7 @@ similar always-present keys are `null` when unknown.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `source` | string | `repo_config`, `inferred`, `inferred_and_repo_config`, `sykli`, `sykli_and_repo_config` or `unknown` |
-| `gate` | object \| absent | the declared gate: `{ "contract", "command", "tasks", "review"?, "land"? }` read from `sykli.json`; the declared gate is the fact, the inference a guess |
+| `gate` | object \| absent | the declared gate: `{ "contract", "command", "tasks", "review", "land" }` read from `sykli.json` — `review` and `land` are present with every named gate (`land` may be an unreadable workflow, said in its `unreadable`); the declared gate is the fact, the inference a guess |
 | `focused` | array of strings | commands derived from the changed surface; advisory and additive |
 | `fast` / `strict` / `full` / `privileged` | array of strings | the validation tiers, as configured or inferred |
 | `notes` | array of strings | what the plan is and is not — e.g. inference "not proven by Sykli" |

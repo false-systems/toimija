@@ -224,8 +224,12 @@ const PLAN_REQUIRED: &[&str] = &[
     "notes",
 ];
 
+/// A named gate always carries all five keys — the producer constructs
+/// `review` and `land` as `Some` on every path (validate.rs
+/// `declared_gate`), so a gate without `land` is a producer regression,
+/// not an optional shape.
 const GATE_KEYS: &[&str] = &["contract", "command", "tasks", "review", "land"];
-const GATE_REQUIRED: &[&str] = &["contract", "command", "tasks"];
+const GATE_REQUIRED: &[&str] = &["contract", "command", "tasks", "review", "land"];
 const LAND_KEYS: &[&str] = &["declared", "review", "person", "touched", "unreadable"];
 const LAND_REQUIRED: &[&str] = &["declared", "review", "person", "touched"];
 const CHANGED_FILE_KEYS: &[&str] = &[
@@ -303,10 +307,9 @@ fn check_packet(packet: &Value, what: &str) {
     if let Some(gate) = plan.get("gate") {
         assert_keys_known(gate, GATE_KEYS, &format!("{what} gate"));
         assert_keys_present(gate, GATE_REQUIRED, &format!("{what} gate"));
-        if let Some(land) = gate.get("land") {
-            assert_keys_known(land, LAND_KEYS, &format!("{what} gate.land"));
-            assert_keys_present(land, LAND_REQUIRED, &format!("{what} gate.land"));
-        }
+        let land = &gate["land"];
+        assert_keys_known(land, LAND_KEYS, &format!("{what} gate.land"));
+        assert_keys_present(land, LAND_REQUIRED, &format!("{what} gate.land"));
     }
 }
 

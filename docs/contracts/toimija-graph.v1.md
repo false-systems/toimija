@@ -43,7 +43,7 @@ Each line is one of two untagged shapes:
 | `proof` | object | what sykli says of the commit, below |
 | `review` | string | `fine`, `look`, `blocking`, `overruled`, `stale`, `none` or `unreadable` |
 | `sessions` | array | who is there: `{ "agent", "name"?, "role"?, "liveness", "intent", "worktree" }`, `liveness` `active` or `stale`; name, role and intent are the session's own words, checked by nothing |
-| `approval` | object \| absent | what sykli says of a person's approval, `{ "state", "waits"? }` — state `needed`, `stale`, `unreadable` or `unknown`; `waits` (the changed paths a `land.person` pattern covers) is **absent when empty**, including for an unknown state, so a consumer must not require the key. Absent where nothing waits for a person |
+| `approval` | object \| absent | what sykli says of a person's approval, `{ "state", "waits"? }` — state `needed`, `stale`, `unreadable` or `unknown`. `waits` lists what waits for a person: the changed paths a `land.person` pattern covers, **and the literal `land itself`** where the change alters what `land` means — so not every entry is a path. `waits` is **absent when empty**, including for an unknown state, so a consumer must not require the key. Absent where nothing waits for a person |
 
 ## `proof`
 
