@@ -1062,6 +1062,20 @@ fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
 /// else the remote default branch, else `main` or `master`. `None` where they
 /// name none; no git process.
 pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBranch> {
+    // packed-refs is read once, up front: None unambiguously means a
+    // genuine failure (a missing file reads as an empty set), so the gap
+    // is said on every path — including the origin/HEAD early return
+    // below, which review round 1 showed would otherwise skip it — and
+    // no exists() guard can drop a genuine failure (review round 1,
+    // looks). The result is reused for the remote names in the listing.
+    let packed = packed_refs(common);
+    if packed.is_none() {
+        gaps.push(
+            "default branch: packed-refs could not be read (unreadable, over the read cap, \
+             or malformed); its remote names are missing"
+                .to_string(),
+        );
+    }
     // WI-6b quick win (issue #326): a failed or unrepresentable file read
     // is said as a gap, never read as an absence — NotFound is the normal
     // "no origin/HEAD", everything else is said and the listing still
@@ -1131,26 +1145,16 @@ pub fn default_branch(common: &Path, gaps: &mut Vec<String>) -> Option<DefaultBr
         )),
     }
     // Git maintenance can pack a remote's branches and leave its loose
-    // directory empty; `packed-refs` still names the remote. A
-    // packed-refs that exists but reads as None (unreadable, over the
-    // read cap, or malformed) is said — its remote names are missing,
-    // not absent (issue #326).
-    match packed_refs(common) {
-        Some(packed) => {
-            for full in packed {
-                if let Some(rest) = full.strip_prefix("refs/remotes/")
-                    && let Some((remote, _)) = rest.split_once('/')
-                {
-                    names.insert(remote.to_string());
-                }
+    // directory empty; `packed-refs` still names the remote. The read
+    // and its gap happened up front, on every path.
+    if let Some(packed) = packed {
+        for full in packed {
+            if let Some(rest) = full.strip_prefix("refs/remotes/")
+                && let Some((remote, _)) = rest.split_once('/')
+            {
+                names.insert(remote.to_string());
             }
         }
-        None if common.join("packed-refs").exists() => gaps.push(
-            "default branch: packed-refs exists but could not be read (unreadable, over the \
-             read cap, or malformed); its remote names are missing"
-                .to_string(),
-        ),
-        None => {}
     }
     for remote in names {
         match fs::read_to_string(remotes.join(&remote).join("HEAD")) {
@@ -2199,6 +2203,32 @@ mod tests {
         // answers.
         let common = temp.path().join("bad-packed");
         fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
+        fs::write(
+            common.join("packed-refs"),
+            "not-an-oid refs/remotes/upstream/main
+",
+        )
+        .unwrap();
+        let mut gaps = Vec::new();
+        assert_eq!(
+            default_branch(&common, &mut gaps),
+            remote_branch("origin/main")
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("packed-refs"), "{gaps:?}");
+
+        // A valid origin/HEAD returns early, but a broken packed-refs is
+        // still said — the up-front check covers the early-return path
+        // (review round 1, look).
+        let common = temp.path().join("early-return-bad-packed");
+        fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
+        fs::write(
+            common.join("refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/main
+",
+        )
+        .unwrap();
         fs::write(common.join("refs/remotes/origin/main"), OID).unwrap();
         fs::write(
             common.join("packed-refs"),
