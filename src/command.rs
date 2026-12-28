@@ -586,17 +586,24 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stdin_writer_is_awaited_within_the_deadline() {
-        // The child exits 0 at once; the background sleep inherits stdin
-        // (explicit <&0 — sh gives background jobs /dev/null otherwise) and
-        // holds it open without reading, its stdout and stderr aside. The
-        // input is far larger than a pipe holds, so the writer blocks.
+        // The child exits 0 at once; the background sleep holds the stdin
+        // pipe open without reading it, its stdout and stderr aside. The
+        // hold is through a saved descriptor (exec 3<&0, then <&3), not
+        // through fd 0 inheritance: sh gives background jobs /dev/null as
+        // stdin, and dash applies that after <&0, so only the saved
+        // descriptor holds the pipe on every shell (review round 3,
+        // blocking). The input is far larger than a pipe holds, so the
+        // writer blocks.
         let input = vec![b'x'; 1024 * 1024];
         let started = Instant::now();
         let error = BoundedCommandRunner
             .run_stdin_bounded(
                 Path::new("."),
                 "sh",
-                &["-c", "sleep 30 <&0 >/dev/null 2>/dev/null & exit 0"],
+                &[
+                    "-c",
+                    "exec 3<&0; sleep 30 <&3 >/dev/null 2>/dev/null & exit 0",
+                ],
                 &input,
                 std::time::Duration::from_millis(1500),
                 1 << 20,
