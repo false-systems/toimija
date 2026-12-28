@@ -235,3 +235,158 @@ fn flag(command: &clap::Command, word: &str) -> Option<bool> {
         .find(|arg| arg.get_short() == Some(short))
         .map(takes)
 }
+
+/// DOC-001 (lean-sdlc-conformance-matrix.md, "J. Sykli availability and
+/// documentation"): the docs say what a receipt, verdict, review note,
+/// trailer or occurrence establishes — consistency of the evidence for the
+/// tree — and never claim one is proof of execution, authorship or
+/// provenance. The scan covers the same four docs as the command/flag check
+/// above. A negated sentence ("no verdict here is proof of who wrote it")
+/// says what the evidence is NOT: that is the careful usage, not an
+/// overclaim, so a sentence carrying a negation is left alone. This is a
+/// keyword guardrail, not a proof: it pins the registered violation class,
+/// not every phrasing of it.
+#[test]
+fn docs_claim_consistency_not_proof() {
+    let mut overclaims = Vec::new();
+    for (doc, text) in [
+        ("README.md", README),
+        ("docs/reference.md", REFERENCE),
+        ("docs/first-loop.md", FIRST_LOOP),
+        ("AGENTS.md", AGENTS),
+    ] {
+        for sentence in sentences(text) {
+            if let Some(claim) = overclaim(&sentence) {
+                overclaims.push(format!("{doc}: `{claim}` in: {sentence}"));
+            }
+        }
+    }
+    assert!(
+        overclaims.is_empty(),
+        "the docs claim evidence is proof of execution, authorship or provenance (DOC-001):\n{}",
+        overclaims.join("\n")
+    );
+}
+
+/// The producer side of DOC-001: the first-loop doc says what a receipt
+/// establishes — consistency for the tree — and what it does not.
+#[test]
+fn first_loop_says_a_receipt_establishes_consistency() {
+    let flat = flatten(FIRST_LOOP);
+    assert!(
+        flat.contains("recorded results are consistent for exactly this tree"),
+        "docs/first-loop.md must say a receipt establishes consistency for the tree"
+    );
+    assert!(
+        flat.contains("does not say the checks ran"),
+        "docs/first-loop.md must say a receipt does not establish that the checks ran"
+    );
+}
+
+/// The check above can fail: the registered violation and its variants are
+/// each refused, and the careful sentences are not.
+#[test]
+fn the_consistency_check_refuses_the_overclaim_and_keeps_the_careful_negation() {
+    // The registered violation (contract register §3, gap 7), word for word.
+    assert!(
+        overclaim("The receipt is the proof: these checks passed on exactly this tree.").is_some()
+    );
+    assert!(overclaim("The receipt is proof that the checks ran on this tree.").is_some());
+    assert!(overclaim("A verified receipt proves that the tasks executed.").is_some());
+    assert!(overclaim("The review note is proof of authorship.").is_some());
+    // Careful negations say what the evidence is not: not overclaims.
+    assert!(overclaim("no verdict here is proof of who wrote it").is_none());
+    assert!(
+        overclaim("It does not say the checks ran, who ran them, or what is running anywhere now.")
+            .is_none()
+    );
+    assert!(overclaim("Branch gone on origin is what Git shows, not proof of a merge.").is_none());
+    assert!(overclaim("It doesn't prove the branch.").is_none());
+    // The verdict token and the noun are the repository's own vocabulary.
+    assert!(overclaim("Proof tokens map to items: failed, conflict").is_none());
+    assert!(overclaim("pending and partial proofs are visible advisories").is_none());
+    // Whole words only: "provable" is not "proof".
+    assert!(overclaim("This is provable from the receipt.").is_none());
+}
+
+/// The overclaim constructions DOC-001 rejects, as phrases matched on whole
+/// words in a lowercased, space-padded sentence: an evidence artifact
+/// equated with proof, a proof-of/proof-that claim, a proves-that claim,
+/// and the strong verbs that claim the same.
+const OVERCLAIMS: [&str; 16] = [
+    " is the proof",
+    " are the proof",
+    " was the proof",
+    " were the proof",
+    " is proof",
+    " are proof",
+    " was proof",
+    " were proof",
+    " proof of",
+    " proof that",
+    " proves that",
+    " prove that",
+    " proved that",
+    " guarantees that",
+    " certifies that",
+    " attests that",
+];
+
+/// The negations that mark a sentence as saying what the evidence is not.
+const NEGATIONS: [&str; 7] = [
+    " not", " never", " no", " without", " nor", " neither", " cannot",
+];
+
+/// The overclaim construction in `sentence`, if any. A sentence carrying a
+/// negation says what the evidence is not and is left alone.
+fn overclaim(sentence: &str) -> Option<&'static str> {
+    let padded = format!(" {} ", sentence.to_lowercase());
+    if NEGATIONS
+        .iter()
+        .any(|negation| has_phrase(&padded, negation))
+        || padded.contains("n't")
+    {
+        return None;
+    }
+    OVERCLAIMS
+        .iter()
+        .find(|claim| has_phrase(&padded, claim))
+        .copied()
+}
+
+/// Whether `padded` holds `phrase` on whole words: a match may not continue
+/// into a longer word, so " is proof" does not fire on " is provable". The
+/// leading space of each phrase and of `padded` bounds the start.
+fn has_phrase(padded: &str, phrase: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = padded[from..].find(phrase) {
+        let end = from + at + phrase.len();
+        if padded[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric())
+        {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// The doc's prose as sentences: wrapped lines joined, then split on
+/// sentence-ending punctuation, so an overclaim wrapped across lines is
+/// still seen whole.
+fn sentences(text: &str) -> Vec<String> {
+    flatten(text)
+        .split(['.', '?', '!'])
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The text with every run of whitespace (including line wraps) as one
+/// space, so a pinned sentence is found whatever the line wrapping.
+fn flatten(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}

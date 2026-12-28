@@ -1,0 +1,135 @@
+{
+  "schema": "toimija-context.v4",
+  "repo": {
+    "name": "demo",
+    "role": "CLI that tells a coding agent where the work stands",
+    "not_roles": [
+      "platform",
+      "web dashboard"
+    ],
+    "important_docs": [
+      "README.md",
+      "docs/reference.md"
+    ],
+    "boundaries": [
+      "Reports facts and refuses to decide."
+    ]
+  },
+  "repo_kind": "Rust",
+  "secondary_languages": [],
+  "git": {
+    "repo_root": "/work/demo",
+    "git_dir": ".git",
+    "branch": "work",
+    "head_oid": "59649854bef09ec42eeb5940e2ff25879ae46eb3",
+    "upstream": null,
+    "ahead": 3,
+    "behind": 0,
+    "ahead_behind_ref": "origin/main",
+    "base": "origin/main",
+    "merge_base": "6a509d67f6d25e1bde845d999afca85a4c059a1c",
+    "detached": false,
+    "dirty": false,
+    "staged_files": [],
+    "unstaged_files": [],
+    "untracked_files": [],
+    "conflicted_files": [],
+    "branch_files": [
+      {
+        "path": ".toimija/repo.yaml",
+        "status": "Modified"
+      },
+      {
+        "path": "a.txt",
+        "status": "Added"
+      },
+      {
+        "path": "sykli.json",
+        "status": "Added"
+      }
+    ],
+    "branch_diff_coverage": {
+      "status": "available",
+      "source": "git diff --name-status <merge-base> HEAD"
+    },
+    "recent_commits": [
+      {
+        "oid": "5964985",
+        "summary": "add gate"
+      },
+      {
+        "oid": "0715d12",
+        "summary": "fix repo.yaml key"
+      },
+      {
+        "oid": "cf58e95",
+        "summary": "add a"
+      },
+      {
+        "oid": "6a509d6",
+        "summary": "initial"
+      }
+    ]
+  },
+  "changed_surface": [
+    ".toimija/repo.yaml",
+    "a.txt",
+    "sykli.json"
+  ],
+  "changed_surface_source": "branch_diff_since_merge_base",
+  "read_first": [
+    {
+      "path": "README.md",
+      "reason": "important doc"
+    },
+    {
+      "path": ".toimija/repo.yaml",
+      "reason": "changed"
+    },
+    {
+      "path": "a.txt",
+      "reason": "changed"
+    },
+    {
+      "path": "sykli.json",
+      "reason": "changed"
+    }
+  ],
+  "safe_to_ignore": [],
+  "validation_plan": {
+    "source": "sykli",
+    "gate": {
+      "contract": "sykli.json",
+      "command": "mkdir -p .sykli && sykli run sykli.json --json > .sykli/receipt.json && sykli verify .sykli/receipt.json --contract sykli.json",
+      "tasks": [
+        "check"
+      ],
+      "review": "sykli review",
+      "land": {
+        "declared": false,
+        "review": "required",
+        "person": [],
+        "touched": []
+      }
+    },
+    "focused": [],
+    "fast": [
+      "sykli plan sykli.json --changed=.toimija/repo.yaml --changed=a.txt --changed=sykli.json"
+    ],
+    "strict": [],
+    "full": [],
+    "privileged": [],
+    "notes": [
+      "The repository declares its gate in sykli.json; run it as written. It writes .sykli/receipt.json and checks it against the contract.",
+      "sykli.json is changed here (edited, renamed or deleted): a change to what its land means waits for a person's sykli approve too; sykli status says whether this one does."
+    ]
+  },
+  "warnings": [
+    "No upstream detected. Ahead/behind are counted against origin/main."
+  ],
+  "git_operation": {
+    "kind": "none"
+  },
+  "for_diff": false,
+  "default_budget": 8000
+}

@@ -1436,6 +1436,79 @@ fn alerts_open_the_prompt_above_the_packet_and_the_briefing_stays_last() {
     );
 }
 
+/// The launch prompt's fixed openings, pinned word for word against the
+/// strings vessa registers in `src/import.rs` (`ALERTS`, `LAUNCH`) and reads
+/// with (`launched`, `launch_task`): the alerts heading with its trailing
+/// newline, the packet opening beginning a line after the alerts, the
+/// `\n\nTask: ` separator, and the briefing last. The three `LAUNCH`
+/// openings themselves are pinned in `src/adapters/agents.rs`
+/// (`the_launch_prompts_open_as_vessa_recognises_them`). A text change must
+/// land with both sides' tests (register E-09/E-16; the prose contract kept
+/// per D-14).
+#[cfg(unix)]
+#[test]
+fn the_registered_launch_prompt_openings_are_pinned_word_for_word() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let stub = prompt_capturing_stub(temp.path(), "claude");
+
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env_remove("TOIMIJA_SESSION")
+        .env_remove("TOIMIJA_RUN")
+        .env_remove("TOIMIJA_RUN_ID")
+        .env_remove("VIBE_SESSION")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
+        .args([
+            "run",
+            "--intent",
+            "openings",
+            "--alert",
+            "FLAGGED: main is red",
+            "--task",
+            "fix it",
+            "--briefing",
+            "Knowledge: long background text.",
+            "--",
+        ])
+        .arg(&stub)
+        .assert()
+        .success();
+
+    let prompt = fs::read_to_string(temp.path().join("launch-arg")).unwrap();
+
+    // vessa's `ALERTS`, byte for byte including the trailing newline.
+    const VESSA_ALERTS: &str = "## Before anything else (from the launcher)\n";
+    let body = prompt
+        .strip_prefix(VESSA_ALERTS)
+        .expect("the prompt opens with vessa's ALERTS heading and its newline");
+
+    // vessa's `launched()`: after the alerts, the packet opening begins a line.
+    const VESSA_LAUNCH: &str = "Your toimija session packet is below. It is your workset contract:";
+    let at = body
+        .find(&format!("\n{VESSA_LAUNCH}"))
+        .expect("the launch opening begins a line after the alerts block");
+    assert!(body[at + 1..].starts_with(VESSA_LAUNCH), "{prompt}");
+
+    // vessa's `launch_task()` reads the task after the last `\n\nTask: ` ...
+    let task = prompt
+        .rsplit_once("\n\nTask: ")
+        .expect("the task separator vessa reads")
+        .1;
+    assert!(task.starts_with("fix it\n"), "{task}");
+
+    // ... and the briefing follows the task, last.
+    assert!(
+        prompt.ends_with("\nKnowledge: long background text.\n"),
+        "{prompt}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn alerts_reach_idle_codex_and_sessions_outside_a_repository() {
