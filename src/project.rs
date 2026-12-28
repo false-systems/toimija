@@ -112,7 +112,14 @@ pub fn ask_with(runner: &dyn CommandRunner, dir: &Path, sykli: &str) -> Asked {
     let mut command = std::process::Command::new(sykli);
     command.current_dir(dir).args(["status", "--json"]);
     crate::command::scrub_git_location_env(&mut command);
-    match command.output() {
+    // WP-08B TOI-004 (issue #328): the sykli child is bounded like every
+    // side-pane tool child — killed and reaped at the deadline or over the
+    // output cap, and the failure said: never a hang, never a silent empty.
+    match crate::graph::bounded_tool_output(
+        &mut command,
+        crate::graph::TOOL_DEADLINE,
+        crate::graph::TOOL_OUTPUT_CAP,
+    ) {
         Ok(output) => match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
             Ok(status) => {
                 let current = status["branches"]
@@ -137,7 +144,14 @@ pub fn ask_with(runner: &dyn CommandRunner, dir: &Path, sykli: &str) -> Asked {
             }
             Err(_) => asked.warnings.push("sykli gave no answer".to_string()),
         },
-        Err(_) => asked.warnings.push("sykli is not installed".to_string()),
+        // As the graph says it (branch_status_from): a missing sykli and a
+        // sykli that did not answer are different gaps, and both are said.
+        Err(crate::graph::ToolFailed::NotFound) => {
+            asked.warnings.push("sykli is not installed".to_string())
+        }
+        Err(crate::graph::ToolFailed::Said(reason)) => asked
+            .warnings
+            .push(format!("sykli could not be read: {reason}")),
     }
     asked
 }
@@ -600,5 +614,91 @@ mod tests {
     fn a_long_value_is_cut_with_an_ellipsis_and_a_short_one_is_left() {
         assert_eq!(fit("docs/local-checks-workflow", 12), "docs/local-…");
         assert_eq!(fit("main", 12), "main");
+    }
+
+    /// Write an executable fake `sykli` running `script`, and return its
+    /// path beside the tempdir that keeps it alive. An absolute path keeps
+    /// the test hermetic: no PATH mutation races the tests running in
+    /// parallel.
+    #[cfg(unix)]
+    fn fake_sykli(script: &str) -> (tempfile::TempDir, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sykli");
+        std::fs::write(&path, format!("#!/bin/sh\nexec {script}\n")).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        (temp, path.display().to_string())
+    }
+
+    /// A repository with no changes, for the asking tests below.
+    #[cfg(unix)]
+    fn clean_repository() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(temp.path())
+            .status();
+        assert!(status.is_ok_and(|status| status.success()));
+        temp
+    }
+
+    /// WP-08B TOI-004 (issue #328): a sykli that hangs is killed at the
+    /// deadline and the gap is said — `ask_with` returns promptly with the
+    /// status fields unknown, never hangs, never silently empty. The bound
+    /// removed, the call hangs out the sleep and this test fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_sykli_is_killed_at_the_deadline_and_said() {
+        let repo = clean_repository();
+        let dir = repo.path().to_path_buf();
+        let (_fake, sykli) = fake_sykli("sleep 30");
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let asked = ask_with(&crate::command::ProcessCommandRunner, &dir, &sykli);
+            let _ = sent.send(asked);
+        });
+        let asked = received.recv_timeout(std::time::Duration::from_secs(20)).expect(
+            "ask_with did not return within 20s: a hanging sykli must be killed at the deadline",
+        );
+        assert!(
+            asked
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("did not answer within 10s")),
+            "{asked:?}"
+        );
+        assert_eq!(asked.proof, None, "{asked:?}");
+        assert_eq!(asked.ahead, None, "{asked:?}");
+        assert_eq!(asked.behind, None, "{asked:?}");
+        // The git half of the answer still came through, bounded runner and all.
+        assert_eq!(asked.changed, Some(0), "{asked:?}");
+    }
+
+    /// A sykli that floods stdout past the output cap is killed and said,
+    /// and the status fields stay unknown rather than silently empty
+    /// (issue #328). Read unbounded, the flood comes back whole and the
+    /// warning says only "no answer" — this test goes red.
+    #[cfg(unix)]
+    #[test]
+    fn a_flooding_sykli_is_killed_over_the_cap_and_said() {
+        let repo = clean_repository();
+        let (_fake, sykli) = fake_sykli("yes x | head -c 2000000");
+        let started = std::time::Instant::now();
+        let asked = ask_with(&crate::command::ProcessCommandRunner, repo.path(), &sykli);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "an over-cap child is killed, not read whole"
+        );
+        assert!(
+            asked
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("over the 1048576 byte bound")),
+            "{asked:?}"
+        );
+        assert_eq!(asked.proof, None, "{asked:?}");
+        assert_eq!(asked.changed, Some(0), "{asked:?}");
     }
 }

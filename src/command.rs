@@ -117,6 +117,102 @@ impl CommandRunner for ProcessCommandRunner {
         args: &[&str],
         env: &[(&str, &OsStr)],
     ) -> std::io::Result<CommandOutput> {
+        self.run_bounded(
+            cwd,
+            program,
+            args,
+            env,
+            crate::graph::TOOL_DEADLINE,
+            crate::graph::TOOL_OUTPUT_CAP,
+        )
+    }
+
+    fn run_with_stdin(
+        &self,
+        cwd: &Path,
+        program: &str,
+        args: &[&str],
+        input: &[u8],
+    ) -> std::io::Result<CommandOutput> {
+        self.run_stdin_bounded(
+            cwd,
+            program,
+            args,
+            input,
+            crate::graph::TOOL_DEADLINE,
+            crate::graph::TOOL_OUTPUT_CAP,
+        )
+    }
+}
+
+/// Map a bounded-runner failure into the runner's `io::Error` (WP-08B
+/// TOI-004, issue #328): a missing program is `NotFound`, and a child
+/// killed at the deadline or over the output cap is said with its reason —
+/// callers already turn an `Err` into a said warning.
+fn tool_failed(failed: crate::graph::ToolFailed) -> std::io::Error {
+    match failed {
+        crate::graph::ToolFailed::NotFound => {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "the program was not found")
+        }
+        crate::graph::ToolFailed::Said(reason) => std::io::Error::other(reason),
+    }
+}
+
+/// Log the finish event and map the bounded outcome into the runner's
+/// `io::Result`, so both spawning methods say the same thing (issue #328).
+fn finished(
+    started: Instant,
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    asked: Result<std::process::Output, crate::graph::ToolFailed>,
+) -> std::io::Result<CommandOutput> {
+    match asked {
+        Ok(output) => {
+            let status = output.status.code().unwrap_or(-1);
+            debug!(
+                event = "toimija.git.command.finish",
+                command = program,
+                args = ?args,
+                cwd = %cwd.display(),
+                exit_status = status,
+                duration_ms = started.elapsed().as_millis() as u64,
+                stdout_bytes = output.stdout.len(),
+                stderr_bytes = output.stderr.len()
+            );
+            Ok(CommandOutput {
+                status,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        }
+        Err(failed) => {
+            let error = tool_failed(failed);
+            debug!(
+                event = "toimija.git.command.finish",
+                command = program,
+                args = ?args,
+                cwd = %cwd.display(),
+                error = %error,
+                duration_ms = started.elapsed().as_millis() as u64
+            );
+            Err(error)
+        }
+    }
+}
+
+impl ProcessCommandRunner {
+    /// [`CommandRunner::run_with_env`] with the bounds passed in, so a test
+    /// can ask for small ones.
+    fn run_bounded(
+        &self,
+        cwd: &Path,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        deadline: std::time::Duration,
+        cap: usize,
+    ) -> std::io::Result<CommandOutput> {
         let started = Instant::now();
         debug!(
             event = "toimija.git.command.start",
@@ -129,35 +225,26 @@ impl CommandRunner for ProcessCommandRunner {
         scrub_git_location_env(&mut command);
         forbid_lazy_fetch(&mut command);
         command.envs(env.iter().copied());
-        let output = command.output()?;
-        let status = output.status.code().unwrap_or(-1);
-        debug!(
-            event = "toimija.git.command.finish",
-            command = program,
-            args = ?args,
-            cwd = %cwd.display(),
-            exit_status = status,
-            duration_ms = started.elapsed().as_millis() as u64,
-            stdout_bytes = output.stdout.len(),
-            stderr_bytes = output.stderr.len()
-        );
-        Ok(CommandOutput {
-            status,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        finished(
+            started,
+            program,
+            args,
+            cwd,
+            crate::graph::bounded_tool_output(&mut command, deadline, cap),
+        )
     }
 
-    fn run_with_stdin(
+    /// [`CommandRunner::run_with_stdin`] with the bounds passed in, so a
+    /// test can ask for small ones.
+    fn run_stdin_bounded(
         &self,
         cwd: &Path,
         program: &str,
         args: &[&str],
         input: &[u8],
+        deadline: std::time::Duration,
+        cap: usize,
     ) -> std::io::Result<CommandOutput> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-
         let started = Instant::now();
         debug!(
             event = "toimija.git.command.start",
@@ -169,52 +256,13 @@ impl CommandRunner for ProcessCommandRunner {
         command.args(args).current_dir(cwd);
         scrub_git_location_env(&mut command);
         forbid_lazy_fetch(&mut command);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        // Write in a thread while `wait_with_output` drains stdout: writing
-        // the whole input first deadlocks once the child fills the pipe with
-        // output before it has read all of its input.
-        let input = input.to_vec();
-        let writer = child.stdin.take().map(|mut stdin| {
-            std::thread::spawn(move || {
-                let written = stdin.write_all(&input);
-                drop(stdin);
-                written
-            })
-        });
-        let output = child.wait_with_output()?;
-        if let Some(writer) = writer {
-            match writer.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) if !output.status.success() => {
-                    // The child stopped reading; its status and stderr say why.
-                    debug!(event = "toimija.command.stdin.early", error = %error);
-                }
-                Ok(Err(error)) => return Err(error),
-                Err(_) => {
-                    return Err(std::io::Error::other("the stdin writer thread panicked"));
-                }
-            }
-        }
-        let status = output.status.code().unwrap_or(-1);
-        debug!(
-            event = "toimija.git.command.finish",
-            command = program,
-            args = ?args,
-            cwd = %cwd.display(),
-            exit_status = status,
-            duration_ms = started.elapsed().as_millis() as u64,
-            stdout_bytes = output.stdout.len(),
-            stderr_bytes = output.stderr.len()
-        );
-        Ok(CommandOutput {
-            status,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        finished(
+            started,
+            program,
+            args,
+            cwd,
+            crate::graph::bounded_tool_input(&mut command, deadline, cap, input),
+        )
     }
 }
 
@@ -284,5 +332,104 @@ mod tests {
         assert_eq!(output.status, 0);
         assert_eq!(output.stdout.len(), expected.len());
         assert_eq!(output.stdout, expected);
+    }
+
+    /// WP-08B TOI-004 (issue #328): the runner bounds every child it spawns
+    /// — the git children of the side-pane refresh among them. Each bound
+    /// removed, its assertion goes red.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_is_bounded_by_deadline_and_output_cap() {
+        // A fast child: its output and exit status come back whole.
+        let output = ProcessCommandRunner
+            .run_bounded(
+                Path::new("."),
+                "sh",
+                &["-c", "printf hi; exit 3"],
+                &[],
+                std::time::Duration::from_secs(5),
+                1 << 20,
+            )
+            .expect("a fast child answers");
+        assert_eq!(output.status, 3);
+        assert_eq!(output.stdout, b"hi");
+
+        // Past the deadline: killed, reaped, and said with the reason — and
+        // the call itself returns promptly, which is what reap means here.
+        let started = Instant::now();
+        let error = ProcessCommandRunner
+            .run_bounded(
+                Path::new("."),
+                "sh",
+                &["-c", "sleep 30"],
+                &[],
+                std::time::Duration::from_millis(1500),
+                1 << 20,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("did not answer within 1s"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "a killed child is reaped, not joined forever"
+        );
+
+        // Over the output cap: killed and said.
+        let error = ProcessCommandRunner
+            .run_bounded(
+                Path::new("."),
+                "sh",
+                &["-c", "yes x | head -c 100000"],
+                &[],
+                std::time::Duration::from_secs(5),
+                1024,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("over the 1024 byte bound"),
+            "{error}"
+        );
+
+        // A missing program is distinguished from a failed one.
+        let error = ProcessCommandRunner
+            .run_bounded(
+                Path::new("."),
+                "/nonexistent-toimija-test-tool",
+                &[],
+                &[],
+                std::time::Duration::from_secs(5),
+                1 << 20,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// The stdin-feeding method is bounded too (issue #328): a child that
+    /// never reads its input and never exits is killed at the deadline and
+    /// said, where the old `wait_with_output` waited forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_stdin_child_is_bounded_by_the_deadline() {
+        let started = Instant::now();
+        let error = ProcessCommandRunner
+            .run_stdin_bounded(
+                Path::new("."),
+                "sh",
+                &["-c", "sleep 30"],
+                b"input\n",
+                std::time::Duration::from_millis(1500),
+                1 << 20,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("did not answer within 1s"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "a killed child is reaped, not joined forever"
+        );
     }
 }
