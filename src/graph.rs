@@ -710,9 +710,10 @@ pub fn sykli_said(repo_root: &Path, commit: &str) -> (Proof, Gate) {
 }
 
 /// WP-08B TOI-004 (ratified 2026-12-27): the deadline and output cap for
-/// one tool child asked by the graph or the side pane.
-const TOOL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
-const TOOL_OUTPUT_CAP: usize = 1 << 20; // 1 MiB
+/// one tool child asked by the graph, the side pane or the command runner
+/// (issue #328: the runner and the project view asked unbounded before).
+pub(crate) const TOOL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const TOOL_OUTPUT_CAP: usize = 1 << 20; // 1 MiB
 
 /// Why a bounded tool child did not answer.
 #[derive(Debug)]
@@ -779,6 +780,29 @@ pub(crate) fn bounded_tool_output(
     deadline: std::time::Duration,
     cap: usize,
 ) -> Result<std::process::Output, ToolFailed> {
+    bounded_tool(asked, deadline, cap, None)
+}
+
+/// As [`bounded_tool_output`], with `input` fed to the child's standard
+/// input. The input is written on its own thread while both pipes drain,
+/// so a child that fills its output pipe before reading its input cannot
+/// deadlock the write, and the feed is awaited within the same deadline
+/// as the readers (review round 1, look).
+pub(crate) fn bounded_tool_input(
+    asked: &mut std::process::Command,
+    deadline: std::time::Duration,
+    cap: usize,
+    input: &[u8],
+) -> Result<std::process::Output, ToolFailed> {
+    bounded_tool(asked, deadline, cap, Some(input))
+}
+
+fn bounded_tool(
+    asked: &mut std::process::Command,
+    deadline: std::time::Duration,
+    cap: usize,
+    input: Option<&[u8]>,
+) -> Result<std::process::Output, ToolFailed> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -789,7 +813,11 @@ pub(crate) fn bounded_tool_output(
         asked.process_group(0);
     }
     let mut child = asked
-        .stdin(std::process::Stdio::null())
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -800,17 +828,32 @@ pub(crate) fn bounded_tool_output(
                 ToolFailed::Said(format!("the tool could not be started: {error}"))
             }
         })?;
+    // Feed the input on its own thread while the pipes drain, so a child
+    // that fills its output pipe before reading its input cannot deadlock
+    // the write.
+    let writer = child.stdin.take().map(|mut stdin| {
+        let input = input
+            .expect("stdin is piped only when input is given")
+            .to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let written = stdin.write_all(&input);
+            drop(stdin);
+            written
+        })
+    });
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
     let out_handle = read_capped(stdout, cap);
     let err_handle = read_capped(stderr, cap);
     let started = std::time::Instant::now();
     // One deadline bounds the whole exchange — the child's exit AND both
-    // pipes draining. A descendant that inherits a pipe keeps it open after
-    // the direct child dies, so the readers are polled, never joined
-    // unconditionally: a join that outlives the deadline would defeat it
-    // (review round 1, blocking). Unfinished readers are detached, not
-    // joined; they end when the pipe eventually closes.
+    // pipes draining, and the input feed finished when there is one. A
+    // descendant that inherits a pipe keeps it open after the direct child
+    // dies, so the readers are polled, never joined unconditionally: a join
+    // that outlives the deadline would defeat it (review round 1, blocking).
+    // Unfinished readers are detached, not joined; they end when the pipe
+    // eventually closes.
     let status = loop {
         let exited = match child.try_wait() {
             Ok(Some(status)) => Some(status),
@@ -822,7 +865,13 @@ pub(crate) fn bounded_tool_output(
                 )));
             }
         };
-        let drained = out_handle.is_finished() && err_handle.is_finished();
+        // The input feed is awaited like the readers (review round 1,
+        // look): a child that exited without reading its whole input leaves
+        // the writer to fail on the closed pipe within a tick, and a
+        // descendant holding the stdin pipe open bounds the call at the
+        // deadline exactly as a held output pipe does.
+        let fed = writer.as_ref().is_none_or(|writer| writer.is_finished());
+        let drained = out_handle.is_finished() && err_handle.is_finished() && fed;
         if let (Some(status), true) = (exited, drained) {
             break Ok(status);
         }
@@ -852,6 +901,28 @@ pub(crate) fn bounded_tool_output(
         return Err(ToolFailed::Said(format!(
             "the tool answered over the {cap} byte bound"
         )));
+    }
+    // The input feed, awaited within the deadline like the readers (review
+    // round 1, look): on this path it has finished, so the join cannot
+    // hang. A write that failed while the child succeeded means the child
+    // never got its whole input, and that is said; where the child failed,
+    // its own status and stderr say why. On the deadline path above, the
+    // process-group kill ends the writer together with the child.
+    if let Some(writer) = writer {
+        match writer.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) if !status.success() => {}
+            Ok(Err(error)) => {
+                return Err(ToolFailed::Said(format!(
+                    "the tool did not read its input: {error}"
+                )));
+            }
+            Err(_) => {
+                return Err(ToolFailed::Said(
+                    "the stdin writer thread panicked".to_string(),
+                ));
+            }
+        }
     }
     Ok(std::process::Output {
         status,
