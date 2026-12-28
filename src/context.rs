@@ -278,17 +278,23 @@ pub fn work_out(
     // WP-08B TOI-003: a failed lookup is said, not read as no default branch.
     let git_base_known = packet.git.base.is_some();
     let mut base_lookup_failed: Option<String> = None;
-    let base = common.and_then(crate::work::default_branch).or_else(|| {
-        git_base_known.then_some(())?;
-        match crate::git::default_branch_full(runner, &worktree.root) {
-            Ok(Some((name, full))) => Some(crate::work::DefaultBranch { name, full }),
-            Ok(None) => None,
-            Err(reason) => {
-                base_lookup_failed = Some(reason);
-                None
+    let mut base_gaps: Vec<String> = Vec::new();
+    let base = common
+        .and_then(|common| crate::work::default_branch(common, &mut base_gaps))
+        .or_else(|| {
+            git_base_known.then_some(())?;
+            match crate::git::default_branch_full(runner, &worktree.root) {
+                Ok(Some((name, full))) => Some(crate::work::DefaultBranch { name, full }),
+                Ok(None) => None,
+                Err(reason) => {
+                    base_lookup_failed = Some(reason);
+                    None
+                }
             }
-        }
-    });
+        });
+    for reason in base_gaps {
+        packet.warnings.push(format!("in-base work: {reason}"));
+    }
     if let Some(reason) = base_lookup_failed {
         packet.warnings.push(format!(
             "in-base work: the default branch could not be determined: {reason}"

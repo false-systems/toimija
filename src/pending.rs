@@ -68,8 +68,8 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool)
     // WP-08B TOI-003: a failed git lookup is said with its kind, and a base
     // that was never established is noted — not silent.
     let mut base_lookup_failed = false;
-    let base =
-        work::default_branch(common).or_else(|| match git::default_branch_full(runner, root) {
+    let base = work::default_branch(common, &mut gaps).or_else(|| {
+        match git::default_branch_full(runner, root) {
             Ok(Some((name, full))) => Some(work::DefaultBranch { name, full }),
             Ok(None) => None,
             Err(reason) => {
@@ -79,7 +79,8 @@ pub fn read(runner: &dyn CommandRunner, root: &Path, common: &Path, quick: bool)
                 ));
                 None
             }
-        });
+        }
+    });
     if base.is_none() && !base_lookup_failed && !handovers.is_empty() {
         gaps.push(
             "works: no default branch (origin/HEAD, origin/main, origin/master, main, master); \

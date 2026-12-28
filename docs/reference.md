@@ -352,7 +352,11 @@ TOI-002); a whole packet exits 0.
   The default branch is
   `origin/HEAD`'s target, else `origin/main`, `origin/master`, `main` or
   `master`, read from the ref files; where they name none (a reftable
-  clone), git is asked for the full ref (up to four processes). No
+  clone), git is asked for the full ref (up to four processes). A ref
+  file that exists but cannot be read — unreadable, not UTF-8, over the
+  packed-refs read cap, or malformed — is said as a gap in the warnings
+  and notes, never read as an absence (WI-6b quick win, #326); a missing
+  file is the normal absence and says nothing. No
   network call, and no fetch: a merge
   that has not been fetched yet is not claimed. Git runs with
   `GIT_NO_LAZY_FETCH=1`; in a partial clone a deleted branch's recorded head
