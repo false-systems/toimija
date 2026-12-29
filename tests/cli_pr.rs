@@ -108,8 +108,10 @@ fn logged_args(bin: &Path, name: &str) -> Option<Vec<String>> {
         .map(|text| text.lines().map(str::to_string).collect())
 }
 
-/// The open-PR answer of the fake `gh`, for PR 332 on `feat/pr-context`.
-const GH_ONE_PR: &str = r#"[{"number":332,"title":"PR context for agents","state":"open","url":"https://example.invalid/pr/332","headRefName":"feat/pr-context"}]"#;
+/// The open-PR answer of the fake `gh`, for PR 332 on `feat/pr-context`,
+/// head repository this clone's own (gh answers the repository fields as
+/// objects, as the real wire format does).
+const GH_ONE_PR: &str = r#"[{"number":332,"title":"PR context for agents","state":"open","url":"https://example.invalid/pr/332","headRefName":"feat/pr-context","headRepositoryOwner":{"login":"false-systems"},"headRepository":{"name":"toimija"}}]"#;
 
 /// The contract fixture: the producer's own capture of
 /// `sykli status --pr 332 --json`, copied from the sykli child's branch (see
@@ -165,10 +167,8 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
             "feat/pr-context".to_string(),
             "--state".to_string(),
             "open".to_string(),
-            "--limit".to_string(),
-            "1".to_string(),
             "--json".to_string(),
-            "number,title,state,url,headRefName".to_string(),
+            "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
         ])
     );
     assert_eq!(
@@ -285,6 +285,54 @@ fn no_github_remote_means_gh_is_never_asked() {
     assert!(
         logged_args(&bin, "gh").is_none(),
         "gh must never be started in a clone with no GitHub remote"
+    );
+}
+
+/// A fork's PR with the same branch name is not this branch's PR: silent
+/// absence for this clone, and sykli is never asked for it (review round 1,
+/// blocking).
+#[cfg(unix)]
+#[test]
+fn a_fork_pr_with_the_same_branch_name_is_not_displayed() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo(temp.path(), true);
+    let fork = r#"[{"number":999,"title":"fork work","state":"open","url":"https://example.invalid/pr/999","headRefName":"feat/pr-context","headRepositoryOwner":{"login":"someone-else"},"headRepository":{"name":"toimija"}}]"#;
+    let bin = stub_bin(temp.path(), fork, Some(&fixture()));
+
+    let output = toimija(temp.path(), &repo, &bin, &["enter"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("## PR"), "{text}");
+    assert!(!text.contains("PR #999"), "{text}");
+    assert!(
+        logged_args(&bin, "sykli").is_none(),
+        "sykli must not be asked for a fork's PR"
+    );
+}
+
+/// A listed PR whose head repository gh did not name cannot be verified as
+/// this clone's: unknown, never displayed, and sykli is never asked.
+#[cfg(unix)]
+#[test]
+fn an_unverifiable_pr_is_unknown_not_displayed() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo(temp.path(), true);
+    let unnamed = r#"[{"number":7,"title":"mystery","state":"open","url":"https://example.invalid/pr/7","headRefName":"feat/pr-context"}]"#;
+    let bin = stub_bin(temp.path(), unnamed, Some(&fixture()));
+    let output = toimija(temp.path(), &repo, &bin, &["enter"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("PR state: unknown"), "{text}");
+    assert!(!text.contains("PR #7 "), "{text}");
+    assert!(
+        logged_args(&bin, "sykli").is_none(),
+        "sykli must not be asked"
     );
 }
 

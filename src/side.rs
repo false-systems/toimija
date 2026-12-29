@@ -1376,11 +1376,13 @@ fn live(
     let mut changed_at: Option<Instant> = None;
     let mut changing: Option<(PathBuf, Job<Changed>)> = None;
     // The PR context of the branch the shell is on (WP-13, toimija#333):
-    // for which working copy and branch, the answer, when it was asked, and
-    // the asking still under way. Asked on the tools' two-minute cycle — a
+    // for which working copy and branch, the answer — `None` inside for a
+    // silent absence, whose key is still kept so moving to another branch
+    // re-asks at once (review round 1, look) — when it was asked, and the
+    // asking still under way. Asked on the tools' two-minute cycle — a
     // bounded read that must never slow the pane — and on a background
     // thread, like the tools themselves.
-    let mut pr: Option<(PathBuf, String, crate::pr::PrContext)> = None;
+    let mut pr: Option<(PathBuf, String, Option<crate::pr::PrContext>)> = None;
     let mut pr_at: Option<Instant> = None;
     let mut pr_asking: Option<(PathBuf, String, Job<Option<crate::pr::PrContext>>)> = None;
     // The frame on which news last arrived: a light then crosses the name.
@@ -1448,6 +1450,20 @@ fn live(
             if asked.is_none_or(|at| at.elapsed() >= BUSY_RECHECK) || memory.moved(root) {
                 stale = true;
             }
+            // The branch the shell has checked out is re-read from the HEAD
+            // file on the tick, not only when the shell changes directory: a
+            // `git checkout` in place moves no directory, and a pane that
+            // kept the old branch would ask after — and show — the previous
+            // branch's PR indefinitely (review round 1, blocking). File
+            // reads only; no process is started.
+            if let Some(here) = &mut here {
+                let fresh = crate::work::git_dir_of(&here.top)
+                    .and_then(|git_dir| crate::work::branch_at(&git_dir));
+                if fresh != here.branch {
+                    here.branch = fresh;
+                    redraw = true;
+                }
+            }
         }
         // The files not committed where the shell is are asked for when it
         // moves, when the repository's files move, and every so often, as
@@ -1485,7 +1501,10 @@ fn live(
         if let Some((top, branch, job)) = &pr_asking
             && let Some(answer) = job.answer()
         {
-            pr = answer.map(|context| (top.clone(), branch.clone(), context));
+            // The key is kept even for a silent absence, so a shell that
+            // moves to another branch or repository re-asks at once instead
+            // of waiting out the two-minute timer (review round 1, look).
+            pr = Some((top.clone(), branch.clone(), answer));
             pr_asking = None;
             redraw = true;
         }
@@ -1640,7 +1659,7 @@ fn live(
         // The PR answer belongs on screen only while it answers for the
         // branch the shell is on now (WP-13, toimija#333).
         let pr_here = match (&here, &pr) {
-            (Some(here), Some((top, branch, context)))
+            (Some(here), Some((top, branch, Some(context))))
                 if top == &here.top && Some(branch.as_str()) == here.branch.as_deref() =>
             {
                 Some(context)

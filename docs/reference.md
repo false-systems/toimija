@@ -314,7 +314,9 @@ TOI-002); a whole packet exits 0.
 Where the clone's config names a GitHub remote, `enter` also composes the
 **PR block** (WP-13, toimija#333): one bounded, read-only `gh pr list` ask
 for the open PR of the branch checked out here, and one bounded
-`sykli status --pr N --json` ask for its review, gate and CI state. It is
+`sykli status --pr N --json` ask for its review, gate and CI state. Only a
+PR whose head repository matches the clone's own remote is shown — a
+fork's PR with the same branch name is not this branch's. It is
 fail-closed — no GitHub remote, a detached HEAD or no open PR means no block
 at all; a `gh` that cannot answer means one line `PR state: unknown`; a
 sykli answer that fails or does not validate leaves every state unknown, and

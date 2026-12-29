@@ -52,11 +52,27 @@ so a reviewer can judge them):
 
 - `pr` must be present and equal the PR number asked for; a record for
   another PR (or naming none) is unreadable.
-- An absent `missing` key reads as empty; a present non-array or non-string
-  entry makes the whole record unreadable.
+- The `missing` list must be present and an array of strings — the spec
+  keeps every field present, so an absent or malformed list makes the record
+  unreadable, never "nothing missing" (review round 1, blocking).
 - `head` is rendered short (7 chars) beside the review verdict only where it
   is a hex OID.
 - Findings counts are displayed only when they are JSON numbers.
+- A review `level` is displayed only from a `fresh` review — stricter than
+  the spec's rule 1, and consistent with toimija's graph vocabulary, where a
+  stale review shows no level.
+
+Consumer-side read scope (review round 1):
+
+- `gh` is asked only where a `[remote "..."]` section's url names github.com
+  with a parseable owner/repository; a submodule or `insteadOf` url naming
+  github.com does not trigger the read.
+- Only PRs whose head repository matches that remote are displayed — a
+  fork's PR with the same branch name is silent absence; a listed PR whose
+  head repository gh did not name is unknown, never displayed.
+- A config that cannot be read, or a GitHub remote whose url names no
+  owner/repository, says unknown WITHOUT asking `gh`: a read whose scope
+  cannot be verified is not made, and absence is not assumed either.
 
 ## Note for the main agent
 

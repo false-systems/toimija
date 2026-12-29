@@ -29,9 +29,13 @@
 //! #328): deadline, output cap, kill and reap. The shared
 //! [`crate::command::ProcessCommandRunner`] stays unbounded by decision;
 //! these reads are the side-pane class. The clone must name a GitHub remote
-//! (read from the git config files, no git process) before `gh` is asked at
-//! all: a clone with no GitHub remote cannot have a PR, and asking would
-//! only risk the network where no GitHub exists — tests among them.
+//! in a `[remote "..."]` config section (read from the files, no git
+//! process) before `gh` is asked at all, and only PRs whose head repository
+//! matches that remote are displayed — a fork's PR with the same branch name
+//! is never taken for the local branch's. A config that cannot be read says
+//! unknown without asking: a read whose scope cannot be verified is not
+//! made, and a clone with no GitHub remote cannot have a PR, so no read
+//! happens there either — tests among them.
 
 use std::path::Path;
 
@@ -188,66 +192,134 @@ pub fn for_branch(
     common_dir: Option<&Path>,
     branch: &str,
 ) -> Option<PrContext> {
-    // A clone with no GitHub remote cannot have a PR: silent absence, and
-    // no network read where none can answer. A config that cannot be read
-    // is not taken for remote-less — `gh` is asked anyway, bounded, rather
-    // than assume an absence that was not observed.
-    if github_remote_configured(git_dir, common_dir) == Some(false) {
-        return None;
-    }
-    match open_pr(runner, root, branch) {
-        // No open PR for the branch: silent absence, no block at all.
-        Ok(None) => None,
-        Ok(Some(pr)) => Some(PrContext::Open(compose(runner, root, pr))),
-        Err(reason) => Some(PrContext::Unknown(reason)),
+    match github_remote(git_dir, common_dir) {
+        // No GitHub remote in the clone's config: no PR can exist here —
+        // silent absence, and no network read where none can answer.
+        GitHubRemote::None => None,
+        // The config could not be read, or a GitHub remote's url could not
+        // be parsed: whether this clone has a verifiable GitHub remote is
+        // unknown. Said as unknown WITHOUT asking `gh` — a read whose scope
+        // cannot be verified is not made at all (review round 1, look).
+        GitHubRemote::Unknown(why) => Some(PrContext::Unknown(why)),
+        GitHubRemote::Named { owner, repo } => match open_pr(runner, root, branch, &owner, &repo) {
+            // No open PR of this repository for the branch: silent absence.
+            Ok(None) => None,
+            Ok(Some(pr)) => Some(PrContext::Open(compose(runner, root, pr))),
+            Err(reason) => Some(PrContext::Unknown(reason)),
+        },
     }
 }
 
-/// Whether the clone's config names a GitHub remote, read from the config
+/// What the clone's config says about a GitHub remote, read from the config
 /// files themselves — no git process. A linked worktree keeps the shared
 /// config in the common dir; its own git dir may carry a worktree-specific
-/// one. `Some(false)` is an observed absence (no config names github.com);
-/// `None` is a config that could not be read, which the caller does not
-/// take for an absence.
-fn github_remote_configured(git_dir: Option<&Path>, common_dir: Option<&Path>) -> Option<bool> {
-    let mut found = false;
-    let mut unreadable = false;
+/// one.
+#[derive(Debug)]
+enum GitHubRemote {
+    /// A `[remote "..."]` url names github.com, with the owner and repository
+    /// parsed from it — the scope every later read is verified against.
+    Named { owner: String, repo: String },
+    /// Every readable config was read and no remote names github.com.
+    None,
+    /// A config could not be read, or a GitHub remote's url names no
+    /// owner/repository: unknown, never assumed either way.
+    Unknown(String),
+}
+
+fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>) -> GitHubRemote {
+    let mut urls: Vec<String> = Vec::new();
+    let mut unreadable: Option<String> = None;
     for dir in [git_dir, common_dir].into_iter().flatten() {
-        match std::fs::read_to_string(dir.join("config")) {
-            Ok(text) => {
-                if names_github_remote(&text) {
-                    found = true;
+        let path = dir.join("config");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => urls.extend(remote_urls(&text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                if unreadable.is_none() {
+                    unreadable = Some(format!("{} could not be read: {error}", path.display()));
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => unreadable = true,
         }
     }
-    if found {
-        Some(true)
-    } else if unreadable {
-        None
-    } else {
-        Some(false)
+    let mut github_unparsed: Option<String> = None;
+    for url in &urls {
+        if !url.to_ascii_lowercase().contains("github.com") {
+            continue;
+        }
+        match owner_repo_of(url) {
+            Some((owner, repo)) => {
+                return GitHubRemote::Named { owner, repo };
+            }
+            None => {
+                if github_unparsed.is_none() {
+                    github_unparsed = Some(format!(
+                        "the GitHub remote's url names no owner/repository: {url}"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(why) = github_unparsed {
+        return GitHubRemote::Unknown(why);
+    }
+    match unreadable {
+        Some(why) => GitHubRemote::Unknown(why),
+        None => GitHubRemote::None,
     }
 }
 
-/// Whether a git config file names a remote whose url points at GitHub.
-/// Both spellings are matched (`git@github.com:owner/repo` and
-/// `https://github.com/owner/repo`); a local-path remote is not. The match
-/// is deliberately simple — a `url =` line naming github.com — and says
-/// nothing about `insteadOf` rewrites.
-fn names_github_remote(config: &str) -> bool {
-    config.lines().any(|line| {
+/// The `url` values of a git config file's `[remote "..."]` sections, and
+/// of no other section: a submodule's url or an `insteadOf` base naming
+/// github.com is not this clone's remote and must not trigger a `gh` read
+/// (review round 1, look).
+fn remote_urls(config: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut in_remote = false;
+    for line in config.lines() {
         let line = line.trim();
-        let Some((key, value)) = line.split_once('=') else {
-            return false;
-        };
-        key.trim().eq_ignore_ascii_case("url") && value.to_ascii_lowercase().contains("github.com")
-    })
+        if line.starts_with('[') {
+            in_remote = line.starts_with("[remote ");
+            continue;
+        }
+        if !in_remote {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("url")
+        {
+            urls.push(value.trim().to_string());
+        }
+    }
+    urls
 }
 
-/// What `gh pr list --json` answers, one entry per listed PR.
+/// The owner and repository a GitHub remote url names, from any of the
+/// usual spellings: `git@github.com:owner/repo.git`,
+/// `https://github.com/owner/repo(.git)`, `ssh://git@github.com/owner/repo`,
+/// `git://github.com/owner/repo`. Anything else — a bare host, a url with
+/// no path — names no verifiable scope.
+fn owner_repo_of(url: &str) -> Option<(String, String)> {
+    let lower = url.to_ascii_lowercase();
+    let at = lower.find("github.com")?;
+    let rest = &url[at + "github.com".len()..];
+    // scp-like spellings separate host and path with ':'; URL spellings
+    // with '/'.
+    let path = rest.strip_prefix(':').or_else(|| rest.strip_prefix('/'))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = path.trim_matches('/');
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+/// What `gh pr list --json` answers, one entry per listed PR. The head
+/// repository fields are read tolerantly (gh answers them as objects —
+/// `{"login": …}` / `{"name": …}` — but a string is accepted too): a PR
+/// whose head repository cannot be named is never taken for this clone's.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 struct GhPr {
     number: u64,
@@ -256,13 +328,52 @@ struct GhPr {
     url: String,
     #[serde(rename = "headRefName", default)]
     head_ref_name: Option<String>,
+    #[serde(rename = "headRepositoryOwner", default)]
+    head_repository_owner: Option<serde_json::Value>,
+    #[serde(rename = "headRepository", default)]
+    head_repository: Option<serde_json::Value>,
 }
 
-/// The open PR of `branch`, in ONE bounded `gh` read. `Ok(None)` is the
-/// empty answer — no open PR, silent absence. Any failure is `Err`: the
-/// caller says unknown, never a fabricated status.
-fn open_pr(runner: &dyn CommandRunner, root: &Path, branch: &str) -> Result<Option<GhPr>, String> {
-    open_pr_with(runner, root, branch, "gh")
+impl GhPr {
+    /// The head repository's owner and name, as gh named them.
+    fn head_owner_repo(&self) -> Option<(String, String)> {
+        let owner = named(&self.head_repository_owner, "login")?;
+        let repo = named(&self.head_repository, "name")?;
+        Some((owner, repo))
+    }
+
+    /// Whether this PR's head repository is the clone's own GitHub remote
+    /// (case-insensitive, as GitHub logins are): a fork's PR with the same
+    /// branch name is never displayed as the local branch's PR (review
+    /// round 1, blocking).
+    fn is_this_repository(&self, owner: &str, repo: &str) -> Option<bool> {
+        let (head_owner, head_repo) = self.head_owner_repo()?;
+        Some(head_owner.eq_ignore_ascii_case(owner) && head_repo.eq_ignore_ascii_case(repo))
+    }
+}
+
+/// A gh JSON value that is either a plain string or an object carrying the
+/// named key (`{"login": …}`, `{"name": …}`).
+fn named(value: &Option<serde_json::Value>, key: &str) -> Option<String> {
+    match value.as_ref()? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Object(map) => map.get(key)?.as_str().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The open PR of `branch` in this repository, in ONE bounded `gh` read.
+/// `Ok(None)` is the empty answer — no open PR of this repository for the
+/// branch, silent absence. Any failure is `Err`: the caller says unknown,
+/// never a fabricated status.
+fn open_pr(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    branch: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<Option<GhPr>, String> {
+    open_pr_with(runner, root, branch, owner, repo, "gh")
 }
 
 /// As [`open_pr`], with the `gh` program named — so a test can put a fake
@@ -271,8 +382,12 @@ fn open_pr_with(
     runner: &dyn CommandRunner,
     root: &Path,
     branch: &str,
+    owner: &str,
+    repo: &str,
     gh: &str,
 ) -> Result<Option<GhPr>, String> {
+    // One read, no `--limit`: the head-repository filter below needs every
+    // match, and the bounded runner's output cap bounds the answer.
     let output = runner
         .run(
             root,
@@ -284,10 +399,8 @@ fn open_pr_with(
                 branch,
                 "--state",
                 "open",
-                "--limit",
-                "1",
                 "--json",
-                "number,title,state,url,headRefName",
+                "number,title,state,url,headRefName,headRepositoryOwner,headRepository",
             ],
         )
         .map_err(|error| one_line(&format!("gh could not be asked: {error}")))?;
@@ -299,7 +412,20 @@ fn open_pr_with(
     }
     let listed: Vec<GhPr> = serde_json::from_slice(&output.stdout)
         .map_err(|error| one_line(&format!("gh pr list answered unreadably: {error}")))?;
-    Ok(listed.into_iter().next())
+    // A listed PR whose head repository gh did not name cannot be verified
+    // as this clone's: unknown, never displayed and never read as absence.
+    if let Some(pr) = listed.iter().find(|pr| pr.head_owner_repo().is_none()) {
+        return Err(one_line(&format!(
+            "gh did not name the head repository of PR #{}; it cannot be verified as this clone's PR",
+            pr.number
+        )));
+    }
+    // Only a PR whose head repository is this clone's own remote answers for
+    // the local branch; another contributor's fork PR with the same branch
+    // name is not it (review round 1, blocking).
+    Ok(listed
+        .into_iter()
+        .find(|pr| pr.is_this_repository(owner, repo) == Some(true)))
 }
 
 /// The open PR with what sykli says of it: one bounded
@@ -353,9 +479,9 @@ fn sykli_pr_with(
 /// Validate one `sykli-status-pr.v1` record. The policy, fail-closed:
 /// - the document must parse, name the schema, and answer for the PR that
 ///   was asked — otherwise the whole record is unknown;
-/// - a `missing` list that is present but not an array of strings makes
-///   the record unreadable (an absent list reads as empty — an assumption
-///   listed in the fixture's provenance note);
+/// - the `missing` list must be present and an array of strings — the spec
+///   keeps every field present, so an absent or malformed list makes the
+///   record unreadable, never "nothing missing";
 /// - every other part degrades on its own: a word outside the contract's
 ///   set is `unknown` for that part, a count that is not a number is not
 ///   displayed, and a `fresh` review without a valid level is `unreadable`
@@ -374,8 +500,13 @@ fn record_from(value: &serde_json::Value, asked_pr: u64) -> Result<PrRecord, Str
         }
         None => return Err("the record names no PR".to_string()),
     }
+    // The spec keeps every field present ("a missing piece is null, never
+    // guessed"); `missing` is an array, always emitted. An absent list is an
+    // incomplete document: unreadable, never read as "nothing missing" — an
+    // incomplete record must not display a fresh verdict with no outstanding
+    // requirements (review round 1, blocking).
     let missing = match value.get("missing") {
-        None => Vec::new(),
+        None => return Err("the record names no missing list".to_string()),
         Some(list) => {
             let items = list
                 .as_array()
@@ -688,10 +819,17 @@ mod tests {
         }
     }
 
-    const PR_JSON: &str = r#"[{"number":332,"title":"follow-up bounds","state":"open","url":"https://example.invalid/pr/332","headRefName":"fix/330-followup-bounds"}]"#;
+    /// The clone's GitHub remote, as the tests' config files name it.
+    const OWNER: &str = "false-systems";
+    const REPO: &str = "toimija";
 
-    /// A valid record in the proposed `sykli-status-pr.v1` shape, with the
-    /// parts a test overrides written as format placeholders.
+    /// The open-PR answer of the fake `gh`: PR 332 on `fix/330-followup-bounds`,
+    /// head repository this clone's own (gh answers the repository fields as
+    /// objects, as the real wire format does).
+    const PR_JSON: &str = r#"[{"number":332,"title":"follow-up bounds","state":"open","url":"https://example.invalid/pr/332","headRefName":"fix/330-followup-bounds","headRepositoryOwner":{"login":"false-systems"},"headRepository":{"name":"toimija"}}]"#;
+
+    /// A valid record in the `sykli-status-pr.v1` shape, with the parts a
+    /// test overrides written as format placeholders.
     fn record_json(review_state: &str, level: &str, gate: &str, ci: &str, missing: &str) -> String {
         format!(
             r#"{{"schema":"sykli-status-pr.v1","pr":332,"head":"2b21aad4601c3ab24ea0e43f346890f49455d315","base":"aaaa","head_tree":"bbbb","review":{{"state":"{review_state}","level":{level},"findings":{{"blocking":0,"look":2}},"note_tree":"cccc","at":1}},"gate":{{"state":"{gate}","receipt":"rcpt_1"}},"ci":{{"state":"{ci}"}},"missing":{missing}}}"#
@@ -699,18 +837,30 @@ mod tests {
     }
 
     fn open_context(runner: &FakeRunner) -> PrContext {
-        let pr = open_pr(runner, Path::new("/repo"), "fix/330-followup-bounds")
-            .expect("gh answered")
-            .expect("an open PR");
+        let pr = open_pr(
+            runner,
+            Path::new("/repo"),
+            "fix/330-followup-bounds",
+            OWNER,
+            REPO,
+        )
+        .expect("gh answered")
+        .expect("an open PR");
         PrContext::Open(compose(runner, Path::new("/repo"), pr))
     }
 
     #[test]
     fn gh_is_asked_once_with_the_bounded_reads_argv() {
         let runner = FakeRunner::new().answering("gh", 0, PR_JSON, "");
-        let pr = open_pr(&runner, Path::new("/repo"), "fix/330-followup-bounds")
-            .expect("gh answered")
-            .expect("an open PR");
+        let pr = open_pr(
+            &runner,
+            Path::new("/repo"),
+            "fix/330-followup-bounds",
+            OWNER,
+            REPO,
+        )
+        .expect("gh answered")
+        .expect("an open PR");
         assert_eq!(pr.number, 332);
         assert_eq!(pr.head_ref_name.as_deref(), Some("fix/330-followup-bounds"));
         assert_eq!(
@@ -722,11 +872,78 @@ mod tests {
                 "fix/330-followup-bounds".to_string(),
                 "--state".to_string(),
                 "open".to_string(),
-                "--limit".to_string(),
-                "1".to_string(),
                 "--json".to_string(),
-                "number,title,state,url,headRefName".to_string(),
+                "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
             ]]
+        );
+    }
+
+    #[test]
+    fn a_fork_pr_with_the_same_branch_name_is_not_this_branches_pr() {
+        // Another contributor's fork opened a PR from a branch with the same
+        // name: it must not be displayed as the local branch's PR (review
+        // round 1, blocking).
+        let fork = r#"[{"number":999,"title":"fork work","state":"open","url":"https://example.invalid/pr/999","headRefName":"fix/330-followup-bounds","headRepositoryOwner":{"login":"someone-else"},"headRepository":{"name":"toimija"}}]"#;
+        let runner = FakeRunner::new().answering("gh", 0, fork, "");
+        assert_eq!(
+            open_pr(
+                &runner,
+                Path::new("/repo"),
+                "fix/330-followup-bounds",
+                OWNER,
+                REPO
+            )
+            .expect("gh answered"),
+            None,
+            "a fork's PR is silent absence for this clone, not a status"
+        );
+        // Both listed: the fork first, this clone's PR second — the filter
+        // picks the verified one, not the first.
+        let both = format!(
+            "{}, {}",
+            &fork[1..fork.len() - 1],
+            &PR_JSON[1..PR_JSON.len() - 1]
+        );
+        let both = format!("[{both}]");
+        let runner = FakeRunner::new().answering("gh", 0, &both, "");
+        let pr = open_pr(
+            &runner,
+            Path::new("/repo"),
+            "fix/330-followup-bounds",
+            OWNER,
+            REPO,
+        )
+        .expect("gh answered")
+        .expect("this clone's PR is found");
+        assert_eq!(pr.number, 332);
+        // A listed PR whose head repository gh did not name cannot be
+        // verified: unknown, never displayed and never read as absence.
+        let unnamed = r#"[{"number":7,"title":"mystery","state":"open","url":"https://example.invalid/pr/7","headRefName":"fix/330-followup-bounds"}]"#;
+        let runner = FakeRunner::new().answering("gh", 0, unnamed, "");
+        let reason = open_pr(
+            &runner,
+            Path::new("/repo"),
+            "fix/330-followup-bounds",
+            OWNER,
+            REPO,
+        )
+        .unwrap_err();
+        assert!(reason.contains("cannot be verified"), "{reason}");
+        // Case-insensitive owner and repository, as GitHub logins are.
+        let upper = PR_JSON
+            .replace("false-systems", "False-Systems")
+            .replace("\"toimija\"", "\"Toimija\"");
+        let runner = FakeRunner::new().answering("gh", 0, &upper, "");
+        assert!(
+            open_pr(
+                &runner,
+                Path::new("/repo"),
+                "fix/330-followup-bounds",
+                OWNER,
+                REPO
+            )
+            .expect("gh answered")
+            .is_some()
         );
     }
 
@@ -734,25 +951,25 @@ mod tests {
     fn an_empty_gh_answer_is_absence_and_a_bad_answer_is_unknown() {
         let runner = FakeRunner::new().answering("gh", 0, "[]", "");
         assert_eq!(
-            open_pr(&runner, Path::new("/repo"), "work").expect("gh answered"),
+            open_pr(&runner, Path::new("/repo"), "work", OWNER, REPO).expect("gh answered"),
             None
         );
         // Malformed JSON: unreadable, never an empty list.
         let runner = FakeRunner::new().answering("gh", 0, "not json", "");
-        assert!(open_pr(&runner, Path::new("/repo"), "work").is_err());
+        assert!(open_pr(&runner, Path::new("/repo"), "work", OWNER, REPO).is_err());
         // A non-array answer is not an empty list either.
         let runner = FakeRunner::new().answering("gh", 0, r#"{"number":1}"#, "");
-        assert!(open_pr(&runner, Path::new("/repo"), "work").is_err());
+        assert!(open_pr(&runner, Path::new("/repo"), "work", OWNER, REPO).is_err());
         // gh failing says why, on one line.
         let runner = FakeRunner::new().answering("gh", 1, "", "nope\nsecond line\n");
-        let reason = open_pr(&runner, Path::new("/repo"), "work").unwrap_err();
+        let reason = open_pr(&runner, Path::new("/repo"), "work", OWNER, REPO).unwrap_err();
         assert!(!reason.contains('\n'), "{reason}");
         assert!(reason.contains("exit 1"), "{reason}");
         assert!(reason.contains("nope second line"), "{reason}");
         // gh not installed is unknown, not absence.
         let runner =
             FakeRunner::new().failing("gh", io::ErrorKind::NotFound, "the program was not found");
-        assert!(open_pr(&runner, Path::new("/repo"), "work").is_err());
+        assert!(open_pr(&runner, Path::new("/repo"), "work", OWNER, REPO).is_err());
     }
 
     #[test]
@@ -825,13 +1042,33 @@ mod tests {
             // And the block says unknown, never fine.
             let context = PrContext::Open(status);
             let said = headline(&context);
-            let rows = rows(&context);
+            let block = rows(&context);
             assert!(!said.contains("fine"), "{what}: {said}");
             assert!(
-                rows.iter().all(|row| !row.text.contains("fine")),
-                "{what}: {rows:?}"
+                block.iter().all(|row| !row.text.contains("fine")),
+                "{what}: {block:?}"
             );
         }
+        // An absent `missing` list is an incomplete document: unreadable,
+        // never "nothing missing" beside a fresh verdict (review round 1,
+        // blocking). The spec keeps every field present.
+        let mut value: serde_json::Value =
+            serde_json::from_str(&record_json("fresh", r#""fine""#, "proven", "green", "[]"))
+                .unwrap();
+        value.as_object_mut().unwrap().remove("missing");
+        let runner = FakeRunner::new().answering("gh", 0, PR_JSON, "").answering(
+            "sykli",
+            0,
+            &value.to_string(),
+            "",
+        );
+        let PrContext::Open(status) = open_context(&runner) else {
+            panic!("composes");
+        };
+        assert!(
+            matches!(status.status, StatusRead::Unknown(_)),
+            "an absent missing list is unknown, never an empty one"
+        );
         // sykli failing or absent is unknown too.
         let runner = FakeRunner::new().answering("gh", 0, PR_JSON, "").answering(
             "sykli",
@@ -1046,33 +1283,73 @@ mod tests {
     }
 
     #[test]
-    fn the_github_remote_gate_reads_the_config_files() {
+    fn the_github_remote_gate_reads_only_remote_sections() {
         let temp = tempfile::tempdir().unwrap();
         let git_dir = temp.path().join(".git");
         std::fs::create_dir_all(&git_dir).unwrap();
         let config = git_dir.join("config");
         // No config at all: no remote is named anywhere.
-        assert_eq!(github_remote_configured(Some(&git_dir), None), Some(false));
+        assert!(matches!(
+            github_remote(Some(&git_dir), None),
+            GitHubRemote::None
+        ));
         // A local-path remote is not a GitHub remote.
         std::fs::write(
             &config,
             "[remote \"origin\"]\n\turl = /Users/yair/projects/toimija\n",
         )
         .unwrap();
-        assert_eq!(github_remote_configured(Some(&git_dir), None), Some(false));
-        // Both GitHub spellings are named.
+        assert!(matches!(
+            github_remote(Some(&git_dir), None),
+            GitHubRemote::None
+        ));
+        // Both GitHub spellings are named, with owner and repository parsed.
         std::fs::write(
             &config,
             "[remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
         )
         .unwrap();
-        assert_eq!(github_remote_configured(Some(&git_dir), None), Some(true));
+        match github_remote(Some(&git_dir), None) {
+            GitHubRemote::Named { owner, repo } => {
+                assert_eq!(
+                    (owner.as_str(), repo.as_str()),
+                    ("false-systems", "toimija")
+                )
+            }
+            other => panic!("expected Named, got {other:?}"),
+        }
         std::fs::write(
             &config,
             "[remote \"upstream\"]\n\turl = https://github.com/false-systems/toimija\n",
         )
         .unwrap();
-        assert_eq!(github_remote_configured(Some(&git_dir), None), Some(true));
+        assert!(matches!(
+            github_remote(Some(&git_dir), None),
+            GitHubRemote::Named { .. }
+        ));
+        // A github.com url OUTSIDE a [remote] section — a submodule, an
+        // insteadOf base — does not trigger the gate (review round 1, look).
+        std::fs::write(
+            &config,
+            "[submodule \"vendor/x\"]\n\turl = https://github.com/other/x\n\
+             [url \"https://github.com/\"]\n\tinsteadOf = gh:\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            github_remote(Some(&git_dir), None),
+            GitHubRemote::None
+        ));
+        // A GitHub remote whose url names no owner/repository is unknown,
+        // not absent and not a reason to ask gh.
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = https://github.com/\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            github_remote(Some(&git_dir), None),
+            GitHubRemote::Unknown(_)
+        ));
         // A linked worktree: the shared config lives in the common dir.
         let common = temp.path().join("common");
         std::fs::create_dir_all(&common).unwrap();
@@ -1082,15 +1359,40 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&config, "[core]\n\trepositoryformatversion = 0\n").unwrap();
-        assert_eq!(
-            github_remote_configured(Some(&git_dir), Some(&common)),
-            Some(true)
-        );
-        // A config that cannot be read is not taken for remote-less: a
-        // directory where the config file should be cannot be read as one.
+        assert!(matches!(
+            github_remote(Some(&git_dir), Some(&common)),
+            GitHubRemote::Named { .. }
+        ));
+        // A config that cannot be read is unknown — and no gh read is made
+        // for it (review round 1, look): a directory where the config file
+        // should be cannot be read as one.
         let broken = temp.path().join("broken");
         std::fs::create_dir_all(broken.join("config")).unwrap();
-        assert_eq!(github_remote_configured(Some(&broken), None), None);
+        assert!(matches!(
+            github_remote(Some(&broken), None),
+            GitHubRemote::Unknown(_)
+        ));
+        // owner_repo_of parses the usual spellings and refuses the rest.
+        assert_eq!(
+            owner_repo_of("git@github.com:false-systems/toimija.git"),
+            Some(("false-systems".to_string(), "toimija".to_string()))
+        );
+        assert_eq!(
+            owner_repo_of("https://github.com/false-systems/toimija"),
+            Some(("false-systems".to_string(), "toimija".to_string()))
+        );
+        assert_eq!(
+            owner_repo_of("ssh://git@github.com/false-systems/toimija.git"),
+            Some(("false-systems".to_string(), "toimija".to_string()))
+        );
+        assert_eq!(owner_repo_of("https://github.com/"), None);
+        assert_eq!(owner_repo_of("https://example.com/a/b"), None);
+        assert_eq!(owner_repo_of("/srv/git/toimija"), None);
+        assert_eq!(
+            owner_repo_of("https://github.com/a/b/c"),
+            None,
+            "a path deeper than owner/repo names no verifiable scope"
+        );
     }
 
     #[test]
@@ -1114,6 +1416,18 @@ mod tests {
         // Detached HEAD: no branch name, nothing to ask about.
         assert_eq!(context(&runner, &worktree_at(temp.path()), None), None);
         assert!(runner.asked_of("gh").is_empty());
+        // An unreadable config says unknown WITHOUT asking gh (review
+        // round 1, look): the read whose scope cannot be verified is not
+        // made, and the absence is not assumed either.
+        let broken = temp.path().join("broken");
+        std::fs::create_dir_all(broken.join("config")).unwrap();
+        let found = for_branch(&runner, temp.path(), Some(&broken), None, "work")
+            .expect("an unreadable config says unknown");
+        assert!(matches!(found, PrContext::Unknown(_)));
+        assert!(
+            runner.asked_of("gh").is_empty(),
+            "no gh read is made when the config cannot be read"
+        );
     }
 
     fn worktree_at(root: &Path) -> Worktree {
@@ -1193,6 +1507,8 @@ mod tests {
             &crate::command::BoundedCommandRunner,
             temp.path(),
             "work",
+            OWNER,
+            REPO,
             gh.to_str().unwrap(),
         );
         let reason = answer.unwrap_err();

@@ -79,13 +79,18 @@ similar always-present keys are `null` when unknown.
 
 ## `pr` (WP-13, toimija#333)
 
-Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --limit 1
---json number,title,state,url,headRefName` read** and, where that finds an open PR, **one
-bounded `sykli status --pr N --json` read** — both through the bounded runner (10s deadline,
-1 MiB cap, kill and reap; issue #328). Toimija stays a read-only composer: it writes nothing,
-posts nothing, and parses no PR page. `gh` is asked only where the clone's config files name a
-GitHub remote (read from the files, no git process); a clone with no GitHub remote cannot have
-a PR, and no read happens there at all.
+Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --json
+number,title,state,url,headRefName,headRepositoryOwner,headRepository` read** and, where that
+finds an open PR **of this clone's own GitHub remote**, **one bounded
+`sykli status --pr N --json` read** — both through the bounded runner (10s deadline, 1 MiB
+cap, kill and reap; issue #328). Toimija stays a read-only composer: it writes nothing,
+posts nothing, and parses no PR page. `gh` is asked only where the clone's config files name
+a GitHub remote in a `[remote "..."]` section (read from the files, no git process), and only
+PRs whose head repository matches that remote are displayed — a fork's PR with the same
+branch name is silent absence, and a listed PR whose head repository gh did not name is
+unknown, never displayed. A config that cannot be read, or a GitHub remote whose url names no
+owner/repository, says unknown **without** asking `gh`: a read whose scope cannot be verified
+is not made.
 
 Adjacently tagged: `{"state": "open", "detail": {...}}` or `{"state": "unknown", "detail":
 "<reason>"}`.
@@ -128,8 +133,9 @@ tests:
 4. Identity fields that cannot be represented are said gaps (`identity_gaps`, warnings),
    never lossy strings and never silence.
 5. The `pr` block is fail-closed (WP-13): absent ≠ empty ≠ unreadable ≠ unknown. No GitHub
-   remote, a detached HEAD or no open PR is silent absence (no `pr` key); a `gh` that cannot
-   be asked or answered is `{"state": "unknown"}` — one said line, never a fabricated status;
-   a `sykli status --pr` that fails or does not validate leaves every state unknown. A verdict
-   — including `fine` — is displayed only from a record that parsed and validated as
+   remote, a detached HEAD or no open PR of this repository is silent absence (no `pr` key);
+   a `gh` that cannot be asked or answered is `{"state": "unknown"}` — one said line, never a
+   fabricated status; a `sykli status --pr` that fails or does not validate leaves every state
+   unknown — including an absent `missing` list, which the spec never emits. A verdict —
+   including `fine` — is displayed only from a record that parsed and validated as
    `sykli-status-pr.v1` (sykli-review.v1 rule 1: a parse failure is unreadable, never fine).
