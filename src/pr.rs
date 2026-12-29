@@ -437,10 +437,15 @@ fn config_scope(config: &str) -> ConfigScope {
 }
 
 /// The keyword of a `[keyword]` or `[keyword "name"]` header, up to the
-/// first space or closing bracket.
+/// first whitespace or closing bracket — git accepts any whitespace (a tab
+/// included) between the keyword and a quoted name, and a tab-separated
+/// header must not bypass the include guarantee or mis-select a remote
+/// (review round 12, look).
 fn section_keyword(section: &str) -> &str {
     let rest = section.strip_prefix('[').unwrap_or(section);
-    let end = rest.find([' ', ']']).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == ']')
+        .unwrap_or(rest.len());
     &rest[..end]
 }
 
@@ -2005,6 +2010,36 @@ mod tests {
         std::fs::write(
             &config,
             "[includeIf \"gitdir:~/work/\"]\n\tpath = /tmp/elsewhere.config\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            github_remote(Some(&git_dir), None, "work"),
+            GitHubRemote::Unknown(_)
+        ));
+        // Any whitespace separates a section keyword from its quoted name,
+        // not just a space — a tab-separated header must parse the same
+        // (review round 12, look): the branch still selects the tracked
+        // remote…
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = git@github.com:someone-else/other.git\n\
+             [Remote\t\"upstream\"]\n\turl = git@github.com:false-systems/toimija.git\n\
+             [Branch\t\"work\"]\n\tremote = upstream\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, owner, .. } => {
+                assert_eq!(name, "upstream");
+                assert_eq!(owner, "false-systems");
+            }
+            other => panic!("expected the tab-separated sections, got {other:?}"),
+        }
+        // …and a tab-separated includeIf must not bypass the unknown
+        // guarantee.
+        std::fs::write(
+            &config,
+            "[includeIf\t\"gitdir:~/work/\"]\n\tpath = /tmp/elsewhere.config\n\
              [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
         )
         .unwrap();

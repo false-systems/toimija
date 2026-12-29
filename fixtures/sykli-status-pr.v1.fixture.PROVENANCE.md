@@ -83,7 +83,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–11):
+Consumer-side read scope (review rounds 1–12):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -143,6 +143,9 @@ Consumer-side read scope (review rounds 1–11):
   scope unverifiable — unknown WITHOUT asking `gh`, because git reads the
   included file and this read does not follow includes (flagged for the
   owner: repos using includes get `PR state: unknown` rather than a block).
+  Round 12: any whitespace (a tab included) separates a section keyword
+  from its quoted name, so a tab-separated header parses the same and
+  cannot bypass the include guarantee or mis-select a remote.
 
 ## Note for the main agent
 
