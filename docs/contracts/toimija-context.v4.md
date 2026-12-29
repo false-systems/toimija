@@ -101,7 +101,11 @@ the worktree's own, then `config.worktree` where `extensions.worktreeConfig` is 
 single-valued keys taking the later file's value and a remote's FIRST url winning across
 files (git fetches from the first url), and **any** config file that cannot be read
 says unknown **without** asking `gh`: the scope is unverifiable while a file cannot be read,
-so such a read is not made. A scope remote whose host is not github.com is silent absence
+so such a read is not made. A config with an `[include]`/`[includeIf]` section is the same
+class — git reads the included file, this read does not follow includes, so the scope is
+unverifiable and the answer is unknown without asking `gh`. Section keywords are matched
+case-insensitively as git does (`[Branch "work"]` is the branch section); quoted names stay
+case-sensitive. A scope remote whose host is not github.com is silent absence
 (observed not GitHub); a GitHub url that names no owner/repository is unknown — the scope
 cannot be verified, so nothing is asked and nothing is displayed. Raw remote urls and
 configured remote values are never

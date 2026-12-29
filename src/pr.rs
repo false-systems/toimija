@@ -241,6 +241,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
     let mut branch_remotes: Vec<(String, String)> = Vec::new();
     let mut unreadable: Option<String> = None;
     let mut worktree_config = false;
+    let mut has_include = false;
     // Git reads the common config first, then the worktree's own — and, only
     // when extensions.worktreeConfig is set, config.worktree from the
     // worktree's own git dir, whose values override the earlier files for
@@ -253,6 +254,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
             Ok(text) => {
                 let parsed = config_scope(&text);
                 worktree_config |= parsed.worktree_config;
+                has_include |= parsed.has_include;
                 push_first_wins(&mut remotes, parsed.remotes);
                 upsert_all(&mut branch_remotes, parsed.branch_remotes);
             }
@@ -274,6 +276,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
                 match std::fs::read_to_string(&path) {
                     Ok(text) => {
                         let parsed = config_scope(&text);
+                        has_include |= parsed.has_include;
                         push_first_wins(&mut remotes, parsed.remotes);
                         upsert_all(&mut branch_remotes, parsed.branch_remotes);
                     }
@@ -301,6 +304,17 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
     // not made at all (review round 8, blocking).
     if let Some(why) = unreadable {
         return GitHubRemote::Unknown(why);
+    }
+    // A config that includes other files names settings this read does not
+    // see: git reads the included file (conditionally, for includeIf), so
+    // the scope cannot be verified while one is present — unknown WITHOUT
+    // asking `gh` (review round 11, class sweep of the round-8 rule; the
+    // included path is never echoed).
+    if has_include {
+        return GitHubRemote::Unknown(
+            "the config includes other files, which this read does not follow: the scope cannot be verified"
+                .to_string(),
+        );
     }
     // The scope every read is verified against: the remote the branch
     // tracks, else origin, else the first remote — the same resolution gh
@@ -355,6 +369,9 @@ struct ConfigScope {
     /// Whether the text sets extensions.worktreeConfig, which makes git read
     /// config.worktree from the worktree's own git dir after these files.
     worktree_config: bool,
+    /// Whether the text has an `[include]`/`[includeIf]` section — git reads
+    /// the included file, this read does not, so the scope is unverifiable.
+    has_include: bool,
 }
 
 fn config_scope(config: &str) -> ConfigScope {
@@ -362,6 +379,7 @@ fn config_scope(config: &str) -> ConfigScope {
         remotes: Vec::new(),
         branch_remotes: Vec::new(),
         worktree_config: false,
+        has_include: false,
     };
     let mut section = String::new();
     for line in config.lines() {
@@ -384,21 +402,20 @@ fn config_scope(config: &str) -> ConfigScope {
             Some((key, value)) => (key.trim(), config_value(value)),
             None => (line, "true".to_string()),
         };
-        let section_name = |prefix: &str| {
-            section
-                .strip_prefix(prefix)
-                .and_then(|rest| rest.strip_suffix("\"]"))
-        };
         // The section is a single value, so at most one of these matches.
-        if let Some(name) = section_name("[remote \"")
-            && key.eq_ignore_ascii_case("url")
-        {
-            scope.remotes.push((name.to_string(), value));
-        } else if let Some(name) = section_name("[branch \"")
-            && key.eq_ignore_ascii_case("remote")
-        {
-            scope.branch_remotes.push((name.to_string(), value));
-        } else if section.eq_ignore_ascii_case("[extensions]")
+        // Section KEYWORDS are case-insensitive in git — `[Branch "work"]`
+        // is the branch section — while the quoted name is not (review
+        // round 11, look).
+        let keyword = section_keyword(&section);
+        if keyword.eq_ignore_ascii_case("remote") && key.eq_ignore_ascii_case("url") {
+            if let Some(name) = section_subsection(&section) {
+                scope.remotes.push((name.to_string(), value));
+            }
+        } else if keyword.eq_ignore_ascii_case("branch") && key.eq_ignore_ascii_case("remote") {
+            if let Some(name) = section_subsection(&section) {
+                scope.branch_remotes.push((name.to_string(), value));
+            }
+        } else if keyword.eq_ignore_ascii_case("extensions")
             && key.eq_ignore_ascii_case("worktreeConfig")
             && matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -406,9 +423,33 @@ fn config_scope(config: &str) -> ConfigScope {
             )
         {
             scope.worktree_config = true;
+        } else if keyword.eq_ignore_ascii_case("include")
+            || keyword.eq_ignore_ascii_case("includeif")
+        {
+            // Git reads the included file (conditionally, for includeIf);
+            // this read does not follow includes, so the scope cannot be
+            // verified while one is present (review round 11, class sweep
+            // of the round-8 unreadable-config rule).
+            scope.has_include = true;
         }
     }
     scope
+}
+
+/// The keyword of a `[keyword]` or `[keyword "name"]` header, up to the
+/// first space or closing bracket.
+fn section_keyword(section: &str) -> &str {
+    let rest = section.strip_prefix('[').unwrap_or(section);
+    let end = rest.find([' ', ']']).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// The quoted name of a `[keyword "name"]` header; the name itself is
+/// case-sensitive in git.
+fn section_subsection(section: &str) -> Option<&str> {
+    let start = section.find('"')? + 1;
+    let end = section.rfind('"')?;
+    (end > start).then(|| &section[start..end])
 }
 
 /// The value of a config line as git reads it: an inline comment (`#` or
@@ -1928,6 +1969,49 @@ mod tests {
             }
             other => panic!("expected the concatenated value, got {other:?}"),
         }
+        // Section keywords are case-insensitive in git — `[Branch "work"]`
+        // is the branch section, `[Remote "upstream"]` a remote — while the
+        // quoted names stay case-sensitive (review round 11, look).
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = git@github.com:someone-else/other.git\n\
+             [Remote \"upstream\"]\n\turl = git@github.com:false-systems/toimija.git\n\
+             [Branch \"work\"]\n\tremote = upstream\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, owner, .. } => {
+                assert_eq!(name, "upstream");
+                assert_eq!(owner, "false-systems");
+            }
+            other => panic!("expected the case-insensitive sections, got {other:?}"),
+        }
+        // An include section names a config file this read does not follow:
+        // the scope is unverifiable, unknown WITHOUT asking gh (review
+        // round 11, class sweep of the unreadable-config rule).
+        std::fs::write(
+            &config,
+            "[include]\n\tpath = /tmp/elsewhere.config\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Unknown(why) => {
+                assert!(!why.contains("/tmp/elsewhere.config"), "path echoed: {why}")
+            }
+            other => panic!("expected unknown for the include, got {other:?}"),
+        }
+        // An includeIf section is the same class, whatever its condition.
+        std::fs::write(
+            &config,
+            "[includeIf \"gitdir:~/work/\"]\n\tpath = /tmp/elsewhere.config\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            github_remote(Some(&git_dir), None, "work"),
+            GitHubRemote::Unknown(_)
+        ));
     }
 
     #[test]

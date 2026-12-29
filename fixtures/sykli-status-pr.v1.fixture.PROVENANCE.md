@@ -83,7 +83,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–10):
+Consumer-side read scope (review rounds 1–11):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -137,7 +137,12 @@ Consumer-side read scope (review rounds 1–10):
   comment lines add no settings. Round 10 extends this: section headers may
   carry trailing comments (`[extensions] # note`), and quoted value segments
   concatenate with unquoted parts (`"…/widget"-private.git` is one value),
-  with leading/trailing whitespace outside quotes discarded.
+  with leading/trailing whitespace outside quotes discarded. Round 11:
+  section keywords are matched case-insensitively as git does
+  (`[Branch "work"]`), and an `[include]`/`[includeIf]` section makes the
+  scope unverifiable — unknown WITHOUT asking `gh`, because git reads the
+  included file and this read does not follow includes (flagged for the
+  owner: repos using includes get `PR state: unknown` rather than a block).
 
 ## Note for the main agent
 
