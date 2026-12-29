@@ -286,7 +286,8 @@ session visible:
 `toimija sessions --outside-repos` lists these sessions. `toimija intent`
 finds its session there even after the agent moves into a repository.
 `toimija sessions` in a repository lists such a session too when its declared
-scope names that repository or one of its worktrees, so the agent should
+scope names that repository or one of its worktrees — a catch-all that would
+swallow sibling repositories names nothing, as below — so the agent should
 declare its scope.
 
 ### After installing a new version
@@ -804,13 +805,21 @@ worktrees by branch, then the sessions `run` opened outside any repository
 whose declared scope names this repository or one of its worktrees (a scope
 path at, inside or around one, so a session scoped to a parent folder names
 every worktree under it; `/a/b` is not around `/a/bc`; a relative path is
-taken from the session's folder).
+taken from the session's folder). A catch-all entry — one that resolves to
+the folder the session works in or to a folder above it, such as `.` — is
+bounded (W-8, ratified 2026-12-29 after the session-overlap incident): it may
+not reach above the repository the session works in, and it may not name a
+folder that directly holds sibling repositories — a workspace folder, with or
+without an accidental empty `.git` there. A refused catch-all names nothing,
+and the listing says so in the warnings, never silently.
 The other worktrees are named by the files in the clone's common git dir, and
 each one's branch is read from its `HEAD` file: no git process. The listing
 groups them as LIVE and STALE, then prints warnings where sessions overlap,
 across all of them: the same branch, the same worktree, scopes that
 intersect (each path taken from the folder its session works in, so
-`src/lib.rs` in two worktrees is two places), an unknown intent. The warnings describe. They are not locks or
+`src/lib.rs` in two worktrees is two places; a warning names the resolved
+places that actually conflict, not the spellings each session declared), an
+unknown intent, and a refused catch-all. The warnings describe. They are not locks or
 assignments, and `sessions` never signals or stops an agent; only `run`
 signals its own agent, when `run` itself is told to stop.
 

@@ -1274,3 +1274,72 @@ fn the_sessions_schema_field_rides_the_default_off_env_shadow() {
     let other: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(other.get("schema").is_none(), "{other}");
 }
+
+/// W-8 (ratified 2026-12-29, the session-overlap incident): a catch-all `.`
+/// scope entry must not swallow sibling repositories. A session working in a
+/// workspace folder — one that holds sibling repositories and an accidental
+/// empty `.git`, so the folder looks like a repository — declares `.`: the
+/// entry names nothing, no sibling repository lists the session, and the
+/// listings that do see the session say the catch-all names nothing.
+#[test]
+fn a_catch_all_scope_names_no_sibling_repository() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let ws = root.join("ws");
+    // The accidental empty git repo at the workspace root, as `git init`
+    // leaves it.
+    fs::create_dir_all(&ws).unwrap();
+    init_git_repo(&ws);
+    // Sibling repositories.
+    let habitat = ws.join("habitat");
+    let toimija = ws.join("toimija");
+    fs::create_dir_all(&habitat).unwrap();
+    fs::create_dir_all(&toimija).unwrap();
+    init_git_repo(&habitat);
+    init_git_repo(&toimija);
+    let state = root.join("state");
+    // The incident session: works in the workspace folder, declares `.`.
+    write_marker(
+        &state,
+        "100-1",
+        &marker_in("100-1", "claude", &ws, "a sweep", &["."]),
+    );
+
+    // No sibling repository lists it: the catch-all names nothing.
+    for repo in [&habitat, &toimija] {
+        let value = sessions_json_with(repo, &state);
+        assert!(elsewhere(&value).is_empty(), "{value:#}");
+    }
+    // The workspace folder's own listing — which the accidental empty `.git`
+    // makes look like a repository — still sees the session (its folder is
+    // that folder), and says the catch-all names nothing.
+    let value = sessions_json_with(&ws, &state);
+    assert_eq!(
+        elsewhere(&value),
+        [("100-1".into(), "scope".into(), None)],
+        "{value:#}"
+    );
+    let warnings = value["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w["message"].as_str().unwrap().contains("names nothing")),
+        "{value:#}"
+    );
+    // A genuine scope entry still names its repository, and only it.
+    let habitat_abs = habitat.display().to_string();
+    write_marker(
+        &state,
+        "100-2",
+        &marker_in("100-2", "pi", &ws, "habitat only", &[&habitat_abs]),
+    );
+    let value = sessions_json_with(&habitat, &state);
+    assert_eq!(
+        elsewhere(&value),
+        [("100-2".into(), "scope".into(), None)],
+        "{value:#}"
+    );
+}

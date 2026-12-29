@@ -206,7 +206,9 @@ pub struct SessionsReport {
 /// that holds one, or lies above one, is in use, and so is every worktree
 /// inside a folder a declared scope names. `unknown` says why some cannot
 /// be known: a marker that cannot be read, in any worktree or outside any
-/// repository, could name any of them.
+/// repository, could name any of them. A catch-all scope entry that the W-8
+/// bound refuses ([`catch_all_rejection`]) names nothing: a session scoped
+/// to a folder that directly holds sibling repositories holds none of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Held {
     /// The folders sessions work in and the paths their scopes name: each
@@ -214,7 +216,7 @@ pub struct Held {
     pub paths: Vec<PathBuf>,
     /// The paths declared scopes name: each also holds every folder inside
     /// it. A session scoped to a parent folder holds every worktree under
-    /// it, as ohjaa counts a scope.
+    /// it, as ohjaa counts a scope — unless the W-8 bound refuses the entry.
     pub scopes: Vec<PathBuf>,
     pub unknown: Option<String>,
 }
@@ -476,7 +478,8 @@ pub fn clone_report(
 
 /// The folders a session uses or names: the working copy its marker is in,
 /// the folder its marker says it works in, and each declared scope path,
-/// resolved from where it works ([`resolve_scope`]).
+/// resolved from where it works ([`resolve_scope`]) — a catch-all the W-8
+/// bound refuses names nothing and is left out here, said in the warnings.
 fn used_by(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
     let worktree = view.marker.worktree.trim();
     let said = (!worktree.is_empty()).then(|| canonical(Path::new(worktree)));
@@ -488,7 +491,8 @@ fn used_by(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// The places a session's declared scope names, each resolved from where it
-/// works ([`resolve_scope`]).
+/// works ([`resolve_scope`]); a catch-all the W-8 bound refuses names nothing
+/// and is not among them.
 fn scoped(view: &SessionView) -> impl Iterator<Item = PathBuf> + '_ {
     let base = base_of(view);
     view.marker
@@ -506,12 +510,62 @@ fn base_of(view: &SessionView) -> Option<PathBuf> {
         .or_else(|| (!worktree.is_empty()).then(|| PathBuf::from(worktree)))
 }
 
-/// A declared scope path as a place on disk, exactly as declared: `~` from
-/// HOME, a relative one taken from `base`, then [`canonical`]. `None` for a
-/// relative path with no base, or a blank one.
+/// How a declared scope entry resolves for a session working in `base` (W-8,
+/// ratified 2026-12-29 after the session-overlap incident of that day).
+enum ScopeResolution {
+    /// A place on disk.
+    Place(PathBuf),
+    /// Names nothing for an ordinary reason: a blank entry, or a relative
+    /// one with no base to take it from.
+    None,
+    /// A catch-all the W-8 bound refuses: it names nothing, and the reason
+    /// is said in the listing's warnings, never silent.
+    Refused(String),
+}
+
+/// One declared scope entry as a place on disk, or the reason it names
+/// nothing. The W-8 bound ([`catch_all_rejection`]) applies to catch-all
+/// entries — ones that resolve to the folder the session works in or to a
+/// folder above it.
+fn resolve_entry(scope: &str, base: Option<&Path>) -> ScopeResolution {
+    let Some(place) = declared_place(scope, base) else {
+        return ScopeResolution::None;
+    };
+    // The bound needs the declaring folder; with none, the entry stands as
+    // resolved (an absolute path, since a relative one found no base).
+    let Some(base) = base.map(canonical) else {
+        return ScopeResolution::Place(place);
+    };
+    if base.starts_with(&place)
+        && let Some(reason) = catch_all_rejection(&base, &place)
+    {
+        debug!(
+            event = "toimija.session.scope_catch_all_refused",
+            scope = %scope,
+            reason = %reason
+        );
+        return ScopeResolution::Refused(reason);
+    }
+    ScopeResolution::Place(place)
+}
+
+/// A declared scope path as a place on disk (W-8): `~` from HOME, a relative
+/// one taken from `base`, then [`canonical`], and the W-8 bound on catch-all
+/// entries ([`catch_all_rejection`]). `None` when the entry names nothing: a
+/// blank one, a relative one with no base, or a catch-all the bound refuses —
+/// each said in the listing's warnings, never silent.
 pub(crate) fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
-    // Spaces at either end may be part of a folder's name: only a blank
-    // path names nothing.
+    match resolve_entry(scope, base) {
+        ScopeResolution::Place(place) => Some(place),
+        ScopeResolution::None | ScopeResolution::Refused(_) => None,
+    }
+}
+
+/// The declared path as a place on disk before the W-8 bound: `~` from HOME,
+/// a relative one taken from `base`, then [`canonical`]. `None` for a blank
+/// entry or a relative one with no base. Spaces at either end may be part of
+/// a folder's name: only a blank path names nothing.
+fn declared_place(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
     if scope.trim().is_empty() {
         return None;
     }
@@ -528,6 +582,73 @@ pub(crate) fn resolve_scope(scope: &str, base: Option<&Path>) -> Option<PathBuf>
         base?.join(path)
     };
     Some(canonical(&path))
+}
+
+/// The W-8 bound on a catch-all scope entry, ratified 2026-12-29 after the
+/// session-overlap incident: a catch-all — an entry that resolves to the
+/// folder the session works in or to a folder above it — must not swallow
+/// sibling repositories. It names nothing, and the reason is said, when
+///
+/// 1. it reaches above the repository the session works in: the nearest
+///    folder at or above the base holding a `.git` entry exists and lies
+///    strictly inside the resolved place; or
+/// 2. the resolved place directly holds a git repository — a direct child
+///    with a `.git` entry, file or directory. A folder that holds sibling
+///    repositories is a workspace, not a workplace: in the incident the
+///    accidental empty `.git` at the workspace root let `.` resolve to the
+///    folder holding every repository, so the overlap warning named them
+///    all. An empty `.git` changes nothing here — the bound looks at what
+///    the place holds, not at whether the place looks like a repository.
+///
+/// A place that cannot be read is refused too, fail-closed: it cannot be
+/// proven to hold no sibling repository. Both sides are canonical, and the
+/// caller has checked that `base.starts_with(place)`. File reads only; no
+/// git process. Bound, stated honestly: clause 2 looks at direct children
+/// only, so a place holding repositories only deeper down is not caught.
+fn catch_all_rejection(base: &Path, place: &Path) -> Option<String> {
+    // 1. Above the declaring repository.
+    if let Some(repo) = declaring_repository(base)
+        && repo != place
+        && repo.starts_with(place)
+    {
+        return Some(format!(
+            "the catch-all reaches above the repository the session works in: {} lies above {}",
+            crate::path_codec::display(place),
+            crate::path_codec::display(&repo)
+        ));
+    }
+    // 2. The place directly holds a sibling repository — or cannot be read
+    //    to prove it does not.
+    match fs::read_dir(place) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if fs::symlink_metadata(child.join(".git")).is_ok() {
+                    return Some(format!(
+                        "the catch-all names a folder that directly holds a sibling repository: \
+                         {} holds {}",
+                        crate::path_codec::display(place),
+                        crate::path_codec::display(&child)
+                    ));
+                }
+            }
+            None
+        }
+        Err(_) => Some(format!(
+            "the catch-all's folder {} cannot be read, so it cannot be proven to hold no \
+             sibling repository",
+            crate::path_codec::display(place)
+        )),
+    }
+}
+
+/// The repository a session working in `base` declares its catch-alls in:
+/// the nearest folder at or above `base` holding a `.git` entry, file or
+/// directory. File reads only; no git process. `None` outside any repository.
+fn declaring_repository(base: &Path) -> Option<PathBuf> {
+    base.ancestors()
+        .find(|dir| fs::symlink_metadata(dir.join(".git")).is_ok())
+        .map(Path::to_path_buf)
 }
 
 /// The path with symlinks and `..` resolved as the file system would: each
@@ -976,7 +1097,10 @@ fn classify_kill_probe(result: std::io::Result<CommandOutput>) -> PidCheck {
 /// sessions on the same branch"), never an instruction ("codex should stop"). A
 /// prescriptive warning would be one step from assignment, the line Toimija does
 /// not cross: it coordinates visibility, not decisions. The human reads these and
-/// decides; Toimija only makes the situation visible.
+/// decides; Toimija only makes the situation visible. Alongside the overlaps, a
+/// declared catch-all scope entry that the W-8 bound refuses
+/// ([`catch_all_rejection`]) is said here — it names nothing, and silence would
+/// read as absence.
 fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
     let live: Vec<&SessionView> = sessions
         .iter()
@@ -1055,6 +1179,25 @@ fn overlap_warnings(sessions: &[SessionView]) -> Vec<Warning> {
         }
     }
 
+    // W-8: a declared catch-all the bound refuses names nothing — said here,
+    // never silent, and never compared as written.
+    for view in &live {
+        let base = base_of(view);
+        for scope in &view.marker.scope {
+            if let ScopeResolution::Refused(reason) = resolve_entry(scope, base.as_deref()) {
+                warnings.push(Warning {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "{} declares catch-all scope {:?}: {} — it names nothing",
+                        session_label(view),
+                        scope,
+                        reason
+                    ),
+                });
+            }
+        }
+    }
+
     // The same agent program live in more than one session.
     for (agent, group) in group_live_by(&live, |view| Some(view.agent_label().to_string())) {
         if group.len() >= 2 {
@@ -1106,55 +1249,54 @@ fn group_live_by<'a>(
     groups
 }
 
-/// Declared-scope pairs that intersect, as readable strings in the words each
-/// session declared: one place as itself (or `a = b` where the two spell it
-/// differently), nested places as "broad ⊃ narrow". Each path is first taken
-/// to where its session works ([`resolve_scope`]), so the same relative path
-/// in two worktrees is two places, and a relative and an absolute path to one
-/// file are one; a relative path with nowhere to take it from is compared as
-/// written. `Path::starts_with` makes the match component-aware — `src`
-/// overlaps `src/lib.rs` but not `src2`. Order-stable and de-duplicated.
+/// Declared-scope pairs that intersect, as the actual places on disk they
+/// resolve to (W-8): one place named once, nested places as "broad ⊃ narrow".
+/// Each path is taken from where its session works ([`resolve_scope`]), so
+/// the same relative path in two worktrees is two places, and a relative and
+/// an absolute path to one file are one — named as that one place, not as the
+/// two spellings, so a warning never names a catch-all's reach instead of the
+/// place that actually conflicts. An entry that names nothing — blank, a
+/// relative path with no base, or a catch-all the W-8 bound refuses — is left
+/// out of the comparison and said in the listing's warnings, never compared
+/// as written (a refused `.` compared as written would pair with any other
+/// `.`). Paths are rendered escaped ([`crate::path_codec::display`]), so a
+/// hand-written marker cannot forge a warning line. `Path::starts_with` makes
+/// the match component-aware — `src` overlaps `src/lib.rs` but not `src2`.
+/// Order-stable and de-duplicated.
 fn overlapping_scopes(first: &SessionView, second: &SessionView) -> Vec<String> {
-    let places = |view: &SessionView| -> Vec<(String, PathBuf)> {
+    let places = |view: &SessionView| -> Vec<PathBuf> {
         let base = base_of(view);
         view.marker
             .scope
             .iter()
-            .map(|scope| {
-                let said = normalize_scope(scope);
-                let place =
-                    resolve_scope(scope, base.as_deref()).unwrap_or_else(|| PathBuf::from(&said));
-                (said, place)
+            .filter_map(|scope| match resolve_entry(scope, base.as_deref()) {
+                ScopeResolution::Place(place) => Some(place),
+                ScopeResolution::None | ScopeResolution::Refused(_) => None,
             })
             .collect()
     };
     let mut shared = std::collections::BTreeSet::new();
-    for (na, pa) in places(first) {
-        for (nb, pb) in places(second) {
+    for pa in places(first) {
+        for pb in places(second) {
             if pa == pb {
-                shared.insert(if na == nb {
-                    na.clone()
-                } else {
-                    format!("{na} = {nb}")
-                });
+                shared.insert(crate::path_codec::display(&pa));
             } else if pa.starts_with(&pb) {
-                // `a` is the deeper path; `b` is the broader one.
-                shared.insert(format!("{nb} ⊃ {na}"));
+                // `pa` is the deeper path; `pb` is the broader one.
+                shared.insert(format!(
+                    "{} ⊃ {}",
+                    crate::path_codec::display(&pb),
+                    crate::path_codec::display(&pa)
+                ));
             } else if pb.starts_with(&pa) {
-                shared.insert(format!("{na} ⊃ {nb}"));
+                shared.insert(format!(
+                    "{} ⊃ {}",
+                    crate::path_codec::display(&pa),
+                    crate::path_codec::display(&pb)
+                ));
             }
         }
     }
     shared.into_iter().collect()
-}
-
-/// Light scope normalization for showing a declared path: trim, drop a
-/// leading `./` and any trailing slash.
-fn normalize_scope(path: &str) -> String {
-    path.trim()
-        .trim_start_matches("./")
-        .trim_end_matches('/')
-        .to_string()
 }
 
 /// "agent (id)" — how a session is named inside a warning message.
@@ -1846,9 +1988,11 @@ mod tests {
             ),
         ];
         let warnings = overlap_warnings(&views);
+        // W-8: the warning names the actual place, resolved — not the
+        // spelling each session declared.
         assert!(has_message(
             &warnings,
-            "declare overlapping scope: src/b.rs"
+            "declare overlapping scope: /repo/src/b.rs"
         ));
     }
 
@@ -1877,7 +2021,7 @@ mod tests {
         let warnings = overlap_warnings(&views);
         assert!(has_message(
             &warnings,
-            "overlapping scope: src ⊃ src/lib.rs"
+            "overlapping scope: /repo/src ⊃ /repo/src/lib.rs"
         ));
     }
 
@@ -2160,17 +2304,15 @@ mod tests {
         assert!(
             has_message(
                 &warnings,
-                "declare overlapping scope: /w/a/src ⊃ src/lib.rs"
+                "declare overlapping scope: /w/a/src ⊃ /w/a/src/lib.rs"
             ),
             "{warnings:?}"
         );
         b.marker.scope = vec!["/w/a/src/lib.rs".to_string()];
         let warnings = overlap_warnings(&[a, b]);
+        // One place, two spellings: named once, resolved (W-8).
         assert!(
-            has_message(
-                &warnings,
-                "declare overlapping scope: src/lib.rs = /w/a/src/lib.rs"
-            ),
+            has_message(&warnings, "declare overlapping scope: /w/a/src/lib.rs"),
             "{warnings:?}"
         );
     }
@@ -2337,5 +2479,319 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The incident shape of 2026-12-29 (W-8, ratified): a workspace folder
+    /// that holds sibling repositories and an accidental empty `.git` — so the
+    /// folder looks like a repository — and a session working in it that
+    /// declares the catch-all `.`.
+    fn incident_workspace() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = canonical(temp.path()).join("ws");
+        // The accidental empty git repo at the workspace root: a `.git`
+        // directory with an unborn HEAD and no refs, as `git init` leaves it.
+        fs::create_dir_all(ws.join(".git/refs/heads")).unwrap();
+        fs::write(ws.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        // Sibling repositories, each a real-looking clone.
+        for repo in ["habitat", "toimija"] {
+            fs::create_dir_all(ws.join(repo).join(".git/refs/heads")).unwrap();
+            fs::write(ws.join(repo).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        fs::create_dir_all(ws.join("toimija/src")).unwrap();
+        (temp, ws)
+    }
+
+    /// W-8: a catch-all `.` entry must not swallow sibling repositories. The
+    /// accidental empty `.git` at the workspace root must not make the folder
+    /// a legitimate catch-all target: the entry names nothing, holds no
+    /// sibling, and produces no overlap warning — and the refusal is said,
+    /// never silent.
+    #[test]
+    fn a_catch_all_scope_does_not_swallow_sibling_repositories() {
+        let (_temp, ws) = incident_workspace();
+        // The catch-all names nothing, however spelled.
+        assert_eq!(resolve_scope(".", Some(&ws)), None);
+        assert_eq!(resolve_scope("./", Some(&ws)), None);
+
+        // A session in the workspace folder declaring `.` holds no sibling.
+        let mut catchall = view(
+            "9-9",
+            "claude",
+            "main",
+            Liveness::Active,
+            Some("sweep"),
+            &["."],
+        );
+        catchall.marker.worktree = ws.display().to_string();
+        let mut held = Held::default();
+        held.note(&catchall);
+        assert!(!held.holds(&ws.join("toimija")), "{held:?}");
+        assert!(!held.holds(&ws.join("habitat")), "{held:?}");
+
+        // No overlap warning from the pair — and the refused catch-all is
+        // said in the warnings, never silent.
+        let mut child = view(
+            "1-1",
+            "vibe",
+            "feat/x",
+            Liveness::Active,
+            Some("fix"),
+            &["src/sessions.rs"],
+        );
+        child.marker.worktree = ws.join("toimija").display().to_string();
+        let warnings = overlap_warnings(&[catchall.clone(), child]);
+        assert!(!has_message(&warnings, "overlapping scope"), "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.message.contains("claude (9-9)") && w.message.contains("names nothing")),
+            "{warnings:?}"
+        );
+
+        // The same session genuinely naming one sibling still names it, and
+        // only it.
+        let mut named = catchall.clone();
+        named.marker.scope = vec![ws.join("habitat").display().to_string()];
+        let mut held = Held::default();
+        held.note(&named);
+        assert!(held.holds(&ws.join("habitat")), "{held:?}");
+        assert!(!held.holds(&ws.join("toimija")), "{held:?}");
+    }
+
+    /// W-8 at the listing level: a session outside any repository whose only
+    /// scope entry is a refused catch-all names no repository; the workspace
+    /// folder's own listing still sees the session (it works there) and says
+    /// the catch-all names nothing; a genuine entry still names its repository.
+    #[test]
+    fn a_refused_catch_all_names_no_repository_in_the_listing() {
+        let (_temp, ws) = incident_workspace();
+        let mut catchall = view(
+            "9-9",
+            "claude",
+            "main",
+            Liveness::Active,
+            Some("sweep"),
+            &["."],
+        );
+        catchall.marker.worktree = ws.display().to_string();
+        let outside = |view: SessionView| {
+            Outside::Read(Box::new(SessionsReport {
+                sessions: vec![view],
+                warnings: Vec::new(),
+                coverage: Coverage::available("test"),
+                finished_worktrees: Vec::new(),
+                elsewhere: Vec::new(),
+                by_work: false,
+                held: Held::default(),
+                finished_partial: false,
+            }))
+        };
+        // Asked from a sibling repository: the catch-all names nothing there.
+        let report = clone_report(
+            &crate::command::ProcessCommandRunner,
+            &ws.join("toimija"),
+            Some(&ws.join("toimija/.git")),
+            &outside(catchall.clone()),
+        )
+        .unwrap();
+        assert!(
+            report
+                .elsewhere
+                .iter()
+                .all(|other| other.view.marker.id != "9-9"),
+            "{report:?}"
+        );
+        // Asked from the workspace folder itself — which the accidental empty
+        // `.git` makes look like a repository — the session is seen (its
+        // folder is that folder), and its refused catch-all is said.
+        let report = clone_report(
+            &crate::command::ProcessCommandRunner,
+            &ws,
+            Some(&ws.join(".git")),
+            &outside(catchall.clone()),
+        )
+        .unwrap();
+        assert!(
+            report
+                .elsewhere
+                .iter()
+                .any(|other| other.view.marker.id == "9-9"),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("names nothing")),
+            "{report:?}"
+        );
+        // A genuine scope entry still names its repository.
+        let mut named = catchall.clone();
+        named.marker.scope = vec![ws.join("habitat").display().to_string()];
+        let report = clone_report(
+            &crate::command::ProcessCommandRunner,
+            &ws.join("habitat"),
+            Some(&ws.join("habitat/.git")),
+            &outside(named),
+        )
+        .unwrap();
+        assert!(
+            report
+                .elsewhere
+                .iter()
+                .any(|other| other.view.marker.id == "9-9" && other.found == Found::Scope),
+            "{report:?}"
+        );
+    }
+
+    /// W-8: a catch-all within the one repository the session works in still
+    /// names it — at the root, in a subfolder, and one level up — and two
+    /// sessions in that repository still overlap, with the warning naming the
+    /// actual places.
+    #[test]
+    fn a_catch_all_within_one_repository_still_names_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = canonical(temp.path()).join("repo");
+        fs::create_dir_all(repo.join(".git/refs/heads")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let sub = repo.join("src");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(resolve_scope(".", Some(&repo)), Some(repo.clone()));
+        assert_eq!(resolve_scope(".", Some(&sub)), Some(sub.clone()));
+        assert_eq!(resolve_scope("..", Some(&sub)), Some(repo.clone()));
+
+        let mut a = view(
+            "1-1",
+            "claude",
+            "feat/x",
+            Liveness::Active,
+            Some("a"),
+            &["."],
+        );
+        a.marker.worktree = repo.display().to_string();
+        let mut b = view(
+            "2-2",
+            "codex",
+            "feat/y",
+            Liveness::Active,
+            Some("b"),
+            &["src/lib.rs"],
+        );
+        b.marker.worktree = repo.display().to_string();
+        let warnings = overlap_warnings(&[a, b]);
+        let expected = format!(
+            "{} ⊃ {}",
+            crate::path_codec::display(&repo),
+            crate::path_codec::display(&repo.join("src/lib.rs"))
+        );
+        assert!(has_message(&warnings, &expected), "{warnings:?}");
+    }
+
+    /// W-8: a catch-all may not reach above the repository the session works
+    /// in; the refusal is said, never silent.
+    #[test]
+    fn a_catch_all_may_not_reach_above_the_declaring_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        let repo = root.join("group/repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let deep = repo.join("src/deep");
+        fs::create_dir_all(&deep).unwrap();
+        // Within the repository: allowed.
+        assert_eq!(resolve_scope("..", Some(&deep)), Some(repo.join("src")));
+        assert_eq!(resolve_scope("../..", Some(&deep)), Some(repo.clone()));
+        // Above it: refused — four levels up lands on the temp root, whose
+        // only child holds no `.git`, so it is the reach above the repository
+        // that refuses this one.
+        assert_eq!(resolve_scope("../../../..", Some(&deep)), None);
+        // Three levels up lands on `group`, which directly holds the
+        // repository: refused too.
+        assert_eq!(resolve_scope("../../..", Some(&deep)), None);
+
+        let mut v = view(
+            "1-1",
+            "claude",
+            "feat/x",
+            Liveness::Active,
+            Some("a"),
+            &["../../../.."],
+        );
+        v.marker.worktree = deep.display().to_string();
+        let warnings = overlap_warnings(&[v]);
+        assert!(
+            warnings.iter().any(|w| w.message.contains("names nothing")
+                && w.message.contains("above the repository")),
+            "{warnings:?}"
+        );
+    }
+
+    /// W-8, fail-closed: a catch-all whose folder cannot be read names
+    /// nothing and is said — never silently kept as written.
+    #[test]
+    fn an_unreadable_catch_all_folder_names_nothing_and_is_said() {
+        let temp = tempfile::tempdir().unwrap();
+        let gone = canonical(temp.path()).join("gone");
+        assert_eq!(resolve_scope(".", Some(&gone)), None);
+        let mut v = view(
+            "1-1",
+            "claude",
+            "feat/x",
+            Liveness::Active,
+            Some("a"),
+            &["."],
+        );
+        v.marker.worktree = gone.display().to_string();
+        let warnings = overlap_warnings(&[v]);
+        assert!(
+            warnings.iter().any(|w| w.message.contains("names nothing")),
+            "{warnings:?}"
+        );
+    }
+
+    /// W-8 (b): an overlap warning names the actual conflicting places — the
+    /// resolved paths — not the spellings each session declared.
+    #[test]
+    fn an_overlap_warning_names_the_actual_conflicting_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        let a_dir = root.join("a");
+        let b_dir = root.join("b");
+        fs::create_dir_all(a_dir.join("src")).unwrap();
+        fs::create_dir_all(&b_dir).unwrap();
+        // One place, spelled relatively by one session and absolutely by the
+        // other: the warning names the place once, resolved.
+        let mut a = view(
+            "1-1",
+            "claude",
+            "feat/x",
+            Liveness::Active,
+            Some("a"),
+            &["src/lib.rs"],
+        );
+        a.marker.worktree = a_dir.display().to_string();
+        let mut b = view(
+            "2-2",
+            "codex",
+            "feat/y",
+            Liveness::Active,
+            Some("b"),
+            &[&a_dir.join("src/lib.rs").display().to_string()],
+        );
+        b.marker.worktree = b_dir.display().to_string();
+        let warnings = overlap_warnings(&[a, b]);
+        let place = crate::path_codec::display(&a_dir.join("src/lib.rs"));
+        assert!(
+            warnings.iter().any(|w| w
+                .message
+                .contains(&format!("declare overlapping scope: {place}"))),
+            "{warnings:?}"
+        );
+        // No declared spelling leaks into the message: not "src/lib.rs"
+        // alone, and no "=" of two spellings.
+        assert!(
+            !warnings.iter().any(|w| w.message.contains(" = ")),
+            "{warnings:?}"
+        );
     }
 }
