@@ -284,7 +284,8 @@ pub struct RunArgs {
     pub budget: Option<usize>,
     /// Free-text declaration of why this session is here, shown to other
     /// sessions by `toimija sessions`. Advisory only — never an assignment.
-    #[arg(long)]
+    /// At most 4096 bytes (T-7); multiline allowed.
+    #[arg(long, value_parser = session::intent_text)]
     pub intent: Option<String>,
     /// Continue a work ID from another launch or laptop. Nested launches inherit it.
     #[arg(long, value_parser = session::parse_work_id)]
@@ -447,7 +448,9 @@ pub struct IntentArgs {
     #[arg(long)]
     pub remember_intent: bool,
     /// Free-text declaration of why this session is here, shown to other
-    /// sessions by `toimija sessions`.
+    /// sessions by `toimija sessions`. At most 4096 bytes (T-7); multiline
+    /// allowed.
+    #[arg(value_parser = session::intent_text)]
     pub text: String,
     /// What this session calls itself from now on, shown by `toimija sessions`: one short
     /// line. Its own word, checked by nothing.

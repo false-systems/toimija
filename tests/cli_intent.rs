@@ -316,3 +316,41 @@ fn intent_refuses_a_name_or_role_that_is_not_one_short_line() {
     assert!(marker["intent"].is_null(), "{marker}");
     assert!(marker.get("role").is_none(), "{marker}");
 }
+
+/// CL-02-T T-7 (proposed default ratified 2026-12-28; the owner pins the
+/// exact limit before landing): the intent is bounded at 4096 bytes,
+/// multiline allowed. Today it is unbounded free text.
+#[test]
+fn intent_is_bounded_at_4096_bytes_and_may_span_lines() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    write_marker(temp.path(), "100-1");
+    let run = |text: &str| {
+        Command::cargo_bin("toimija")
+            .unwrap()
+            .current_dir(temp.path())
+            .env_remove("TOIMIJA_WORK_ID")
+            .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
+            .env("TOIMIJA_SESSION", "100-1")
+            .args(["intent", text])
+            .assert()
+    };
+
+    // One byte over the limit: refused, said, and nothing is written.
+    let over = "x".repeat(4097);
+    run(&over)
+        .failure()
+        .stderr(predicates::str::contains("at most 4096 bytes"));
+    assert!(marker_json(temp.path(), "100-1")["intent"].is_null());
+
+    // Exactly the limit passes, and a multiline intent is kept whole.
+    let at_limit = "x".repeat(4096);
+    run(&at_limit).success();
+    assert_eq!(marker_json(temp.path(), "100-1")["intent"], at_limit);
+    let multiline = "first line\nsecond line";
+    run(multiline).success();
+    assert_eq!(marker_json(temp.path(), "100-1")["intent"], multiline);
+}
