@@ -1961,17 +1961,24 @@ fn run_intent(args: IntentArgs) -> Result<i32> {
         );
     }
     let marker = session::declare_intent(&root, &id, args.text, args.scope, args.name, args.role)?;
-    if envelope::envelopes_shadow() {
-        let common = common.expect("checked above");
-        if let Some(code) = write_intent_envelope(&common, &marker)? {
-            return Ok(code);
-        }
-    }
+    // The retention steps belong to the primary declaration, which already
+    // stands (the marker is written): they run **before** any shadow-envelope
+    // step, so a later envelope failure never rolls them back. The wiring
+    // order is the primary artifact first, then the envelope, and nothing is
+    // rolled back (review finding: a failed shadow write used to skip
+    // `--remember-intent` and the machine-wide title retention even though
+    // the session marker already recorded the declaration).
     if (args.remember_intent || session::keep_titles())
         && let Some(work) = work
         && let Err(err) = session::remember(&work, marker.intent.as_deref().unwrap_or_default())
     {
         eprintln!("toimija: work title not saved: {err:#}");
+    }
+    if envelope::envelopes_shadow() {
+        let common = common.expect("checked above");
+        if let Some(code) = write_intent_envelope(&common, &marker)? {
+            return Ok(code);
+        }
     }
     info!(event = "toimija.session.intent_declared", session = %marker.id);
     // The echo is human-facing output too: declared text is escaped

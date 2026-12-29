@@ -274,6 +274,61 @@ fn a_partial_store_refuses_the_shadow_write_and_exits_4() {
     assert_eq!(envelope_files(temp.path(), "toimija-handover.v1").len(), 1);
 }
 
+/// Review finding (look): the retention steps belong to the primary
+/// declaration, which already stands — a failed shadow write must not skip
+/// `--remember-intent` or the machine-wide title retention. The marker is
+/// written first, retention runs with it, and only then does the shadow
+/// envelope step run; its refusal (exit 4) comes after all of them.
+#[test]
+fn a_failed_shadow_write_does_not_skip_title_retention() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    write_marker(temp.path(), "100-1");
+    let state = tempfile::tempdir().unwrap();
+    let corrupt = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    let dir = envelopes_dir(temp.path(), "toimija-intent.v1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{corrupt}.json")), "not json").unwrap();
+
+    let intent = |work: &str, remember: bool| {
+        let mut command = common::toimija_command();
+        command
+            .current_dir(temp.path())
+            .env("TOIMIJA_STATE_DIR", state.path())
+            .env("TOIMIJA_SESSION", "100-1")
+            .env("TOIMIJA_WORK_ID", work)
+            .env("TOIMIJA_ENVELOPES_V1", "1")
+            .args(["intent", "why"]);
+        if remember {
+            command.arg("--remember-intent");
+        }
+        command.assert()
+    };
+    let title = |work: &str| state.path().join(".toimija/work").join(work);
+
+    // `--remember-intent`: the shadow refuses (corrupt store, exit 4) after
+    // the declaration stands — and the title is still saved.
+    let work_a = "wid.0123456789abcdef0123456789abcdef";
+    intent(work_a, true)
+        .code(4)
+        .stderr(predicate::str::contains("intent envelope not written"));
+    assert_eq!(marker_intent(temp.path(), "100-1"), "why");
+    assert_eq!(fs::read_to_string(title(work_a)).unwrap(), "why");
+
+    // The machine-wide retention (a remember-intent file in the state dir)
+    // is kept the same way, without the flag.
+    fs::create_dir_all(state.path().join(".toimija")).unwrap();
+    fs::write(state.path().join(".toimija/remember-intent"), "").unwrap();
+    let work_b = "wid.fedcba9876543210fedcba9876543210";
+    intent(work_b, false)
+        .code(4)
+        .stderr(predicate::str::contains("intent envelope not written"));
+    assert_eq!(fs::read_to_string(title(work_b)).unwrap(), "why");
+}
+
 /// Review round 2 (look): the CLI must pass digests, not raw labels, into
 /// the envelope's digest fields — a unit test that precomputes digests
 /// cannot catch the wiring passing a raw name through. Declare a name and
