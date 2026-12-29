@@ -970,7 +970,13 @@ pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     // the cache says that where no other does.
     let took: Vec<Took> = proving_receipts(&status)
         .iter()
-        .filter_map(|(_, path)| std::fs::read_to_string(path).ok())
+        .filter_map(|(_, path)| {
+            // T-6: the read-scope register allows this direct read only at
+            // a path the commit-status document names (§6.7); anything else
+            // is denied, not read.
+            crate::read_scope::named_receipt_path(&status, path).ok()
+        })
+        .filter_map(|path| std::fs::read_to_string(path).ok())
         .filter_map(|receipt| took_from(&receipt))
         .collect();
     gate.took = took

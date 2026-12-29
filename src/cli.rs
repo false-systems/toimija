@@ -7,6 +7,7 @@ use tracing::{info, info_span, warn};
 use crate::command::{CommandRunner, ProcessCommandRunner};
 use crate::config::{self, RepoConfig};
 use crate::context;
+use crate::envelope;
 use crate::error::ToimijaError;
 use crate::git;
 use crate::hook;
@@ -651,8 +652,8 @@ pub fn run(cli: Cli) -> Result<i32> {
         Command::Sessions(args) => run_sessions(args),
         Command::Graph(args) => run_graph(args),
         Command::Side(args) => run_side(args),
-        Command::Intent(args) => run_intent(args).map(|()| 0),
-        Command::Handover(args) => run_handover(args).map(|()| 0),
+        Command::Intent(args) => run_intent(args),
+        Command::Handover(args) => run_handover(args),
         Command::Handovers(args) => run_handovers(args),
         Command::Pending(args) => run_pending(args),
         Command::Hook(args) => run_hook(args),
@@ -1912,7 +1913,7 @@ fn declare_work(args: &RunArgs, work: &str) {
     }
 }
 
-fn run_intent(args: IntentArgs) -> Result<()> {
+fn run_intent(args: IntentArgs) -> Result<i32> {
     let cwd = current_dir()?;
     let runner = ProcessCommandRunner;
     // The wrapped agent's own session id, injected by `run`'s env handshake.
@@ -1929,8 +1930,25 @@ fn run_intent(args: IntentArgs) -> Result<()> {
     if args.remember_intent && work.is_none() {
         anyhow::bail!("no work ID; start with toimija run");
     }
-    let root = session_root(&runner, &cwd, &id)?;
+    let (root, common) = session_root(&runner, &cwd, &id)?;
+    // T-2/T-3 shadow (default off): the durable intent envelope lives in the
+    // clone's common git dir; outside any repository there is none, and the
+    // shadow says so before anything is written.
+    if envelope::envelopes_shadow() && common.is_none() {
+        anyhow::bail!(
+            "{} is set, but no common git dir could be resolved — the durable intent envelope \
+             (T-3) lives at <common>/.toimija/envelopes/; no intent envelope is written outside \
+             a repository",
+            envelope::ENVELOPES_ENV
+        );
+    }
     let marker = session::declare_intent(&root, &id, args.text, args.scope, args.name, args.role)?;
+    if envelope::envelopes_shadow() {
+        let common = common.expect("checked above");
+        if let Some(code) = write_intent_envelope(&common, &marker)? {
+            return Ok(code);
+        }
+    }
     if (args.remember_intent || session::keep_titles())
         && let Some(work) = work
         && let Err(err) = session::remember(&work, marker.intent.as_deref().unwrap_or_default())
@@ -1965,7 +1983,143 @@ fn run_intent(args: IntentArgs) -> Result<()> {
                 .join(", ")
         );
     }
-    Ok(())
+    Ok(0)
+}
+
+/// Write the session's durable intent envelope (T-2/T-3) under the shadow
+/// gate, after the marker is written (the envelope records the marker's
+/// post-declaration name and role). Returns `Ok(Some(code))` when the store
+/// could not be read whole — the gaps said on stderr, nothing written, and
+/// the reading's exit code (T-9/X-7: the reader exits 4 whenever coverage is
+/// not complete); `Ok(None)` when the envelope was written; `Err` when the
+/// write itself failed (said; the marker already stands, and a retry is
+/// idempotent — the store is content-addressed).
+fn write_intent_envelope(
+    common: &std::path::Path,
+    marker: &session::SessionMarker,
+) -> Result<Option<i32>> {
+    let now = envelope::now_rfc3339();
+    let build = |previous: Vec<String>| {
+        envelope::intent_envelope(&envelope::Intent {
+            session: &marker.id,
+            name: marker.name.as_deref(),
+            role: marker.role.as_deref(),
+            intent_sha256: envelope::content_digest(
+                marker.intent.as_deref().unwrap_or_default().as_bytes(),
+            ),
+            previous,
+            observed_at: &now,
+            recorded_at: &now,
+        })
+    };
+    // The subject key does not depend on `previous`, so a probe build names
+    // it; the heads are read only from a store read whole (X-5).
+    let (probe, _) = build(Vec::new()).map_err(anyhow::Error::msg)?;
+    let subject = envelope::subject_key(&probe)
+        .ok_or_else(|| anyhow::anyhow!("the intent envelope has no readable subject"))?;
+    let previous = match envelope::heads(common, envelope::INTENT_SCHEMA, &subject) {
+        Ok(previous) => previous,
+        Err(reading) => {
+            say_reading_gaps("intent envelope not written", &reading);
+            return Ok(Some(reading.exit_code()));
+        }
+    };
+    let (value, _) = build(previous).map_err(anyhow::Error::msg)?;
+    let id = envelope::write_envelope(common, envelope::INTENT_SCHEMA, &value)
+        .map_err(anyhow::Error::msg)?;
+    info!(event = "toimija.envelope.written", schema = envelope::INTENT_SCHEMA, id = %id);
+    Ok(None)
+}
+
+/// Say a reading's gaps on stderr, in safe words (X-6).
+fn say_reading_gaps(what: &str, reading: &crate::coverage::Reading) {
+    for gap in &reading.gaps {
+        eprintln!("toimija: {what}: {} [{}]", gap.message, gap.scope);
+    }
+}
+
+/// The outcome of a shadow envelope write before the primary write.
+enum EnvelopeWrite {
+    /// Written; the guard removes it on drop unless kept once the primary
+    /// write succeeds.
+    Written(PublishedEnvelope),
+    /// The store could not be read whole: said, and the command exits with
+    /// the reading's code (T-9) without writing anything.
+    Partial(i32),
+}
+
+/// A shadow envelope this command published and the primary write has not
+/// yet confirmed: removed on drop unless kept, so a failed primary write
+/// leaves no envelope a retry would duplicate (mirrors ohjaa's
+/// `PublishedEnvelope` drop-guard ordering, CL-02-O PR #148). Best effort,
+/// like the no-follow publisher's own temporary cleanup: a removal that
+/// fails leaves the file, which stays inert — content-addressed, and a retry
+/// rewrites the same id.
+struct PublishedEnvelope {
+    path: std::path::PathBuf,
+    written: bool,
+}
+
+impl PublishedEnvelope {
+    /// The primary write succeeded: the envelope stays.
+    fn keep(mut self) {
+        self.written = false;
+    }
+}
+
+impl Drop for PublishedEnvelope {
+    fn drop(&mut self) {
+        if self.written {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Build and write the work's durable handover envelope (T-2/T-3) under the
+/// shadow gate, **before** the handover file itself (ohjaa's ordering: a
+/// failure here leaves the primary write untouched, so the command can be
+/// retried — never a half-written state). The notes travel as content
+/// digests only (X-6); the text stays in the handover file.
+fn write_handover_envelope(
+    common: &std::path::Path,
+    handover: &work::Handover,
+) -> Result<EnvelopeWrite> {
+    let digest = |note: &Option<String>| {
+        note.as_ref()
+            .map(|text| envelope::content_digest(text.as_bytes()))
+    };
+    let now = envelope::now_rfc3339();
+    let build = |previous: Vec<String>| {
+        envelope::handover_envelope(&envelope::HandoverNote {
+            branch: handover.branch.as_deref().unwrap_or_default(),
+            head: handover.head.as_deref(),
+            written_at: handover.written_at,
+            unfinished_sha256: digest(&handover.unfinished),
+            next_sha256: digest(&handover.next),
+            surprised_sha256: digest(&handover.surprised),
+            previous,
+            observed_at: &now,
+            recorded_at: &now,
+        })
+    };
+    let (probe, _) = build(Vec::new()).map_err(anyhow::Error::msg)?;
+    let subject = envelope::subject_key(&probe)
+        .ok_or_else(|| anyhow::anyhow!("the handover envelope has no readable subject"))?;
+    let previous = match envelope::heads(common, envelope::HANDOVER_SCHEMA, &subject) {
+        Ok(previous) => previous,
+        Err(reading) => {
+            say_reading_gaps("handover envelope not written", &reading);
+            return Ok(EnvelopeWrite::Partial(reading.exit_code()));
+        }
+    };
+    let (value, _) = build(previous).map_err(anyhow::Error::msg)?;
+    let id = envelope::write_envelope(common, envelope::HANDOVER_SCHEMA, &value)
+        .map_err(anyhow::Error::msg)?;
+    info!(event = "toimija.envelope.written", schema = envelope::HANDOVER_SCHEMA, id = %id);
+    Ok(EnvelopeWrite::Written(PublishedEnvelope {
+        path: envelope::envelope_path(common, envelope::HANDOVER_SCHEMA, &id),
+        written: true,
+    }))
 }
 
 /// Where session `id` lives: the worktree the command runs in when its
@@ -1975,16 +2129,18 @@ fn run_intent(args: IntentArgs) -> Result<()> {
 /// from such a session can still speak after changing into a repo. The root
 /// is found by looking, never taken from the environment, so a handshake
 /// cannot steer writes elsewhere. One git process; the clone's worktrees are
-/// read from its common git dir's files.
+/// read from its common git dir's files. Returns the root and the clone's
+/// common git dir (`None` outside any repository) — the same single lookup,
+/// so the durable envelope layout (T-3) costs no new git process (T-9).
 fn session_root(
     runner: &ProcessCommandRunner,
     cwd: &std::path::Path,
     id: &str,
-) -> Result<std::path::PathBuf> {
+) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>)> {
     let here = git::locate(runner, cwd);
     if let Ok(here) = &here {
         if session::marker_exists(&here.root, id) {
-            return Ok(here.root.clone());
+            return Ok((here.root.clone(), here.common_dir.clone()));
         }
         let (copies, _) = here
             .common_dir
@@ -1995,11 +2151,11 @@ fn session_root(
             .into_iter()
             .find(|copy| session::marker_exists(&copy.dir, id))
         {
-            return Ok(copy.dir);
+            return Ok((copy.dir, here.common_dir.clone()));
         }
     }
     if let Some(outside) = session::outside_root().filter(|root| session::marker_exists(root, id)) {
-        return Ok(outside);
+        return Ok((outside, None));
     }
     let here = here.context("not a Git repository")?;
     // A git dir kept apart under another name than `.git` does not say where
@@ -2022,7 +2178,7 @@ fn session_root(
         );
     }
     // None holds it: let the worktree's path report the missing marker.
-    Ok(here.root)
+    Ok((here.root, here.common_dir))
 }
 
 fn run_handovers(args: HandoversArgs) -> Result<i32> {
@@ -2146,7 +2302,7 @@ fn run_hook(args: HookArgs) -> Result<i32> {
     }
 }
 
-fn run_handover(args: HandoverArgs) -> Result<()> {
+fn run_handover(args: HandoverArgs) -> Result<i32> {
     let given = |text: Option<String>| {
         text.map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty())
@@ -2210,7 +2366,20 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
         next,
         surprised,
     };
+    // T-2/T-3 shadow (default off): the durable envelope is written before
+    // the handover file, so a failure leaves the primary write untouched;
+    // the guard removes the envelope again if the file write fails.
+    let mut published = None;
+    if envelope::envelopes_shadow() {
+        match write_handover_envelope(&common, &handover)? {
+            EnvelopeWrite::Written(guard) => published = Some(guard),
+            EnvelopeWrite::Partial(code) => return Ok(code),
+        }
+    }
     work::write_handover(&common, &handover)?;
+    if let Some(guard) = published {
+        guard.keep();
+    }
     info!(event = "toimija.handover.written", path = %work::handover_path(&common, &branch).display());
     println!(
         "Handover written for the next agent on {branch}: {}",
@@ -2224,7 +2393,7 @@ fn run_handover(args: HandoverArgs) -> Result<()> {
         .collect::<Vec<_>>()
         .join(", ")
     );
-    Ok(())
+    Ok(0)
 }
 
 /// HEAD's oid and branch name from `git rev-parse HEAD --symbolic-full-name
