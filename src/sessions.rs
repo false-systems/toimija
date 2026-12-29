@@ -601,7 +601,10 @@ fn declared_place(scope: &str, base: Option<&Path>) -> Option<PathBuf> {
 ///    the place holds, not at whether the place looks like a repository.
 ///
 /// A place that cannot be read is refused too, fail-closed: it cannot be
-/// proven to hold no sibling repository. Both sides are canonical, and the
+/// proven to hold no sibling repository. So is a child that cannot be
+/// inspected — an iteration error or a metadata error other than "no such
+/// entry" (a permission denial, say) refuses the catch-all rather than
+/// reading as "no repository here". Both sides are canonical, and the
 /// caller has checked that `base.starts_with(place)`. File reads only; no
 /// git process. Bound, stated honestly: clause 2 looks at direct children
 /// only, so a place holding repositories only deeper down is not caught.
@@ -618,27 +621,44 @@ fn catch_all_rejection(base: &Path, place: &Path) -> Option<String> {
         ));
     }
     // 2. The place directly holds a sibling repository — or cannot be read
-    //    to prove it does not.
+    //    or inspected well enough to prove it does not. Fail-closed: an
+    //    entry that cannot be listed, or a child whose `.git` cannot be
+    //    stated, refuses the catch-all; only "no such entry" (or a child
+    //    that is not a directory, which cannot hold one) reads as absence.
+    let unreadable = || {
+        format!(
+            "the catch-all's folder {} cannot be read or inspected, so it cannot be proven to \
+             hold no sibling repository",
+            crate::path_codec::display(place)
+        )
+    };
     match fs::read_dir(place) {
         Ok(entries) => {
-            for entry in entries.flatten() {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return Some(unreadable());
+                };
                 let child = entry.path();
-                if fs::symlink_metadata(child.join(".git")).is_ok() {
-                    return Some(format!(
-                        "the catch-all names a folder that directly holds a sibling repository: \
-                         {} holds {}",
-                        crate::path_codec::display(place),
-                        crate::path_codec::display(&child)
-                    ));
+                match fs::symlink_metadata(child.join(".git")) {
+                    Ok(_) => {
+                        return Some(format!(
+                            "the catch-all names a folder that directly holds a sibling repository: \
+                             {} holds {}",
+                            crate::path_codec::display(place),
+                            crate::path_codec::display(&child)
+                        ));
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(_) => return Some(unreadable()),
                 }
             }
             None
         }
-        Err(_) => Some(format!(
-            "the catch-all's folder {} cannot be read, so it cannot be proven to hold no \
-             sibling repository",
-            crate::path_codec::display(place)
-        )),
+        Err(_) => Some(unreadable()),
     }
 }
 
@@ -1276,22 +1296,27 @@ fn overlapping_scopes(first: &SessionView, second: &SessionView) -> Vec<String> 
             .collect()
     };
     let mut shared = std::collections::BTreeSet::new();
-    for pa in places(first) {
-        for pb in places(second) {
+    // Each side's places are resolved once, outside the pair loop: a
+    // catch-all entry's bound reads the directory, and re-resolving the
+    // second session per path of the first would repeat that scan.
+    let first_places = places(first);
+    let second_places = places(second);
+    for pa in &first_places {
+        for pb in &second_places {
             if pa == pb {
-                shared.insert(crate::path_codec::display(&pa));
-            } else if pa.starts_with(&pb) {
+                shared.insert(crate::path_codec::display(pa));
+            } else if pa.starts_with(pb) {
                 // `pa` is the deeper path; `pb` is the broader one.
                 shared.insert(format!(
                     "{} ⊃ {}",
-                    crate::path_codec::display(&pb),
-                    crate::path_codec::display(&pa)
+                    crate::path_codec::display(pb),
+                    crate::path_codec::display(pa)
                 ));
-            } else if pb.starts_with(&pa) {
+            } else if pb.starts_with(pa) {
                 shared.insert(format!(
                     "{} ⊃ {}",
-                    crate::path_codec::display(&pa),
-                    crate::path_codec::display(&pb)
+                    crate::path_codec::display(pa),
+                    crate::path_codec::display(pb)
                 ));
             }
         }
@@ -2747,6 +2772,33 @@ mod tests {
             warnings.iter().any(|w| w.message.contains("names nothing")),
             "{warnings:?}"
         );
+    }
+
+    /// Review round 1 (look): the scan is fail-closed per child, not only
+    /// per folder — a child whose `.git` cannot be stated (a permission
+    /// denial, say) refuses the catch-all rather than reading as "no
+    /// repository here". A child that is a plain file cannot hold a `.git`
+    /// and reads as absence.
+    #[cfg(unix)]
+    #[test]
+    fn an_uninspectable_child_refuses_the_catch_all_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let ws = canonical(temp.path()).join("ws");
+        let blocked = ws.join("blocked");
+        let plain = ws.join("plain-file");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(&plain, "not a directory").unwrap();
+        // No search permission on the child: stating `blocked/.git` fails
+        // with a permission error, which must refuse, never read as absence.
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = resolve_scope(".", Some(&ws));
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result, None, "an uninspectable child refuses, fail-closed");
+        // A plain file child cannot hold a `.git`: absence, and the
+        // catch-all stands.
+        fs::remove_dir_all(&blocked).unwrap();
+        assert_eq!(resolve_scope(".", Some(&ws)), Some(ws.clone()));
     }
 
     /// W-8 (b): an overlap warning names the actual conflicting places — the
