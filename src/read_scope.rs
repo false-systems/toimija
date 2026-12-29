@@ -20,6 +20,9 @@
 //! - `vessa digest --since 24h --json --no-collect` (CLI; vessa-digest.v2) —
 //!   `src/side/tools.rs`.
 //! - `ohjaa check` (CLI; summary and flag lines) — `src/side/tools.rs`.
+//! - `vessa share --dry-run --json` (CLI; vessa-team-trace.v1) —
+//!   `src/pending.rs`.
+//! - `ohjaa review --list --json` (CLI; ohjaa-pending.v1) — `src/pending.rs`.
 //!
 //! Denied (D-10; said as a structured gap, never performed):
 //!

@@ -346,16 +346,18 @@ pub fn input_snapshot(observations: &[Observation]) -> Result<Vec<String>, Strin
 }
 
 /// A session's intent declaration, as the durable envelope records it
-/// (T-1/T-2). Safe identifiers only (X-6): the intent text travels as its
-/// content digest — the text itself stays in the session marker, which is
+/// (T-1/T-2). Safe identifiers only (X-6): the intent text and the declared
+/// name and role travel as content digests — a label is human-typed text
+/// that can be an absolute path, so nothing human-typed enters an envelope
+/// verbatim; the texts themselves stay in the session marker, which is
 /// machine-local and removed when the session ends. The timestamps are the
 /// caller's, so a test pins them; both sit inside the hashed bytes (OQ-3).
 pub struct Intent<'a> {
     /// The session that declared it (the subject).
     pub session: &'a str,
-    /// The declared name and role, when declared (validated labels).
-    pub name: Option<&'a str>,
-    pub role: Option<&'a str>,
+    /// The declared name and role as content digests, when declared.
+    pub name_sha256: Option<String>,
+    pub role_sha256: Option<String>,
     /// The content digest of the declared intent text.
     pub intent_sha256: String,
     /// The ids of the current head envelopes of the same subject, which this
@@ -394,11 +396,11 @@ pub fn intent_envelope(intent: &Intent) -> Result<(Value, Vec<u8>), String> {
         "intent_sha256".to_owned(),
         Value::String(intent.intent_sha256.clone()),
     );
-    if let Some(name) = intent.name {
-        payload.insert("name".to_owned(), Value::String(name.to_owned()));
+    if let Some(digest) = &intent.name_sha256 {
+        payload.insert("name_sha256".to_owned(), Value::String(digest.clone()));
     }
-    if let Some(role) = intent.role {
-        payload.insert("role".to_owned(), Value::String(role.to_owned()));
+    if let Some(digest) = &intent.role_sha256 {
+        payload.insert("role_sha256".to_owned(), Value::String(digest.clone()));
     }
     let mut subject = Map::new();
     subject.insert("id".to_owned(), Value::String(intent.session.to_owned()));
@@ -516,17 +518,30 @@ pub fn envelope_path(common: &Path, schema: &str, id: &str) -> PathBuf {
     common.join(ENVELOPES_DIR).join(schema).join(file_name(id))
 }
 
+/// The outcome of a durable write: the envelope's id, and whether this call
+/// actually wrote the file. `written` is false when an identical file
+/// already held the same bytes — a rollback guard must not remove what it
+/// did not write, which may be another writer's published envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub id: String,
+    pub written: bool,
+}
+
 /// Write a durable envelope (T-2/T-3): content-addressed at
 /// [`envelope_path`], through [`crate::owned`] like the handovers — never the
 /// occurrence store, whose BUDGET=200 prune would delete history (X-4,
-/// ARC-004). Returns the envelope's id.
+/// ARC-004). Returns the envelope's id and whether the file was written.
 ///
 /// The observation schema is refused (T-2: observations are never written),
 /// and so is any schema that is not a durable toimija envelope (X-5: fail
 /// closed). A path that already holds bytes that are not its name's content
 /// identity is corrupt — refused, never overwritten; identical bytes are
-/// already stored and return the same id.
-pub fn write_envelope(common: &Path, schema: &str, value: &Value) -> Result<String, String> {
+/// already stored and return the same id with `written: false`. The reader
+/// quarantines an envelope whose `previous` names a predecessor the store
+/// does not hold, so a writer that links heads from a whole read (as the
+/// command wiring does) never produces one.
+pub fn write_envelope(common: &Path, schema: &str, value: &Value) -> Result<Written, String> {
     match schema {
         INTENT_SCHEMA | HANDOVER_SCHEMA => {}
         OBSERVATION_SCHEMA => {
@@ -560,7 +575,7 @@ pub fn write_envelope(common: &Path, schema: &str, value: &Value) -> Result<Stri
     crate::owned::ensure_dir(common, dir).map_err(err)?;
     if let Ok(existing) = std::fs::read(&path) {
         if existing == bytes {
-            return Ok(id);
+            return Ok(Written { id, written: false });
         }
         return Err(format!(
             "{} holds bytes that are not its name's content identity",
@@ -568,7 +583,7 @@ pub fn write_envelope(common: &Path, schema: &str, value: &Value) -> Result<Stri
         ));
     }
     crate::owned::replace(common, &path, &bytes).map_err(err)?;
-    Ok(id)
+    Ok(Written { id, written: true })
 }
 
 /// The reader's version, recorded beside every reading (D-03).
@@ -746,6 +761,30 @@ pub fn read_store(common: &Path, schema: &str) -> Reading {
                             "an envelope in the store does not match its content identity",
                         ));
                     }
+                }
+            }
+        }
+    }
+    // A verified envelope that names a predecessor the store does not hold
+    // is a broken chain: said as a gap, never reported as complete (X-5).
+    // The store is append-only and never pruned (T-3), so a missing
+    // predecessor means corruption or a hand-made file. Only ids of
+    // verified, correctly named envelopes count as held.
+    let held: std::collections::BTreeSet<&str> = envelopes
+        .iter()
+        .filter_map(|value| value.get("id").and_then(Value::as_str))
+        .collect();
+    for value in &envelopes {
+        if let Some(Value::Array(previous)) = value.get("previous") {
+            for id in previous {
+                if let Some(id) = id.as_str()
+                    && valid_id(id)
+                    && !held.contains(id)
+                {
+                    gaps.push(gap(
+                        GapKind::Unreadable,
+                        "an envelope names a predecessor the store does not hold",
+                    ));
                 }
             }
         }
@@ -1040,8 +1079,8 @@ mod tests {
     fn intent() -> Intent<'static> {
         Intent {
             session: "1798217735-2686",
-            name: Some("vibe"),
-            role: Some("implementer"),
+            name_sha256: Some(content_digest(b"vibe")),
+            role_sha256: Some(content_digest(b"implementer")),
             intent_sha256: content_digest(b"CL-02-T slice: the raw text never enters"),
             previous: Vec::new(),
             observed_at: "2026-12-29T12:00:00Z",
@@ -1054,9 +1093,13 @@ mod tests {
         let (value, bytes) = intent_envelope(&intent()).unwrap();
         let text = String::from_utf8(bytes.clone()).unwrap();
         // X-6: no raw text and no absolute paths in the envelope — the
-        // intent text travels only as its digest.
+        // intent text and the name and role travel only as digests (a label
+        // is human-typed and can be an absolute path, so it never enters
+        // verbatim).
         assert!(!text.contains("CL-02-T slice"), "{text}");
         assert!(!text.contains("the raw text never enters"), "{text}");
+        assert!(!text.contains("vibe"), "{text}");
+        assert!(!text.contains("implementer"), "{text}");
         assert!(!text.contains("/Users"), "{text}");
         assert_eq!(value["schema"], Value::String(INTENT_SCHEMA.to_owned()));
         assert_eq!(
@@ -1067,10 +1110,17 @@ mod tests {
             value["subject"]["id"],
             Value::String("1798217735-2686".to_owned())
         );
-        assert_eq!(value["payload"]["name"], Value::String("vibe".to_owned()));
         assert_eq!(
-            value["payload"]["role"],
-            Value::String("implementer".to_owned())
+            value["payload"]["name_sha256"],
+            Value::String(content_digest(b"vibe"))
+        );
+        assert_eq!(
+            value["payload"]["role_sha256"],
+            Value::String(content_digest(b"implementer"))
+        );
+        assert!(
+            value["payload"].get("name").is_none(),
+            "no verbatim name field"
         );
         assert_eq!(
             value["payload"]["intent_sha256"],
@@ -1234,7 +1284,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path();
         let (value, _) = intent_envelope(&intent()).unwrap();
-        let id = write_envelope(common, INTENT_SCHEMA, &value).unwrap();
+        let written = write_envelope(common, INTENT_SCHEMA, &value).unwrap();
+        assert!(written.written, "the first write creates the file");
+        let id = written.id;
         // T-3: the layout is <common>/.toimija/envelopes/<schema>/<id>.json.
         let path = envelope_path(common, INTENT_SCHEMA, &id);
         assert_eq!(
@@ -1254,7 +1306,8 @@ mod tests {
         // Content-addressed: the same content returns the same id and writes
         // nothing new; the file verifies.
         let again = write_envelope(common, INTENT_SCHEMA, &value).unwrap();
-        assert_eq!(again, id);
+        assert_eq!(again.id, id);
+        assert!(!again.written, "an identical file already held the bytes");
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(verify(&bytes, INTENT_SCHEMA).unwrap(), value);
         // The reading sees it whole.
@@ -1294,7 +1347,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path();
         let (value, _) = intent_envelope(&intent()).unwrap();
-        let id = write_envelope(common, INTENT_SCHEMA, &value).unwrap();
+        let id = write_envelope(common, INTENT_SCHEMA, &value).unwrap().id;
         let dir = common.join(ENVELOPES_DIR).join(INTENT_SCHEMA);
         // A tampered envelope: valid JSON, wrong content identity.
         let mut tampered = value.clone();
@@ -1368,7 +1421,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let common = temp.path();
         let (value, _) = intent_envelope(&intent()).unwrap();
-        let id = write_envelope(common, INTENT_SCHEMA, &value).unwrap();
+        let id = write_envelope(common, INTENT_SCHEMA, &value).unwrap().id;
         let path = envelope_path(common, INTENT_SCHEMA, &id);
         // Hand-make different bytes at the same content-addressed path.
         let mut other = intent();
@@ -1447,5 +1500,63 @@ mod tests {
         // The civil-from-days algorithm agrees with the work module's.
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_454), (2026, 1, 1));
+    }
+
+    /// Review round 1 (blocking): a verified envelope whose `previous` names
+    /// a predecessor the store does not hold is a broken chain — said as a
+    /// gap, never reported as complete, and a writer refuses to link from it.
+    #[test]
+    fn a_dangling_predecessor_is_a_said_gap_not_complete_coverage() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        // A sound first envelope.
+        let (first, _) = intent_envelope(&intent()).unwrap();
+        let first_id = write_envelope(common, INTENT_SCHEMA, &first).unwrap().id;
+        // A hand-made second envelope, self-consistent and correctly named,
+        // whose previous names an id the store does not hold.
+        let missing = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut linked = intent();
+        linked.recorded_at = "2026-12-29T12:00:05Z";
+        linked.previous = vec![missing.to_string()];
+        let (second, _) = intent_envelope(&linked).unwrap();
+        let second_id = write_envelope(common, INTENT_SCHEMA, &second).unwrap().id;
+        assert_ne!(first_id, second_id);
+
+        let reading = read_store(common, INTENT_SCHEMA);
+        assert_eq!(reading.coverage, Coverage03::Partial, "{reading:?}");
+        assert_eq!(reading.state, State::Unknown);
+        assert_eq!(reading.exit_code(), 4);
+        assert!(
+            reading.gaps.iter().any(|gap| {
+                gap.kind == GapKind::Unreadable
+                    && gap.message == "an envelope names a predecessor the store does not hold"
+            }),
+            "{reading:?}"
+        );
+        // Both envelopes are readable and retained; the snapshot covers both.
+        let Value::Array(envelopes) = reading.value.unwrap() else {
+            panic!("the readable portion is retained");
+        };
+        assert_eq!(envelopes.len(), 2);
+        assert_eq!(reading.input_snapshot.len(), 2);
+        // A writer refuses to link previous from this store.
+        let subject = subject_key(&first).unwrap();
+        assert_eq!(
+            heads(common, INTENT_SCHEMA, &subject)
+                .unwrap_err()
+                .exit_code(),
+            4
+        );
+        // With the predecessor present, the same chain reads whole.
+        let mut third = intent();
+        third.recorded_at = "2026-12-29T12:00:09Z";
+        third.previous = vec![first_id];
+        let (third_value, _) = intent_envelope(&third).unwrap();
+        // Remove the broken envelope, then link the sound one forward.
+        std::fs::remove_file(envelope_path(common, INTENT_SCHEMA, &second_id)).unwrap();
+        write_envelope(common, INTENT_SCHEMA, &third_value).unwrap();
+        let reading = read_store(common, INTENT_SCHEMA);
+        assert_eq!(reading.coverage, Coverage03::Complete, "{reading:?}");
+        assert!(reading.gaps.is_empty(), "{reading:?}");
     }
 }

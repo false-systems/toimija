@@ -63,6 +63,13 @@ repository records a local `work.started` event.
 Each launch prints a work ID. Nested agents inherit it, even outside a
 repository. Use `toimija run --work-id <ID> -- codex` to continue elsewhere.
 Add `--remember-intent` alongside `--intent` to keep a short local title.
+The intent is at most 4096 bytes, multiline allowed. Two default-off shadows
+ride the envelope plane: `TOIMIJA_SESSIONS_V1=1` adds `"schema":
+"toimija-sessions.v1"` to `sessions --json` and nothing else, and
+`TOIMIJA_ENVELOPES_V1=1` makes `intent` and `handover` also write
+content-addressed durable envelopes under `.git/.toimija/envelopes/`, with
+the declared texts as SHA-256 digests only. [The manual](docs/reference.md)
+has the details.
 
 | When | Run |
 | --- | --- |

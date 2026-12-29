@@ -1657,10 +1657,11 @@ generated-state folders at the root.
 - Toimija reads other tools' stores only through the registered read scopes
   (the read-scope register in `src/read_scope.rs`, per the family contract
   register §6.7): sykli's status documents and review notes, the `sykli.json`
-  file, vessa's digest with `--no-collect`, and ohjaa's `check` — plus sykli
-  receipt files only at the paths a commit-status document names. The ohjaa
-  home, vessa's raw transcripts and refs, and any other `.sykli/` internal
-  are not read.
+  file, vessa's digest with `--no-collect` and its `share --dry-run --json`
+  trace, and ohjaa's `check` and `review --list --json` — plus sykli receipt
+  files only at the paths a commit-status document names. The ohjaa home,
+  vessa's raw transcripts and refs, and any other `.sykli/` internal are not
+  read.
 - Nothing is written or deleted through a symlink. Every directory Toimija
   writes into or deletes from under `.toimija/`, in the working copy or in
   the common git dir, must be a real directory, checked from there down.

@@ -2002,8 +2002,16 @@ fn write_intent_envelope(
     let build = |previous: Vec<String>| {
         envelope::intent_envelope(&envelope::Intent {
             session: &marker.id,
-            name: marker.name.as_deref(),
-            role: marker.role.as_deref(),
+            // X-6: a declared name or role is human-typed text that can be
+            // an absolute path, so it travels as a digest, never verbatim.
+            name_sha256: marker
+                .name
+                .as_ref()
+                .map(|name| envelope::content_digest(name.as_bytes())),
+            role_sha256: marker
+                .role
+                .as_ref()
+                .map(|role| envelope::content_digest(role.as_bytes())),
             intent_sha256: envelope::content_digest(
                 marker.intent.as_deref().unwrap_or_default().as_bytes(),
             ),
@@ -2025,9 +2033,9 @@ fn write_intent_envelope(
         }
     };
     let (value, _) = build(previous).map_err(anyhow::Error::msg)?;
-    let id = envelope::write_envelope(common, envelope::INTENT_SCHEMA, &value)
+    let written = envelope::write_envelope(common, envelope::INTENT_SCHEMA, &value)
         .map_err(anyhow::Error::msg)?;
-    info!(event = "toimija.envelope.written", schema = envelope::INTENT_SCHEMA, id = %id);
+    info!(event = "toimija.envelope.written", schema = envelope::INTENT_SCHEMA, id = %written.id);
     Ok(None)
 }
 
@@ -2051,10 +2059,12 @@ enum EnvelopeWrite {
 /// A shadow envelope this command published and the primary write has not
 /// yet confirmed: removed on drop unless kept, so a failed primary write
 /// leaves no envelope a retry would duplicate (mirrors ohjaa's
-/// `PublishedEnvelope` drop-guard ordering, CL-02-O PR #148). Best effort,
-/// like the no-follow publisher's own temporary cleanup: a removal that
-/// fails leaves the file, which stays inert — content-addressed, and a retry
-/// rewrites the same id.
+/// `PublishedEnvelope` drop-guard ordering, CL-02-O PR #148). `written` is
+/// false when the file already held the identical bytes — it is then not
+/// this run's to remove, and may be another writer's published envelope.
+/// Best effort, like the no-follow publisher's own temporary cleanup: a
+/// removal that fails leaves the file, which stays inert — content-addressed,
+/// and a retry rewrites the same id.
 struct PublishedEnvelope {
     path: std::path::PathBuf,
     written: bool,
@@ -2113,12 +2123,15 @@ fn write_handover_envelope(
         }
     };
     let (value, _) = build(previous).map_err(anyhow::Error::msg)?;
-    let id = envelope::write_envelope(common, envelope::HANDOVER_SCHEMA, &value)
+    let written = envelope::write_envelope(common, envelope::HANDOVER_SCHEMA, &value)
         .map_err(anyhow::Error::msg)?;
-    info!(event = "toimija.envelope.written", schema = envelope::HANDOVER_SCHEMA, id = %id);
+    info!(event = "toimija.envelope.written", schema = envelope::HANDOVER_SCHEMA, id = %written.id);
     Ok(EnvelopeWrite::Written(PublishedEnvelope {
-        path: envelope::envelope_path(common, envelope::HANDOVER_SCHEMA, &id),
-        written: true,
+        path: envelope::envelope_path(common, envelope::HANDOVER_SCHEMA, &written.id),
+        // Review round 1 (look): only a file this call actually wrote is
+        // removed on drop — an identical file that already held the bytes
+        // may be another writer's published envelope.
+        written: written.written,
     }))
 }
 
