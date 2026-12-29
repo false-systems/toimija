@@ -206,6 +206,85 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
     assert_eq!(record["missing"], serde_json::json!(["ci"]), "{record}");
 }
 
+/// WP-13 (review round 5, look): both pins travel with the scope remote's
+/// NAME — a branch tracking a remote named other than "origin" reads and
+/// asks against THAT remote, so a composition path that hardcoded "origin"
+/// cannot pass here: it would pin sykli to the wrong remote, and scoping gh
+/// to origin's repository would let the head-repository filter hide the PR.
+#[cfg(unix)]
+#[test]
+fn the_reads_are_pinned_to_the_branchs_remote_name_not_origin() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo(temp.path(), true);
+    // origin names a different repository; the branch tracks "upstream",
+    // which names this clone's own repository.
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:someone-else/other.git",
+        ],
+    );
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "git@github.com:false-systems/toimija.git",
+        ],
+    );
+    run_git(
+        &repo,
+        &["config", "branch.feat/pr-context.remote", "upstream"],
+    );
+    let bin = stub_bin(temp.path(), GH_ONE_PR, Some(&fixture()));
+
+    let output = toimija(temp.path(), &repo, &bin, &["enter"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("PR #332 feat/pr-context — open"), "{text}");
+
+    assert_eq!(
+        logged_args(&bin, "gh"),
+        Some(vec![
+            "pr".to_string(),
+            "list".to_string(),
+            "--head".to_string(),
+            "feat/pr-context".to_string(),
+            "--state".to_string(),
+            "open".to_string(),
+            "--limit".to_string(),
+            "100".to_string(),
+            "--repo".to_string(),
+            "github.com/false-systems/toimija".to_string(),
+            "--json".to_string(),
+            "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
+        ])
+    );
+    assert_eq!(
+        logged_args(&bin, "sykli"),
+        Some(vec![
+            "status".to_string(),
+            "--pr".to_string(),
+            "332".to_string(),
+            "--json".to_string(),
+            "--remote".to_string(),
+            "upstream".to_string()
+        ])
+    );
+}
+
 /// The fixture is the producer's own capture (copied from the sykli child's
 /// branch, see its provenance note), so the consumer's contract test runs
 /// against the real wire shape, not an authored guess.
