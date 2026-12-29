@@ -80,22 +80,27 @@ similar always-present keys are `null` when unknown.
 ## `pr` (WP-13, toimija#333)
 
 Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --limit 100
---repo <owner>/<repo> --json number,title,state,url,headRefName,headRepositoryOwner,headRepository`
+--repo github.com/<owner>/<repo> --json number,title,state,url,headRefName,headRepositoryOwner,headRepository`
 read** and, where that finds an open PR **of this clone's own GitHub remote**, **one bounded
-`sykli status --pr N --json` read** — both through the bounded runner (10s deadline, 1 MiB
+`sykli status --pr N --json --remote <name>` read** — both through the bounded runner (10s deadline, 1 MiB
 cap, kill and reap; issue #328). Toimija stays a read-only composer: it writes nothing,
 posts nothing, and parses no PR page. `gh` is asked only where the clone's config files name
 a GitHub remote in a `[remote "..."]` section (read from the files, no git process), scoped
 to the remote the branch tracks (else origin, else the first remote — the resolution gh itself
-makes), and the read is pinned to that repository with `--repo <owner>/<repo>` so a different
-gh default repository cannot silently hide the tracked repository's open PR. Only PRs whose
-head repository matches that remote are displayed — a fork's PR with the same branch name is
-silent absence, and a listed PR whose head repository gh did not name is unknown, never
-displayed. A config that cannot be read, a scope remote that is not GitHub-with-a-parseable-url,
-says unknown **without** asking `gh` when the scope cannot be verified: such a read is not made.
-Raw remote urls and configured remote values are never echoed into diagnostics — they can carry
-embedded credentials. An all-numeric owner (`https://github.com/12345/repo.git`) is parsed as an
-owner, never mistaken for a port.
+makes). The `gh` read is pinned to that repository with `--repo github.com/<owner>/<repo>` —
+the `[HOST/]OWNER/REPO` form — so a different gh default repository (GH_REPO, another remote)
+cannot silently hide the tracked repository's open PR, and a configured `GH_HOST` (a GitHub
+Enterprise host) cannot receive the lookup meant for github.com. The `sykli` read is pinned to
+the same remote by name with `--remote <name>`, so sykli cannot resolve the PR number in a
+different default repository and display another repository's review, gate and CI against this
+PR; a sykli that does not know `--pr` or `--remote` fails the read, which reads as unknown.
+Only PRs whose head repository matches that remote are displayed — a fork's PR with the same
+branch name is silent absence, and a listed PR whose head repository gh did not name is
+unknown, never displayed. A config that cannot be read, a scope remote that is not
+GitHub-with-a-parseable-url, says unknown **without** asking `gh` when the scope cannot be
+verified: such a read is not made. Raw remote urls and configured remote values are never
+echoed into diagnostics — they can carry embedded credentials. An all-numeric owner
+(`https://github.com/12345/repo.git`) is parsed as an owner, never mistaken for a port.
 
 Adjacently tagged: `{"state": "open", "detail": {...}}` or `{"state": "unknown", "detail":
 "<reason>"}`.

@@ -201,12 +201,14 @@ pub fn for_branch(
         // unknown. Said as unknown WITHOUT asking `gh` — a read whose scope
         // cannot be verified is not made at all (review round 1, look).
         GitHubRemote::Unknown(why) => Some(PrContext::Unknown(why)),
-        GitHubRemote::Named { owner, repo } => match open_pr(runner, root, branch, &owner, &repo) {
-            // No open PR of this repository for the branch: silent absence.
-            Ok(None) => None,
-            Ok(Some(pr)) => Some(PrContext::Open(compose(runner, root, pr))),
-            Err(reason) => Some(PrContext::Unknown(reason)),
-        },
+        GitHubRemote::Named { name, owner, repo } => {
+            match open_pr(runner, root, branch, &owner, &repo) {
+                // No open PR of this repository for the branch: silent absence.
+                Ok(None) => None,
+                Ok(Some(pr)) => Some(PrContext::Open(compose(runner, root, pr, &name))),
+                Err(reason) => Some(PrContext::Unknown(reason)),
+            }
+        }
     }
 }
 
@@ -216,9 +218,15 @@ pub fn for_branch(
 /// one.
 #[derive(Debug)]
 enum GitHubRemote {
-    /// A `[remote "..."]` url names github.com, with the owner and repository
-    /// parsed from it — the scope every later read is verified against.
-    Named { owner: String, repo: String },
+    /// A `[remote "..."]` url names github.com, with the remote's name and
+    /// the owner and repository parsed from it — the name pins every later
+    /// read (`--repo`, `sykli status --pr … --remote`) to this repository,
+    /// and the owner/repository the answer is verified against.
+    Named {
+        name: String,
+        owner: String,
+        repo: String,
+    },
     /// Every readable config was read and no remote names github.com.
     None,
     /// A config could not be read, or a GitHub remote's url names no
@@ -285,7 +293,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
         };
     }
     match owner_repo_of(url) {
-        Some((owner, repo)) => GitHubRemote::Named { owner, repo },
+        Some((owner, repo)) => GitHubRemote::Named { name, owner, repo },
         // The raw url is never echoed into a diagnostic: it can carry
         // embedded credentials (review round 2, blocking).
         None => {
@@ -477,13 +485,16 @@ fn open_pr_with(
     repo: &str,
     gh: &str,
 ) -> Result<Option<GhPr>, String> {
-    // One read, scoped explicitly with `--repo owner/repo` so a different
-    // GitHub CLI default repository (GH_REPO, another remote) cannot
-    // silently hide the tracked repository's open PR (review round 3,
-    // blocking). `--limit 100` (gh's maximum) so the head-repository filter
-    // below cannot silently miss a matching PR beyond gh's default 30; the
-    // bounded runner's output cap bounds the answer (review round 2, look).
-    let repo_scope = format!("{owner}/{repo}");
+    // One read, scoped explicitly with `--repo github.com/owner/repo` — the
+    // [HOST/]OWNER/REPO form — so a different GitHub CLI default repository
+    // (GH_REPO, another remote) cannot silently hide the tracked repository's
+    // open PR (review round 3, blocking), and a configured GH_HOST (a
+    // GitHub Enterprise host) cannot receive the lookup meant for github.com
+    // (review round 4, blocking). `--limit 100` (gh's maximum) so the
+    // head-repository filter below cannot silently miss a matching PR beyond
+    // gh's default 30; the bounded runner's output cap bounds the answer
+    // (review round 2, look).
+    let repo_scope = format!("github.com/{owner}/{repo}");
     let output = runner
         .run(
             root,
@@ -529,10 +540,11 @@ fn open_pr_with(
 }
 
 /// The open PR with what sykli says of it: one bounded
-/// `sykli status --pr N --json` read. Where sykli cannot answer, every
+/// `sykli status --pr N --json --remote NAME` read, pinned to the same
+/// remote the `gh` read was scoped to. Where sykli cannot answer, every
 /// state is unknown.
-fn compose(runner: &dyn CommandRunner, root: &Path, pr: GhPr) -> PrStatus {
-    let status = match sykli_pr(runner, root, pr.number) {
+fn compose(runner: &dyn CommandRunner, root: &Path, pr: GhPr, remote: &str) -> PrStatus {
+    let status = match sykli_pr(runner, root, pr.number, remote) {
         Ok(record) => StatusRead::Read(record),
         Err(reason) => StatusRead::Unknown(reason),
     };
@@ -547,10 +559,19 @@ fn compose(runner: &dyn CommandRunner, root: &Path, pr: GhPr) -> PrStatus {
 }
 
 /// sykli's `sykli-status-pr.v1` record for PR `number`, in one bounded
-/// read. An old sykli that does not know `--pr` fails here and reads as
-/// unknown — fail-closed, never a guessed status.
-fn sykli_pr(runner: &dyn CommandRunner, root: &Path, number: u64) -> Result<PrRecord, String> {
-    sykli_pr_with(runner, root, number, "sykli")
+/// read pinned to the remote `remote` — the same remote the `gh` read was
+/// scoped to, so sykli cannot resolve the number in a different default
+/// repository and display another repository's review, gate and CI against
+/// this PR (review round 4, blocking). An old sykli that does not know
+/// `--pr` or `--remote` fails here and reads as unknown — fail-closed,
+/// never a guessed status.
+fn sykli_pr(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    number: u64,
+    remote: &str,
+) -> Result<PrRecord, String> {
+    sykli_pr_with(runner, root, number, remote, "sykli")
 }
 
 /// As [`sykli_pr`], with the `sykli` program named, so a test can answer
@@ -559,11 +580,16 @@ fn sykli_pr_with(
     runner: &dyn CommandRunner,
     root: &Path,
     number: u64,
+    remote: &str,
     sykli: &str,
 ) -> Result<PrRecord, String> {
     let number_text = number.to_string();
     let output = runner
-        .run(root, sykli, &["status", "--pr", &number_text, "--json"])
+        .run(
+            root,
+            sykli,
+            &["status", "--pr", &number_text, "--json", "--remote", remote],
+        )
         .map_err(|error| one_line(&format!("sykli could not be asked: {error}")))?;
     if output.status != 0 {
         return Err(one_line(&match output.stderr_lossy().trim() {
@@ -946,7 +972,7 @@ mod tests {
         )
         .expect("gh answered")
         .expect("an open PR");
-        PrContext::Open(compose(runner, Path::new("/repo"), pr))
+        PrContext::Open(compose(runner, Path::new("/repo"), pr, "origin"))
     }
 
     #[test]
@@ -975,7 +1001,7 @@ mod tests {
                 "--limit".to_string(),
                 "100".to_string(),
                 "--repo".to_string(),
-                "false-systems/toimija".to_string(),
+                "github.com/false-systems/toimija".to_string(),
                 "--json".to_string(),
                 "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
             ]]
@@ -1091,7 +1117,9 @@ mod tests {
                 "status".to_string(),
                 "--pr".to_string(),
                 "332".to_string(),
-                "--json".to_string()
+                "--json".to_string(),
+                "--remote".to_string(),
+                "origin".to_string()
             ]]
         );
         let PrContext::Open(status) = context else {
@@ -1414,7 +1442,8 @@ mod tests {
         )
         .unwrap();
         match github_remote(Some(&git_dir), None, "work") {
-            GitHubRemote::Named { owner, repo } => {
+            GitHubRemote::Named { name, owner, repo } => {
+                assert_eq!(name, "origin");
                 assert_eq!(
                     (owner.as_str(), repo.as_str()),
                     ("false-systems", "toimija")
@@ -1517,7 +1546,8 @@ mod tests {
         )
         .unwrap();
         match github_remote(Some(&git_dir), None, "work") {
-            GitHubRemote::Named { owner, repo } => {
+            GitHubRemote::Named { name, owner, repo } => {
+                assert_eq!(name, "origin");
                 assert_eq!(
                     (owner.as_str(), repo.as_str()),
                     ("false-systems", "toimija")

@@ -5,14 +5,17 @@
 `wp13-s-review-pr`, `fixtures/sykli-status-pr.v1.fixture.json`) — the capture
 of `sykli status --pr 332 --json` from their hermetic world (a bare origin, a
 fake `gh`, a fake reviewer), described by their spec
-`docs/contracts/sykli-status-pr.v1.md`. At copy time the producer's spec and
-fixture were **written but not yet committed** on that branch; re-check the
-copied bytes against the committed fixture before landing.
+`docs/contracts/sykli-status-pr.v1.md`.
 
 History: the consumer was first built against the *proposed* shape in the
 slice instructions (no producer existed), with an authored fixture; it was
-then re-aligned against the producer's in-progress `src/pr.rs`, and finally
-the authored fixture was replaced by this copy of the real capture.
+then re-aligned against the producer's in-progress `src/pr.rs`, and the
+authored fixture was replaced by a copy of the real capture (producer commit
+`2afd19e`). The producer's review round 2 (`edae019`) regenerated the capture
+(new head/base/receipt/at values, same shape) and added the `--remote NAME`
+pin to the emitter; this copy was re-copied from `edae019` and is
+byte-identical to the producer's committed fixture (re-verified with `diff`
+before this slice's handover).
 
 ## Alignment status against the producer's spec (`sykli-status-pr.v1.md`)
 
@@ -62,7 +65,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–3):
+Consumer-side read scope (review rounds 1–4):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -76,9 +79,11 @@ Consumer-side read scope (review rounds 1–3):
   fork's PR with the same branch name is silent absence; a listed PR whose
   head repository gh did not name is unknown, never displayed. The read
   passes `--limit 100` so the filter cannot miss a match beyond gh's
-  default 30, and `--repo <owner>/<repo>` so a different gh default
-  repository cannot silently hide the tracked repository's open PR (review
-  round 3, blocking).
+  default 30, and `--repo github.com/<owner>/<repo>` — the `[HOST/]OWNER/REPO`
+  form — so a different gh default repository cannot silently hide the
+  tracked repository's open PR (review round 3, blocking) and a configured
+  `GH_HOST` (a GitHub Enterprise host) cannot receive the lookup meant for
+  github.com (review round 4, blocking).
 - A config that cannot be read, or a GitHub remote whose url names no
   owner/repository, says unknown WITHOUT asking `gh`: a read whose scope
   cannot be verified is not made, and absence is not assumed either. Raw
@@ -89,6 +94,12 @@ Consumer-side read scope (review rounds 1–3):
   `git@github.com:12345/repo.git`) is parsed as an owner, never mistaken
   for a port; only URL-form urls with an explicit `:port` separator have
   the port stripped (review round 3, look).
+- The `sykli status --pr N --json` read is pinned to the same remote by
+  name with `--remote <name>` (the producer's flag, added in their review
+  round 2, `edae019`), so sykli cannot resolve the PR number in a different
+  default repository and display another repository's review, gate and CI
+  against this PR (review round 4, blocking). A sykli that does not know
+  `--pr` or `--remote` fails the read, which reads as unknown — fail-closed.
 
 ## Note for the main agent
 

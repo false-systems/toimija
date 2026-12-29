@@ -314,7 +314,10 @@ TOI-002); a whole packet exits 0.
 Where the clone's config names a GitHub remote, `enter` also composes the
 **PR block** (WP-13, toimija#333): one bounded, read-only `gh pr list` ask
 for the open PR of the branch checked out here, and one bounded
-`sykli status --pr N --json` ask for its review, gate and CI state. Only a
+`sykli status --pr N --json` ask for its review, gate and CI state — both
+pinned to the clone's own GitHub remote (the `gh` read with
+`--repo github.com/<owner>/<repo>`, the sykli read with `--remote <name>`),
+so neither can answer for another repository's pull request. Only a
 PR whose head repository matches the clone's own remote is shown — a
 fork's PR with the same branch name is not this branch's. It is
 fail-closed — no GitHub remote, a detached HEAD or no open PR means no block
@@ -1655,7 +1658,8 @@ generated-state folders at the root.
   end.
 - Toimija's own code makes no network calls beyond one bounded, read-only
   `gh pr list` ask for the branch's open PR (and one bounded
-  `sykli status --pr` ask for its status), and only where the clone's config
+  `sykli status --pr` ask for its status), both pinned to the clone's own
+  GitHub remote, and only where the clone's config
   names a GitHub remote (WP-13, toimija#333; a clone with no GitHub remote
   never starts `gh`). `side` asks vessa with
   `--no-collect`, so vessa starts no collect, which would reach the network,

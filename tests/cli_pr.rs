@@ -1,7 +1,8 @@
 //! CLI tests for the WP-13 PR-context consumer slice (toimija#333): the open
 //! PR of the branch checked out here, detected with ONE bounded `gh pr list`
-//! read and composed with ONE bounded `sykli status --pr N --json` read,
-//! rendered in `enter` fail-closed (absent ≠ empty ≠ unreadable ≠ unknown).
+//! read and composed with ONE bounded `sykli status --pr N --json --remote NAME`
+//! read, both pinned to the clone's own GitHub remote, rendered in `enter`
+//! fail-closed (absent ≠ empty ≠ unreadable ≠ unknown).
 //!
 //! Hermetic: a fake `gh` and a fake `sykli` sit first on PATH, log the argv
 //! they were given, and emit canned answers from files beside them. No test
@@ -150,7 +151,7 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
     // The producer fixture's head, shortened beside the verdict it applies
     // to; its findings, gate, CI and missing list as captured.
     assert!(
-        text.contains("review: fine @ 33f4f8c (fresh) · 0 blocking · 0 look"),
+        text.contains("review: fine @ e54aa2c (fresh) · 0 blocking · 0 look"),
         "{text}"
     );
     assert!(text.contains("gate: proven · CI: pending"), "{text}");
@@ -170,7 +171,7 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
             "--limit".to_string(),
             "100".to_string(),
             "--repo".to_string(),
-            "false-systems/toimija".to_string(),
+            "github.com/false-systems/toimija".to_string(),
             "--json".to_string(),
             "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
         ])
@@ -181,7 +182,9 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
             "status".to_string(),
             "--pr".to_string(),
             "332".to_string(),
-            "--json".to_string()
+            "--json".to_string(),
+            "--remote".to_string(),
+            "origin".to_string()
         ])
     );
 
