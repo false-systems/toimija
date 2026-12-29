@@ -100,8 +100,10 @@ unknown, never displayed. The config files are read in git's own order — the c
 the worktree's own, then `config.worktree` where `extensions.worktreeConfig` is set, later
 files overriding earlier ones for the same key — and **any** config file that cannot be read
 says unknown **without** asking `gh`: the scope is unverifiable while a file cannot be read,
-so such a read is not made. A scope remote that is not GitHub-with-a-parseable-url is silent
-absence. Raw remote urls and configured remote values are never
+so such a read is not made. A scope remote whose host is not github.com is silent absence
+(observed not GitHub); a GitHub url that names no owner/repository is unknown — the scope
+cannot be verified, so nothing is asked and nothing is displayed. Raw remote urls and
+configured remote values are never
 echoed into diagnostics — they can carry embedded credentials. An all-numeric owner
 (`https://github.com/12345/repo.git`) is parsed as an owner, never mistaken for a port.
 

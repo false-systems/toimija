@@ -83,7 +83,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–8):
+Consumer-side read scope (review rounds 1–9):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -128,6 +128,13 @@ Consumer-side read scope (review rounds 1–8):
 - The packet record always serializes `missing`, empty included, so a
   confirmed nothing-missing stays distinguishable from an incomplete record
   downstream (review round 8, blocking).
+- Git config syntax is read as git reads it (review round 9, blocking):
+  `remote.<name>.url` is multi-valued and git fetches from the FIRST url,
+  so the first value wins (a later url line must not move the scope);
+  `branch.<name>.remote` is single-valued, so a later file overrides;
+  inline comments (`worktreeConfig = true # enabled`), bare keys (a bare
+  `worktreeConfig` is boolean true) and quoted values are all honored, and
+  comment lines add no settings.
 
 ## Note for the main agent
 

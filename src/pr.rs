@@ -253,7 +253,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
             Ok(text) => {
                 let parsed = config_scope(&text);
                 worktree_config |= parsed.worktree_config;
-                upsert_all(&mut remotes, parsed.remotes);
+                push_first_wins(&mut remotes, parsed.remotes);
                 upsert_all(&mut branch_remotes, parsed.branch_remotes);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -274,7 +274,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
                 match std::fs::read_to_string(&path) {
                     Ok(text) => {
                         let parsed = config_scope(&text);
-                        upsert_all(&mut remotes, parsed.remotes);
+                        push_first_wins(&mut remotes, parsed.remotes);
                         upsert_all(&mut branch_remotes, parsed.branch_remotes);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -370,28 +370,32 @@ fn config_scope(config: &str) -> ConfigScope {
             section = line.to_string();
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        // Comment lines are not settings.
+        if line.starts_with('#') || line.starts_with(';') {
             continue;
+        }
+        // A bare key (no `=`) is boolean true in git — a bare
+        // `worktreeConfig` enables the extension all the same (review
+        // round 9, blocking).
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (key.trim(), config_value(value)),
+            None => (line, "true".to_string()),
         };
-        let (key, value) = (key.trim(), value.trim());
         let section_name = |prefix: &str| {
             section
                 .strip_prefix(prefix)
                 .and_then(|rest| rest.strip_suffix("\"]"))
         };
+        // The section is a single value, so at most one of these matches.
         if let Some(name) = section_name("[remote \"")
             && key.eq_ignore_ascii_case("url")
         {
-            scope.remotes.push((name.to_string(), value.to_string()));
-        }
-        if let Some(name) = section_name("[branch \"")
+            scope.remotes.push((name.to_string(), value));
+        } else if let Some(name) = section_name("[branch \"")
             && key.eq_ignore_ascii_case("remote")
         {
-            scope
-                .branch_remotes
-                .push((name.to_string(), value.to_string()));
-        }
-        if section.eq_ignore_ascii_case("[extensions]")
+            scope.branch_remotes.push((name.to_string(), value));
+        } else if section.eq_ignore_ascii_case("[extensions]")
             && key.eq_ignore_ascii_case("worktreeConfig")
             && matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -404,8 +408,47 @@ fn config_scope(config: &str) -> ConfigScope {
     scope
 }
 
-/// Last value wins, as git reads its config files in order and a later file
-/// overrides an earlier one for the same key.
+/// The value of a config line as git reads it: an inline comment (`#` or
+/// `;`) outside quotes ends the value, and surrounding double quotes are
+/// stripped with their backslash escapes — `worktreeConfig = true # enabled`
+/// enables the extension all the same (review round 9, blocking).
+fn config_value(raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                '"' => break,
+                _ => out.push(c),
+            }
+        }
+        return out;
+    }
+    let end = raw.find(['#', ';']).unwrap_or(raw.len());
+    raw[..end].trim().to_string()
+}
+
+/// `remote.<name>.url` is multi-valued in git and accumulates in read
+/// order, and git fetches from the FIRST url — so the first value wins
+/// here and a later url line must not move the scope to another repository
+/// (review round 9, blocking).
+fn push_first_wins(into: &mut Vec<(String, String)>, entries: Vec<(String, String)>) {
+    for (key, value) in entries {
+        if !into.iter().any(|(k, _)| k == &key) {
+            into.push((key, value));
+        }
+    }
+}
+
+/// Last value wins for a single-valued key (`branch.<name>.remote`), as git
+/// reads its config files in order and a later file overrides an earlier
+/// one. Multi-valued keys (`remote.<name>.url`) use [`push_first_wins`].
 fn upsert_all(into: &mut Vec<(String, String)>, entries: Vec<(String, String)>) {
     for (key, value) in entries {
         match into.iter_mut().find(|(k, _)| k == &key) {
@@ -1733,6 +1776,89 @@ mod tests {
             github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::Unknown(_)
         ));
+    }
+
+    #[test]
+    fn git_config_syntax_is_read_as_git_reads_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let git_dir = temp.path().join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let config = git_dir.join("config");
+
+        // remote.<name>.url is multi-valued and git fetches from the FIRST
+        // url: a second url line must not move the scope to another
+        // repository (review round 9, blocking).
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n\turl = git@github.com:someone-else/other.git\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, repo, .. } => {
+                assert_eq!(
+                    (owner.as_str(), repo.as_str()),
+                    ("false-systems", "toimija")
+                )
+            }
+            other => panic!("expected the first url, got {other:?}"),
+        }
+        // An inline comment does not change a value: `worktreeConfig = true
+        // # enabled` still enables the extension (review round 9, blocking).
+        std::fs::write(
+            &config,
+            "[extensions]\n\tworktreeConfig = true # enabled\n\
+             [remote \"origin\"]\n\turl = git@github.com:someone-else/other.git\n\
+             [remote \"upstream\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        std::fs::write(
+            git_dir.join("config.worktree"),
+            "[branch \"work\"]\n\tremote = upstream\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, .. } => assert_eq!(name, "upstream"),
+            other => panic!("expected the config.worktree scope, got {other:?}"),
+        }
+        // A bare key is boolean true in git: a bare `worktreeConfig`
+        // enables the extension all the same (review round 9, blocking).
+        std::fs::write(
+            &config,
+            "[extensions]\n\tworktreeConfig\n\
+             [remote \"origin\"]\n\turl = git@github.com:someone-else/other.git\n\
+             [remote \"upstream\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, .. } => assert_eq!(name, "upstream"),
+            other => panic!("expected the config.worktree scope, got {other:?}"),
+        }
+        // Quoted values are unquoted as git reads them.
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = \"git@github.com:false-systems/toimija.git\"\n",
+        )
+        .unwrap();
+        std::fs::remove_file(git_dir.join("config.worktree")).unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, repo, .. } => {
+                assert_eq!(
+                    (owner.as_str(), repo.as_str()),
+                    ("false-systems", "toimija")
+                )
+            }
+            other => panic!("expected the quoted url parsed, got {other:?}"),
+        }
+        // A comment line inside a remote section adds no url.
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\t# url = git@github.com:someone-else/other.git\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, .. } => assert_eq!(owner, "false-systems"),
+            other => panic!("expected the comment ignored, got {other:?}"),
+        }
     }
 
     #[test]
