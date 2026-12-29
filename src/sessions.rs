@@ -2778,11 +2778,18 @@ mod tests {
     /// per folder — a child whose `.git` cannot be stated (a permission
     /// denial, say) refuses the catch-all rather than reading as "no
     /// repository here". A child that is a plain file cannot hold a `.git`
-    /// and reads as absence.
+    /// and reads as absence. Skipped when running as root: mode bits do not
+    /// deny root traversal, so the denial cannot be simulated there.
     #[cfg(unix)]
     #[test]
     fn an_uninspectable_child_refuses_the_catch_all_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
+        // Root (or CAP_DAC_OVERRIDE) traverses a mode-000 directory, so the
+        // denial cannot be simulated there; the refusal path itself is
+        // pinned by the unreadable-folder test above.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let ws = canonical(temp.path()).join("ws");
         let blocked = ws.join("blocked");
