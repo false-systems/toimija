@@ -84,6 +84,19 @@ has the details.
 | You want to see work across branches | `toimija graph` |
 | You want to see what's waiting for you | `toimija pending` |
 
+`toimija sessions` lists the sessions working on this repository and warns
+where they overlap — the same branch, the same worktree, declared scopes
+that intersect. Each scope path is taken from the folder its session works
+in, and a warning names the resolved places that actually conflict, not the
+spellings declared. A catch-all entry — one that resolves to the folder the
+session works in or to a folder above it, such as `.` — is bounded (W-8,
+after the 2026-12-29 session-overlap incident): it may not reach above the
+repository the session works in, and it may not name a folder that directly
+holds sibling repositories, accidental empty `.git` or not. A refused
+catch-all names nothing, and the listing says so in the warnings. The
+warnings describe; they are not locks or assignments. [The
+manual](docs/reference.md) has the details.
+
 ## Where the work stands
 
 > We do not ask the model to understand the repo first. We ask Git what state the repo is in.
