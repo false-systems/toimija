@@ -2058,11 +2058,18 @@ fn say_reading_gaps(what: &str, reading: &crate::coverage::Reading) {
 /// rename of a complete file, and once it is visible nothing after it can
 /// fail — so no concurrent writer can ever link `previous` to an envelope
 /// that is later rolled back (review round 2, look). A failed envelope write
-/// is said as an error after the primary file stands, and a retry
-/// regenerates the same content-addressed id. (ohjaa orders its decision
-/// envelope before the node write because ohjaa commits both into git
-/// history in one commit; this store is plain files, where the primary
-/// artifact standing without its shadow envelope is said and retryable.)
+/// is said as an error after the primary file stands and leaves no partial
+/// file; a retry writes a fresh envelope linking the heads current then (the
+/// hashed timestamps and heads are recomputed, so the id is not necessarily
+/// the same — review round 3, look). Concurrent shadow handovers on one
+/// branch can order the envelope DAG differently from the note files; the
+/// files are authoritative and `written_at` orders the declarations, and a
+/// projector exposes conflicts rather than choosing a winner (ARC-005) —
+/// write serialization belongs to the producer-switch decision. (ohjaa
+/// orders its decision envelope before the node write because ohjaa commits
+/// both into git history in one commit; this store is plain files, where the
+/// primary artifact standing without its shadow envelope is said and
+/// retryable.)
 fn write_handover_envelope(
     common: &std::path::Path,
     handover: &work::Handover,
