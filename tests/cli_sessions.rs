@@ -34,7 +34,7 @@ fn now_secs() -> u64 {
 /// `toimija` in `dir`, outside any session, with an empty state directory of
 /// its own: no session outside any repository but those a test writes.
 fn toimija_at(dir: &Path, state: &Path) -> Command {
-    let mut command = Command::cargo_bin("toimija").unwrap();
+    let mut command = common::toimija_command();
     command
         .current_dir(dir)
         .env("TOIMIJA_STATE_DIR", state)
@@ -351,8 +351,7 @@ fn a_run_reads_as_live_while_it_runs_and_leaves_no_marker() {
     )
     .unwrap();
     fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
@@ -398,8 +397,7 @@ fn run_removes_the_markers_of_sessions_that_ended_without_removing_them() {
     write_marker(temp.path(), "100-2", &live_marker("100-2", "alive", 0));
     write_marker(temp.path(), "100-3", "{corrupt");
 
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
@@ -444,8 +442,7 @@ fn partial_out_with(dir: &Path, args: &[&str], state: &Path) -> String {
 
 fn toimija_out_exiting(dir: &Path, args: &[&str], state: &Path, code: i32) -> String {
     let home = tempfile::tempdir().unwrap();
-    let assert = Command::cargo_bin("toimija")
-        .unwrap()
+    let assert = common::toimija_command()
         .current_dir(dir)
         .envs(common::scenarios::HERMETIC_GIT_ENV)
         .env("HOME", home.path())
@@ -867,8 +864,7 @@ fn finished_worktrees_not_all_worked_out_exit_4() {
     // `git status` cannot read a candidate's index.
     fs::write(repo.join(".git/worktrees/gone/index"), "not an index").unwrap();
     let home = tempfile::tempdir().unwrap();
-    let output = Command::cargo_bin("toimija")
-        .unwrap()
+    let output = common::toimija_command()
         .current_dir(&repo)
         .envs(common::scenarios::HERMETIC_GIT_ENV)
         .env("HOME", home.path())

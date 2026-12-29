@@ -53,6 +53,44 @@ pub fn git_available() -> bool {
         .unwrap_or(false)
 }
 
+/// The default-off opt-in shadow gates (T-2/T-3 durable-envelope shadow
+/// `TOIMIJA_ENVELOPES_V1`, T-5 sessions-schema shadow `TOIMIJA_SESSIONS_V1`).
+/// A caller shell with either set leaks it into every spawned `toimija` and
+/// flips assertions about default behavior, so test commands scrub both:
+/// the gate is an explicit probe parameter, set only by the test that means
+/// to probe it — never read from the caller's environment (review finding:
+/// the default-off tests inherited the caller shadow env). The sweep covers
+/// every test that runs a gate-sensitive subcommand — `intent`, `handover`,
+/// `sessions --json` — directly or as a wrapped child (a child inherits the
+/// outer command's scrubbed environment).
+pub const DEFAULT_OFF_GATE_ENV: [&str; 2] = ["TOIMIJA_ENVELOPES_V1", "TOIMIJA_SESSIONS_V1"];
+
+/// Scrub the default-off shadow gates from an assert_cmd command that
+/// spawns `toimija` (see [`DEFAULT_OFF_GATE_ENV`]). A probe test sets the
+/// gate explicitly afterwards, which overrides the removal.
+pub fn scrub_default_off_gates(command: &mut assert_cmd::Command) {
+    for var in DEFAULT_OFF_GATE_ENV {
+        command.env_remove(var);
+    }
+}
+
+/// The same scrub for a std command (see [`DEFAULT_OFF_GATE_ENV`]).
+pub fn scrub_default_off_gates_std(command: &mut Command) {
+    for var in DEFAULT_OFF_GATE_ENV {
+        command.env_remove(var);
+    }
+}
+
+/// A `toimija` command for tests: the binary with the default-off shadow
+/// gates scrubbed (see [`DEFAULT_OFF_GATE_ENV`]), so a caller shell can
+/// never flip a test's default behavior. Probe tests set the gate
+/// explicitly afterwards, which overrides the removal.
+pub fn toimija_command() -> assert_cmd::Command {
+    let mut command = assert_cmd::Command::cargo_bin("toimija").unwrap();
+    scrub_default_off_gates(&mut command);
+    command
+}
+
 /// Run `git <args>` in `path`, asserting success. Hermetic: see module docs.
 pub fn run_git(path: &Path, args: &[&str]) {
     let output = git_at(path).args(args).output().unwrap();

@@ -78,7 +78,7 @@ fn digest(text: &str) -> String {
 }
 
 fn intent_command(repo: &Path, text: &str, shadow: bool) -> Command {
-    let mut command = Command::cargo_bin("toimija").unwrap();
+    let mut command = common::toimija_command();
     command
         .current_dir(repo)
         .env_remove("TOIMIJA_WORK_ID")
@@ -172,7 +172,7 @@ fn the_handover_envelope_rides_the_default_off_shadow() {
     let temp = tempfile::tempdir().unwrap();
     init_git_repo(temp.path());
     let handover = |shadow: bool| {
-        let mut command = Command::cargo_bin("toimija").unwrap();
+        let mut command = common::toimija_command();
         command.current_dir(temp.path()).args([
             "handover",
             "--unfinished",
@@ -258,8 +258,7 @@ fn a_partial_store_refuses_the_shadow_write_and_exits_4() {
     let dir = envelopes_dir(temp.path(), "toimija-handover.v1");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(format!("{corrupt}.json")), "not json").unwrap();
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env("TOIMIJA_ENVELOPES_V1", "1")
         .args(["handover", "--next", "run the gate"])
@@ -288,8 +287,7 @@ fn the_shadow_passes_name_and_role_as_digests_not_raw_text() {
     init_git_repo(temp.path());
     write_marker(temp.path(), "100-1");
 
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
@@ -331,7 +329,7 @@ fn the_shadow_says_no_envelope_outside_a_repository() {
     let state = tempfile::tempdir().unwrap();
     write_marker(state.path(), "100-1");
     let intent = |shadow: bool| {
-        let mut command = Command::cargo_bin("toimija").unwrap();
+        let mut command = common::toimija_command();
         command
             .current_dir(temp.path())
             .env_remove("TOIMIJA_WORK_ID")

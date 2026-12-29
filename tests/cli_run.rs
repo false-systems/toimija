@@ -1639,8 +1639,7 @@ fn run_takes_the_flags_ohjaa_launches_with_and_sessions_reports_what_it_reads() 
     .unwrap();
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
 
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
@@ -1693,8 +1692,7 @@ fn run_takes_the_flags_ohjaa_launches_with_and_sessions_reports_what_it_reads() 
     assert_eq!(session["pid_check"], "alive");
     assert!(session["last_seen_at"].as_u64().is_some(), "{session}");
 
-    let after = Command::cargo_bin("toimija")
-        .unwrap()
+    let after = common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))

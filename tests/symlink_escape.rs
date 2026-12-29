@@ -54,7 +54,7 @@ impl Fixture {
     }
 
     fn toimija(&self) -> Command {
-        let mut command = Command::cargo_bin("toimija").unwrap();
+        let mut command = common::toimija_command();
         command
             .current_dir(&self.repo)
             .env_remove("TOIMIJA_WORK_ID")

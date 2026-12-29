@@ -88,6 +88,10 @@ impl Sandbox {
             .env("GIT_TRACE2_EVENT", &trace)
             .env_remove("TOIMIJA_RUN")
             .stdin(Stdio::null());
+        // The default-off shadow gates are scrubbed, never inherited from
+        // the caller's shell (common::DEFAULT_OFF_GATE_ENV); the probes
+        // below set them explicitly, after the scrub.
+        common::scrub_default_off_gates_std(&mut command);
         match session {
             Some(id) => {
                 command.env("TOIMIJA_SESSION", id);
