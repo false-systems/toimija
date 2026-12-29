@@ -13,9 +13,17 @@ then re-aligned against the producer's in-progress `src/pr.rs`, and the
 authored fixture was replaced by a copy of the real capture (producer commit
 `2afd19e`). The producer's review round 2 (`edae019`) regenerated the capture
 (new head/base/receipt/at values, same shape) and added the `--remote NAME`
-pin to the emitter; this copy was re-copied from `edae019` and is
-byte-identical to the producer's committed fixture (re-verified with `diff`
-before this slice's handover).
+pin to the emitter; this copy was re-copied from `edae019`.
+
+Re-alignment at this slice's handover, against the producer's branch HEAD
+(`e3c9d2c`, including their review round 3, `49db0e8`): the fixture is still
+byte-identical (re-verified with `diff`); the emitter's CLI is unchanged
+(`sykli status --pr N --json [--remote NAME]`); the word sets are unchanged;
+and the round-3 tightenings are fail-closed on this consumer — a remote whose
+URL is not a recognized GitHub form is now refused with exit 2 and no
+document, which this consumer reads as unknown (any non-zero exit), and
+`findings: null` when no note reads is displayed as no counts (counts are
+shown only when they are JSON numbers).
 
 ## Alignment status against the producer's spec (`sykli-status-pr.v1.md`)
 
