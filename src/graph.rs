@@ -942,20 +942,28 @@ pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     let only = |proof: Proof| (proof, Gate::default());
     let output = match bounded_tool_output(&mut asked, TOOL_DEADLINE, TOOL_OUTPUT_CAP) {
         Ok(output) => output,
-        // Without sykli the one thing still known is whether the commit
-        // carries a contract at all: one that does not is gated by nothing.
-        Err(ToolFailed::NotFound) if !carries_contract(repo_root, commit) => {
-            return only(Proof::NoGate);
-        }
-        Err(ToolFailed::NotFound) => {
-            return only(Proof::Unknown("sykli is not installed".to_string()));
-        }
-        Err(ToolFailed::Said(reason)) => {
-            if !carries_contract(repo_root, commit) {
-                return only(Proof::NoGate);
+        Err(ToolFailed::NotFound) => match carries_contract(repo_root, commit) {
+            // Without sykli the one thing still known is whether the commit
+            // carries a contract at all: one that does not is gated by nothing.
+            ContractAt::Absent => return only(Proof::NoGate),
+            ContractAt::Carries => {
+                return only(Proof::Unknown("sykli is not installed".to_string()));
             }
-            return only(Proof::Unknown(reason));
-        }
+            ContractAt::Unknown(reason) => {
+                return only(Proof::Unknown(format!(
+                    "sykli is not installed; whether the commit carries a contract is unknown: {reason}"
+                )));
+            }
+        },
+        Err(ToolFailed::Said(reason)) => match carries_contract(repo_root, commit) {
+            ContractAt::Absent => return only(Proof::NoGate),
+            ContractAt::Carries => return only(Proof::Unknown(reason)),
+            ContractAt::Unknown(git_reason) => {
+                return only(Proof::Unknown(format!(
+                    "{reason}; whether the commit carries a contract is unknown: {git_reason}"
+                )));
+            }
+        },
     };
     let Ok(status) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
         let said = String::from_utf8_lossy(&output.stderr);
@@ -1127,12 +1135,14 @@ fn branch_status_from(sykli: &str, repo_root: &Path) -> Result<serde_json::Value
 /// or sykli cannot say; then a warning names it. The default branch's tip, as
 /// sykli names it, is given none, nor is a commit that carries no contract
 /// unless the base it lands on does (`base_has_contract`, asked of sykli's
-/// base commit). A sykli older than landing workflows
+/// base commit; a base whose contract read could not answer is not taken for
+/// contract-less — the tip keeps what it is given, and a warning says why).
+/// A sykli older than landing workflows
 /// gives no `land` for any branch, and its hook asks nothing of a person.
 pub fn with_approvals(
     graph: &mut Graph,
     status: &Result<serde_json::Value, String>,
-    base_has_contract: &dyn Fn(&str) -> bool,
+    base_has_contract: &dyn Fn(&str) -> ContractAt,
 ) {
     let listed: &[serde_json::Value] = match status {
         Ok(status) => status["branches"].as_array().map_or(&[], Vec::as_slice),
@@ -1155,7 +1165,8 @@ pub fn with_approvals(
     // A commit with no contract asks nothing of a person where the base has
     // none either (a repository that does not use sykli); where the base
     // has one, sykli's hook refuses taking it away. Asked once, and only
-    // where there is such a commit.
+    // where there is such a commit. `None` is sykli naming no base commit,
+    // which reads as today's "no contract at the base".
     let contract_at_base = std::cell::OnceCell::new();
     let (mut unknown, mut unreadable) = (Vec::new(), Vec::new());
     // The branches whose landing sykli could not say, for its warnings.
@@ -1165,8 +1176,16 @@ pub fn with_approvals(
             continue;
         };
         let base = measured_against.is_some_and(|commit| tip.commit == commit);
+        // Ungated only where the base definitively carries no contract (or
+        // sykli named no base, as before): a base whose contract read could
+        // not answer is not taken for contract-less — the tip keeps what it
+        // is given, and the warning below says why (owner item 4). Asked
+        // once, and only where a no-contract tip is examined, as before.
         let ungated = tip.proof == Proof::NoGate
-            && !*contract_at_base.get_or_init(|| measured_against.is_some_and(base_has_contract));
+            && !matches!(
+                contract_at_base.get_or_init(|| measured_against.map(base_has_contract)),
+                Some(ContractAt::Carries) | Some(ContractAt::Unknown(_))
+            );
         if base || ungated {
             continue;
         }
@@ -1211,6 +1230,11 @@ pub fn with_approvals(
         graph.warnings.push(format!(
             "the approval kept for {} cannot be read",
             unreadable.join(", ")
+        ));
+    }
+    if let Some(Some(ContractAt::Unknown(reason))) = contract_at_base.get() {
+        graph.warnings.push(format!(
+            "whether the base commit carries a contract is unknown: {reason}"
         ));
     }
     if let Ok(status) = status
@@ -1286,15 +1310,90 @@ fn approval_of(land: &serde_json::Value) -> Option<Approval> {
     })
 }
 
-pub fn carries_contract(repo_root: &Path, commit: &str) -> bool {
-    ["sykli.json", "sykli.rs"].iter().any(|contract| {
+/// Whether a commit carries a sykli contract, as git could say it.
+/// `Unknown` is a said gap — git could not answer within the bound — never
+/// a confident "no contract": the raw `git cat-file -e` this replaces
+/// waited unbounded, and a hang or a failed spawn read as "no contract"
+/// (PR #330 follow-up, owner item 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractAt {
+    /// The commit carries a contract (`sykli.json` or `sykli.rs`).
+    Carries,
+    /// git answered: no contract is there.
+    Absent,
+    /// git could not answer within the bound; the reason is said.
+    Unknown(String),
+}
+
+pub fn carries_contract(repo_root: &Path, commit: &str) -> ContractAt {
+    carries_contract_with(&crate::command::BoundedCommandRunner, repo_root, commit)
+}
+
+/// [`carries_contract`] with the runner given, so a test can say what git
+/// answers. The bound itself lives in [`crate::command::BoundedCommandRunner`]
+/// and is pinned by its own tests. A contract read that cannot answer is
+/// `Unknown`; one that answers "not there" is `Absent`; any contract there
+/// is `Carries`.
+fn carries_contract_with(
+    runner: &dyn crate::command::CommandRunner,
+    repo_root: &Path,
+    commit: &str,
+) -> ContractAt {
+    // Every failure is kept and said, none overwritten: a later failed read
+    // must not hide an earlier one's reason behind a generic note (review
+    // round 2, look).
+    let mut reasons: Vec<String> = Vec::new();
+    // Asked once, and only where a read failed: whether this clone could
+    // fetch the object the read missed.
+    let partial = std::cell::OnceCell::new();
+    // The config read's own failure, said once at the end.
+    let mut partial_unasked: Option<String> = None;
+    for contract in ["sykli.json", "sykli.rs"] {
         // Pinned to this repository: no inherited GIT_DIR answers for another.
-        crate::command::git_command(repo_root)
-            .args(["cat-file", "-e", &format!("{commit}:{contract}")])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+        match runner.run(
+            repo_root,
+            "git",
+            &["cat-file", "-e", &format!("{commit}:{contract}")],
+        ) {
+            Ok(output) if output.status == 0 => return ContractAt::Carries,
+            Ok(output) => {
+                // git answered "not there" — but the runner forbids lazy
+                // fetch, so in a partial clone a missing object may be one
+                // fetching is forbidden to fetch. That is not a definitive
+                // "no contract": say unknown (review round 1, blocking).
+                match partial.get_or_init(|| crate::work::partial_clone_asked(runner, repo_root)) {
+                    Ok(true) => reasons.push(format!(
+                        "git cat-file -e exited {} in a partial clone, which could fetch \
+                         {commit}:{contract}; fetching is forbidden",
+                        output.status
+                    )),
+                    // A full clone: git's "not there" is definitive.
+                    Ok(false) => {}
+                    // The config read itself could not answer, so the
+                    // non-zero read cannot be read as "not there" either:
+                    // say both, never Absent (review round 2, blocking).
+                    Err(ask) => {
+                        reasons.push(format!(
+                            "git cat-file -e exited {} for {commit}:{contract}",
+                            output.status
+                        ));
+                        if partial_unasked.is_none() {
+                            partial_unasked = Some(ask.clone());
+                        }
+                    }
+                }
+            }
+            Err(error) => reasons.push(error.to_string()),
+        }
+    }
+    if let Some(ask) = partial_unasked {
+        reasons.push(ask);
+    }
+    if reasons.is_empty() {
+        ContractAt::Absent
+    } else {
+        ContractAt::Unknown(reasons.join("; "))
+    }
 }
 
 pub fn render_text(graph: &Graph) -> String {
@@ -2631,7 +2730,7 @@ mod tests {
         };
 
         let mut read = graph();
-        with_approvals(&mut read, &Ok(status.clone()), &|_| false);
+        with_approvals(&mut read, &Ok(status.clone()), &|_| ContractAt::Absent);
         assert_eq!(
             approval(&read, "needs"),
             Some(("needed".to_string(), owned(&["AGENTS.md", "land itself"])))
@@ -2685,7 +2784,7 @@ mod tests {
             Line::Tip { tip, .. } => tip.branches == ["odd"] || tip.branches == ["fine"],
             Line::Edge { .. } => true,
         });
-        with_approvals(&mut only_odd, &Ok(status.clone()), &|_| false);
+        with_approvals(&mut only_odd, &Ok(status.clone()), &|_| ContractAt::Absent);
         assert!(
             only_odd
                 .warnings
@@ -2708,7 +2807,7 @@ mod tests {
         // branch's own tip is what sykli measures against.
         let mut against = graph();
         against.base = Some("needs".to_string());
-        with_approvals(&mut against, &Ok(status.clone()), &|_| false);
+        with_approvals(&mut against, &Ok(status.clone()), &|_| ContractAt::Absent);
         assert_eq!(
             approval(&against, "needs")
                 .map(|(state, _)| state)
@@ -2726,7 +2825,7 @@ mod tests {
         with_approvals(
             &mut unasked,
             &Err("sykli is not installed".to_string()),
-            &|_| true,
+            &|_| ContractAt::Carries,
         );
         for unknown in ["fine", "needs", "origin/main"] {
             assert_eq!(
@@ -2751,7 +2850,7 @@ mod tests {
         with_approvals(
             &mut older,
             &Ok(serde_json::json!({"branches": [{"branch": "needs"}]})),
-            &|_| true,
+            &|_| ContractAt::Carries,
         );
         assert!(tips(&older).iter().all(|tip| tip.approval.is_none()));
         assert!(older.warnings.is_empty(), "{:?}", older.warnings);
@@ -2764,7 +2863,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         with_approvals(&mut deleted, &Ok(status.clone()), &|commit| {
             asked.borrow_mut().push(commit.to_string());
-            true
+            ContractAt::Carries
         });
         assert_eq!(
             asked.into_inner(),
@@ -2784,6 +2883,192 @@ mod tests {
             deleted.warnings
         );
         assert_eq!(approval(&read, "nogate"), None);
+
+        // The base's contract read could not answer: the no-contract tip is
+        // not taken for ungated — it keeps what it is given, and a warning
+        // says why (owner item 4: never a confident "no contract").
+        let mut unread = graph();
+        with_approvals(&mut unread, &Ok(status.clone()), &|_| {
+            ContractAt::Unknown("the tool did not answer within 10s".to_string())
+        });
+        assert_eq!(
+            approval(&unread, "nogate"),
+            Some(("unknown".to_string(), Vec::new())),
+            "a base whose contract read failed is not taken for contract-less"
+        );
+        assert!(
+            unread.warnings.iter().any(|warning| {
+                warning.contains("carries a contract is unknown")
+                    && warning.contains("did not answer within 10s")
+            }),
+            "{:?}",
+            unread.warnings
+        );
+    }
+
+    /// The contract read's answers, asked through a runner that says them
+    /// (owner item 4): a git that cannot answer is `Unknown` with its
+    /// reason said — never a confident "no contract" — and one contract
+    /// there is `Carries` whatever another read said.
+    #[test]
+    fn the_contract_read_says_carries_absent_or_unknown() {
+        enum Answer {
+            Exit(i32),
+            Fail(&'static str),
+        }
+        /// What the partial-clone config read answers.
+        #[derive(Clone, Copy)]
+        enum Config {
+            /// No promisor remote: a full clone.
+            Full,
+            /// A promisor remote: a partial clone.
+            Partial,
+            /// The config read itself cannot answer.
+            Fail(&'static str),
+        }
+        struct Says {
+            answers: std::cell::RefCell<Vec<Answer>>,
+            config: Config,
+        }
+        impl crate::command::CommandRunner for Says {
+            fn run(
+                &self,
+                _cwd: &Path,
+                _program: &str,
+                args: &[&str],
+            ) -> std::io::Result<crate::command::CommandOutput> {
+                if args.first() == Some(&"config") {
+                    // The partial-clone check.
+                    return match self.config {
+                        Config::Full => Ok(crate::command::CommandOutput {
+                            status: 1,
+                            stdout: Vec::new(),
+                            stderr: Vec::new(),
+                        }),
+                        Config::Partial => Ok(crate::command::CommandOutput {
+                            status: 0,
+                            stdout: b"remote.origin.promisor true\n".to_vec(),
+                            stderr: Vec::new(),
+                        }),
+                        Config::Fail(reason) => Err(std::io::Error::other(reason)),
+                    };
+                }
+                match self.answers.borrow_mut().remove(0) {
+                    Answer::Exit(status) => Ok(crate::command::CommandOutput {
+                        status,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    }),
+                    Answer::Fail(reason) => Err(std::io::Error::other(reason)),
+                }
+            }
+        }
+        let says = |answers: Vec<Answer>, config: Config| Says {
+            answers: std::cell::RefCell::new(answers),
+            config,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let commit = "abc123";
+        // git answers "there" on the first contract read.
+        assert_eq!(
+            carries_contract_with(
+                &says(vec![Answer::Exit(0)], Config::Full),
+                dir.path(),
+                commit
+            ),
+            ContractAt::Carries
+        );
+        // git answers "not there" for both contracts.
+        assert_eq!(
+            carries_contract_with(
+                &says(vec![Answer::Exit(1), Answer::Exit(1)], Config::Full),
+                dir.path(),
+                commit
+            ),
+            ContractAt::Absent
+        );
+        // git cannot answer: unknown, the reason said — never Absent.
+        assert_eq!(
+            carries_contract_with(
+                &says(
+                    vec![
+                        Answer::Fail("the tool did not answer within 10s"),
+                        Answer::Exit(1),
+                    ],
+                    Config::Full,
+                ),
+                dir.path(),
+                commit
+            ),
+            ContractAt::Unknown("the tool did not answer within 10s".to_string())
+        );
+        // A read that cannot answer does not hide a contract that is there.
+        assert_eq!(
+            carries_contract_with(
+                &says(
+                    vec![
+                        Answer::Fail("the tool did not answer within 10s"),
+                        Answer::Exit(0),
+                    ],
+                    Config::Full,
+                ),
+                dir.path(),
+                commit
+            ),
+            ContractAt::Carries
+        );
+        // A partial clone: a failed read may have needed a fetch that is
+        // forbidden, so the answer is unknown — not "no contract" (review
+        // round 1, blocking). The same failed reads in a full clone above
+        // answered Absent.
+        match carries_contract_with(
+            &says(vec![Answer::Exit(1), Answer::Exit(1)], Config::Partial),
+            dir.path(),
+            commit,
+        ) {
+            ContractAt::Unknown(reason) => {
+                assert!(reason.contains("partial clone"), "{reason}");
+                assert!(reason.contains("fetching is forbidden"), "{reason}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+        // The config read itself cannot answer: the failed reads still
+        // cannot be read as "not there" — unknown, with the config failure
+        // said, never Absent (review round 2, blocking).
+        match carries_contract_with(
+            &says(
+                vec![Answer::Exit(1), Answer::Exit(1)],
+                Config::Fail("the tool did not answer within 10s"),
+            ),
+            dir.path(),
+            commit,
+        ) {
+            ContractAt::Unknown(reason) => {
+                assert!(reason.contains("could not be asked"), "{reason}");
+                assert!(reason.contains("did not answer within 10s"), "{reason}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+        // A later failed read does not hide an earlier one's reason: the
+        // timeout stays said next to the partial-clone note (review round 2,
+        // look).
+        match carries_contract_with(
+            &says(
+                vec![
+                    Answer::Fail("the tool did not answer within 10s"),
+                    Answer::Exit(1),
+                ],
+                Config::Partial,
+            ),
+            dir.path(),
+            commit,
+        ) {
+            ContractAt::Unknown(reason) => {
+                assert!(reason.contains("did not answer within 10s"), "{reason}");
+                assert!(reason.contains("partial clone"), "{reason}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
     }
 
     /// Without sykli the branches' landing cannot be asked: said, never an

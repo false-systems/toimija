@@ -1327,6 +1327,55 @@ fn without_sykli_proof_is_unknown_never_a_pass() {
     assert_eq!(output.status.code(), Some(4), "{view}");
 }
 
+/// PR #330 follow-up (owner item 4): the pane opener was a raw
+/// `Command::status()` that waited unbounded. An opener that cannot answer
+/// within the bound is now killed, reaped and said — never a hang. The fake
+/// `tmux` below sleeps past any bound on every call; with TMUX set the
+/// opener is `sh -c <tmux script>`, so the first `tmux` call is what runs.
+/// On the pre-fix tree this test hangs out the sleeps and fails; with the
+/// bound it returns in about the deadline and says why.
+#[cfg(unix)]
+#[test]
+fn side_open_says_the_opener_is_bounded_when_it_cannot_answer() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    sandbox.workspace_file("projects:\n  - name: Tools\n    repositories: [teller]\n");
+    real_repository(&sandbox, "teller");
+    let bin = sandbox.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let tmux = bin.join("tmux");
+    fs::write(&tmux, "#!/bin/sh\nsleep 30\nexit 0\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&tmux).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&tmux, permissions).unwrap();
+    }
+    // The fake tmux first, then the real tools (git among them).
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let started = std::time::Instant::now();
+    let output = sandbox
+        .toimija(&sandbox.root)
+        .env("PATH", &path)
+        .env("TMUX", "1")
+        .env("TMUX_PANE", "%0")
+        .args(["side", "--open"])
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        elapsed < std::time::Duration::from_secs(25),
+        "the opener hung past the bound ({elapsed:?}): {stderr}"
+    );
+    assert!(
+        stderr.contains("did not answer within 10s"),
+        "the bound's reason was not said: {stderr}"
+    );
+}
+
 #[test]
 fn a_project_that_is_not_declared_is_refused_with_the_ones_that_are() {
     let sandbox = Sandbox::new();

@@ -669,13 +669,30 @@ pub fn base_report(
         })
         .collect();
     if !gone.is_empty() {
-        if partial_clone(runner, dir) {
+        // Whether this clone could fetch an object the lookup would miss is
+        // asked tri-state: a check that itself fails must not read as "full
+        // clone" — in a partial clone the lookup below could attempt a lazy
+        // fetch, a network call Toimija refuses to make (owner ruling
+        // 2026-12-29, "fold in now"). A refusal says its reason; nothing is
+        // claimed either way.
+        let asked = partial_clone_asked(runner, dir);
+        if asked == Ok(true) {
             // A partial clone may fetch a missing object, which is a network
             // call Toimija refuses to make. Nothing is claimed either way.
             for (branch, head) in gone {
                 report.gaps.push(format!(
                     "the recorded head of {branch} ({head}) is not looked up: a partial clone \
                      could fetch it"
+                ));
+            }
+        } else if let Err(reason) = &asked {
+            // The check itself could not answer, so the clone may be
+            // partial: the lookup is refused exactly as above, with the
+            // reason said — never a quiet lookup that could fetch, never a
+            // claim.
+            for &(branch, head) in &gone {
+                report.gaps.push(format!(
+                    "the recorded head of {branch} ({head}) is not looked up: {reason}"
                 ));
             }
         } else {
@@ -1039,11 +1056,18 @@ impl DefaultBranch {
     }
 }
 
-/// Whether the clone fetches missing objects on demand (a promisor remote).
-/// One `git config` read, which follows includes and normalizes the value and
-/// touches no object; only asked where a handover outlived its branch.
-fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
-    runner
+/// Whether the clone fetches missing objects on demand (a promisor remote),
+/// as git's own config says. One `git config` read, which follows includes
+/// and normalizes the value and touches no object; asked only where a lookup
+/// might miss an object this clone could fetch: the gone-head gate in
+/// [`base_report`] and graph's contract read. `Err` where the config read
+/// itself could not answer: a failed check must never read as "full clone" —
+/// that turned a missing contract object into a confident `Absent` (review
+/// round 2, blocking) and would let the gone-head lookup attempt a lazy
+/// fetch, a network call Toimija refuses to make (owner ruling 2026-12-29,
+/// "fold in now").
+pub(crate) fn partial_clone_asked(runner: &dyn CommandRunner, dir: &Path) -> Result<bool, String> {
+    let output = runner
         .run(
             dir,
             "git",
@@ -1054,17 +1078,22 @@ fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
                 r"^remote\..*\.promisor$",
             ],
         )
-        .is_ok_and(|output| {
-            output.status == 0
-                // Lossy read stays: a boolean answer — whether any line's
-                // last word is "true" — that a U+FFFD cannot forge; no
-                // identity is decoded here (WP-08B FS-005 / WI-6b).
-                && output.stdout_lossy().lines().any(|line| {
-                    line.split_whitespace()
-                        .last()
-                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-                })
-        })
+        .map_err(|error| format!("whether the clone is partial could not be asked: {error}"))?;
+    match output.status {
+        // Lossy read stays: a boolean answer — whether any line's last word
+        // is "true" — that a U+FFFD cannot forge; no identity is decoded
+        // here (WP-08B FS-005 / WI-6b).
+        0 => Ok(output.stdout_lossy().lines().any(|line| {
+            line.split_whitespace()
+                .last()
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        })),
+        // `--get-regexp` exits 1 where no promisor is configured.
+        1 => Ok(false),
+        status => Err(format!(
+            "whether the clone is partial could not be asked: git config exited {status}"
+        )),
+    }
 }
 
 /// The clone's default branch, read from its files: `origin/HEAD`'s target,
@@ -2290,6 +2319,19 @@ mod tests {
         assert!(gaps[0].contains("skipped"), "{gaps:?}");
     }
 
+    /// What `git config` answers for the promisor check.
+    #[derive(Clone, Copy)]
+    enum Promisor {
+        /// No promisor remote: a full clone.
+        Full,
+        /// A promisor remote: a partial clone.
+        Partial,
+        /// The config read itself cannot answer.
+        Fail(&'static str),
+        /// git config exits with a status that is neither 0 nor 1.
+        Status(i32),
+    }
+
     struct MergedThenRevList {
         calls: std::cell::RefCell<Vec<Vec<String>>>,
         merged: String,
@@ -2297,8 +2339,8 @@ mod tests {
         rev_status: i32,
         /// Heads `cat-file` reports as gone from the object store.
         missing_heads: Vec<String>,
-        /// Whether `git config` reports a promisor remote.
-        promisor: bool,
+        /// What `git config` answers for the promisor check.
+        promisor: Promisor,
     }
 
     impl CommandRunner for MergedThenRevList {
@@ -2315,10 +2357,11 @@ mod tests {
             let (status, stdout, stderr) = if args.first() == Some(&"for-each-ref") {
                 (0, self.merged.clone().into_bytes(), Vec::new())
             } else if args.first() == Some(&"config") {
-                if self.promisor {
-                    (0, b"remote.origin.promisor true\n".to_vec(), Vec::new())
-                } else {
-                    (1, Vec::new(), Vec::new())
+                match self.promisor {
+                    Promisor::Full => (1, Vec::new(), Vec::new()),
+                    Promisor::Partial => (0, b"remote.origin.promisor true\n".to_vec(), Vec::new()),
+                    Promisor::Fail(reason) => return Err(std::io::Error::other(reason)),
+                    Promisor::Status(status) => (status, Vec::new(), Vec::new()),
                 }
             } else {
                 (
@@ -2398,7 +2441,7 @@ mod tests {
             lacking: format!("{open}\n{also_open}\n"),
             rev_status: 0,
             missing_heads: Vec::new(),
-            promisor: false,
+            promisor: Promisor::Full,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(
@@ -2442,7 +2485,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: Vec::new(),
-            promisor: false,
+            promisor: Promisor::Full,
         };
         let _ = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         let calls = runner.calls.borrow();
@@ -2468,7 +2511,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: Vec::new(),
-            promisor: false,
+            promisor: Promisor::Full,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(report.get("gone/x"), None);
@@ -2495,7 +2538,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: Vec::new(),
-            promisor: true,
+            promisor: Promisor::Partial,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(report.get("gone/x"), None);
@@ -2516,6 +2559,82 @@ mod tests {
         );
     }
 
+    /// The promisor check itself cannot answer: the lookup is refused
+    /// exactly as for a partial clone, with the reason said — never a quiet
+    /// lookup that could fetch, never a claim (owner ruling 2026-12-29,
+    /// "fold in now").
+    #[test]
+    fn an_unanswered_promisor_check_does_not_ask_for_a_gone_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "6".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: Promisor::Fail("the tool did not answer within 10s"),
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report.gaps().iter().any(|gap| {
+                gap.contains("not looked up")
+                    && gap.contains("could not be asked")
+                    && gap.contains("did not answer within 10s")
+            }),
+            "{:?}",
+            report.gaps()
+        );
+        let calls = runner.calls.borrow();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call[0] == "cat-file" || call[0] == "rev-list"),
+            "an unanswered check is never followed by a lookup that could fetch: {calls:?}"
+        );
+    }
+
+    /// A promisor check that exits with a status neither 0 nor 1 is the same
+    /// unanswered question: refused with the status said, never read as
+    /// "full clone".
+    #[test]
+    fn a_badly_exiting_promisor_check_does_not_ask_for_a_gone_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let head = "5".repeat(40);
+        let handovers = [gone_note("gone/x", &head)];
+        let runner = MergedThenRevList {
+            calls: std::cell::RefCell::new(Vec::new()),
+            merged: String::new(),
+            lacking: String::new(),
+            rev_status: 0,
+            missing_heads: Vec::new(),
+            promisor: Promisor::Status(128),
+        };
+        let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
+        assert_eq!(report.get("gone/x"), None);
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.contains("not looked up") && gap.contains("git config exited 128")),
+            "{:?}",
+            report.gaps()
+        );
+        let calls = runner.calls.borrow();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call[0] == "cat-file" || call[0] == "rev-list"),
+            "a badly exiting check is never followed by a lookup that could fetch: {calls:?}"
+        );
+    }
+
     #[test]
     fn a_failed_rev_list_is_a_gap_not_a_quiet_open() {
         let temp = tempfile::tempdir().unwrap();
@@ -2529,7 +2648,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 128,
             missing_heads: Vec::new(),
-            promisor: false,
+            promisor: Promisor::Full,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(report.get("gone/x"), None);
@@ -2562,7 +2681,7 @@ mod tests {
             lacking: String::new(),
             rev_status: 0,
             missing_heads: vec![pruned.clone()],
-            promisor: false,
+            promisor: Promisor::Full,
         };
         let report = base_report(&runner, temp.path(), &common, &main_branch(), &handovers);
         assert_eq!(
