@@ -1675,7 +1675,8 @@ generated-state folders at the root.
   files only at the paths a commit-status document names **inside the
   registered receipt locations** (the working copy's `.sykli/receipt.json`
   and `.sykli/receipts/`, the common git dir's `sykli/receipts/`, and a run's
-  own kept `rcpt_*.json` in `sykli/runs/<run>/`), and the three directory
+  own kept `rcpt_*.json` in `sykli/runs/<run>/` — real directories, never
+  links), and the three directory
   metadata stats (mtime and length, never content) `side` takes as its
   change fingerprint. A read the register denies is said as a structured
   gap and never performed. The ohjaa home, vessa's raw transcripts and refs,
