@@ -1850,7 +1850,12 @@ fn run_sessions(args: SessionsArgs) -> Result<i32> {
     let outside = matches!(discovered, None | Some(Err(ToimijaError::NotGitRepo)));
     let print = |report: &sessions::SessionsReport, empty: &str| -> Result<i32> {
         if args.json {
-            println!("{}", serde_json::to_string_pretty(report)?);
+            // T-5: the versioned document rides the default-off env shadow;
+            // the default output is byte-identical to today.
+            println!(
+                "{}",
+                sessions::report_json(report, sessions::sessions_schema_shadow())?
+            );
         } else {
             print!("{}", sessions::render_text(report, empty));
         }

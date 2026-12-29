@@ -1229,3 +1229,52 @@ fn legitimate_unicode_and_multiline_text_pass_through_safely() {
     assert_eq!(value["sessions"][0]["intent"], intent);
     assert_eq!(value["sessions"][0]["scope"][0], "docs/über.md");
 }
+
+/// CL-02-T T-5 (the owner's OQ-5 answer 2026-12-28): `sessions --json`
+/// carries `schema: "toimija-sessions.v1"` only under the default-off env
+/// opt-in shadow; the default document is the unversioned one vessa, leon
+/// and ohjaa already dual-read, byte-identical to today.
+#[test]
+fn the_sessions_schema_field_rides_the_default_off_env_shadow() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    write_marker(
+        temp.path(),
+        "100-1",
+        &marker_in("100-1", "codex", temp.path(), "budget", &[]),
+    );
+
+    // Default: no schema field, the unversioned document as today.
+    let plain = sessions_json_with(temp.path(), state.path());
+    assert!(plain.get("schema").is_none(), "{plain}");
+    assert_eq!(plain["sessions"][0]["id"], "100-1");
+
+    // Shadow on: the schema field appears and nothing else changes, so the
+    // landed dual-readers (vessa cockpit, leon live, ohjaa scan) read the
+    // same fields.
+    let assert = toimija_at(temp.path(), state.path())
+        .env("TOIMIJA_SESSIONS_V1", "1")
+        .args(["sessions", "--json"])
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let versioned: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(versioned["schema"], "toimija-sessions.v1");
+    let mut without_schema = versioned.clone();
+    without_schema.as_object_mut().unwrap().remove("schema");
+    assert_eq!(without_schema, plain, "only the schema field is added");
+
+    // Any other value of the gate keeps the default document.
+    let assert = toimija_at(temp.path(), state.path())
+        .env("TOIMIJA_SESSIONS_V1", "0")
+        .args(["sessions", "--json"])
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let other: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(other.get("schema").is_none(), "{other}");
+}

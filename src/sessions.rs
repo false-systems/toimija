@@ -1147,6 +1147,47 @@ fn join_labels(group: &[&SessionView]) -> String {
         .join(", ")
 }
 
+/// The schema ID of the versioned sessions document (CL-02-T T-5, the
+/// owner's OQ-5 answer 2026-12-28): `toimija-sessions.v1`. Consumers
+/// dual-read the unversioned document (no `schema` field) and this one —
+/// vessa (`src/cockpit.rs`), leon (`src/ui/live.rs`) and ohjaa
+/// (`src/scan.rs`) all landed that read; a document naming any other schema
+/// is refused by them, never parsed field by field.
+pub const SESSIONS_SCHEMA: &str = "toimija-sessions.v1";
+
+/// The env opt-in shadow gate for the versioned document (T-5, X-2): default
+/// off; `=1` emits `schema: toimija-sessions.v1`. Mirrors sykli's
+/// `SYKLI_COMMIT_STATUS_V2=1`. The default producer switch stays a separate
+/// explicit decision.
+pub const SESSIONS_SCHEMA_ENV: &str = "TOIMIJA_SESSIONS_V1";
+
+/// Whether the versioned sessions document is emitted (T-5): the env opt-in
+/// shadow, default off. Read at the command surface, never deep in a reader,
+/// so tests pass the choice explicitly.
+pub fn sessions_schema_shadow() -> bool {
+    std::env::var_os(SESSIONS_SCHEMA_ENV).is_some_and(|value| value == "1")
+}
+
+/// The sessions document as JSON. Default (shadow off): byte-identical to
+/// today — the unversioned document every consumer dual-reads. Shadow on:
+/// the same document with `schema: toimija-sessions.v1` added and nothing
+/// else changed, so a dual-reading consumer sees the same fields.
+pub fn report_json(report: &SessionsReport, versioned: bool) -> Result<String, serde_json::Error> {
+    if !versioned {
+        return serde_json::to_string_pretty(report);
+    }
+    #[derive(serde::Serialize)]
+    struct Versioned<'a> {
+        schema: &'static str,
+        #[serde(flatten)]
+        report: &'a SessionsReport,
+    }
+    serde_json::to_string_pretty(&Versioned {
+        schema: SESSIONS_SCHEMA,
+        report,
+    })
+}
+
 /// Render the report as the default human-readable listing: live sessions
 /// first, then stale, then a `WARNINGS` block. A clone's sessions are grouped
 /// by work: this worktree's first, then the other worktrees' by branch, then
@@ -2179,5 +2220,66 @@ mod tests {
         )];
         let warnings = overlap_warnings(&views);
         assert!(has_message(&warnings, "has not been seen for 90 minutes"));
+    }
+
+    fn sample_report() -> SessionsReport {
+        SessionsReport {
+            sessions: vec![view(
+                "1-1",
+                "codex",
+                "feat/x",
+                Liveness::Active,
+                Some("why"),
+                &[],
+            )],
+            warnings: vec![Warning {
+                severity: Severity::Warning,
+                message: "two sessions share a worktree".to_string(),
+            }],
+            coverage: Coverage::available(MARKER_SCAN_SOURCE),
+            finished_worktrees: Vec::new(),
+            elsewhere: Vec::new(),
+            by_work: false,
+            held: Held::default(),
+            finished_partial: false,
+        }
+    }
+
+    /// T-5/X-2: the default document is byte-identical to today — the
+    /// unversioned one every consumer dual-reads.
+    #[test]
+    fn the_default_sessions_document_is_byte_identical_to_today() {
+        let report = sample_report();
+        assert_eq!(
+            report_json(&report, false).unwrap(),
+            serde_json::to_string_pretty(&report).unwrap()
+        );
+        let document: serde_json::Value =
+            serde_json::from_str(&report_json(&report, false).unwrap()).unwrap();
+        assert!(document.get("schema").is_none(), "{document}");
+    }
+
+    /// T-5: the shadow document adds `schema: toimija-sessions.v1` and
+    /// changes nothing else, so a dual-reading consumer (vessa, leon,
+    /// ohjaa) sees the same fields — coverage.status, warnings[].message,
+    /// sessions[], elsewhere.
+    #[test]
+    fn the_shadow_document_adds_only_the_schema_field() {
+        let report = sample_report();
+        let plain: serde_json::Value =
+            serde_json::from_str(&report_json(&report, false).unwrap()).unwrap();
+        let versioned: serde_json::Value =
+            serde_json::from_str(&report_json(&report, true).unwrap()).unwrap();
+        assert_eq!(versioned["schema"], SESSIONS_SCHEMA);
+        let mut without_schema = versioned.clone();
+        without_schema.as_object_mut().unwrap().remove("schema");
+        assert_eq!(without_schema, plain, "only the schema field is added");
+        // The fields the landed consumers read are all still there.
+        assert_eq!(versioned["coverage"]["status"], "available");
+        assert_eq!(
+            versioned["warnings"][0]["message"],
+            "two sessions share a worktree"
+        );
+        assert_eq!(versioned["sessions"][0]["id"], "1-1");
     }
 }
