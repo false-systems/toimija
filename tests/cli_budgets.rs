@@ -60,9 +60,24 @@ impl Sandbox {
         args: &[&str],
         code: i32,
     ) -> ((Vec<Vec<String>>, String), String) {
+        self.git_processes_with(dir, args, code, None, &[])
+    }
+
+    /// The same, with the session handshake set and extra environment — for
+    /// `intent`, which speaks for a wrapped session, and for the env shadow
+    /// gates. What T-9 pins: the shadow gates add no git process.
+    fn git_processes_with(
+        &self,
+        dir: &std::path::Path,
+        args: &[&str],
+        code: i32,
+        session: Option<&str>,
+        extra_env: &[(&str, &str)],
+    ) -> ((Vec<Vec<String>>, String), String) {
         let trace = self.home.join(format!("trace-{}.json", self.traces.get()));
         self.traces.set(self.traces.get() + 1);
-        let output = Command::new(env!("CARGO_BIN_EXE_toimija"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_toimija"));
+        command
             .arg("-q")
             .args(args)
             .current_dir(dir)
@@ -71,11 +86,24 @@ impl Sandbox {
             .env("XDG_STATE_HOME", self.home.join("state"))
             .env("TOIMIJA_STATE_DIR", self.home.join("toimija"))
             .env("GIT_TRACE2_EVENT", &trace)
-            .env_remove("TOIMIJA_SESSION")
             .env_remove("TOIMIJA_RUN")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .stdin(Stdio::null());
+        // The default-off shadow gates are scrubbed, never inherited from
+        // the caller's shell (common::DEFAULT_OFF_GATE_ENV); the probes
+        // below set them explicitly, after the scrub.
+        common::scrub_default_off_gates_std(&mut command);
+        match session {
+            Some(id) => {
+                command.env("TOIMIJA_SESSION", id);
+            }
+            None => {
+                command.env_remove("TOIMIJA_SESSION");
+            }
+        }
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(
             output.status.code(),
@@ -422,4 +450,71 @@ fn a_worktree_named_in_scope_costs_no_status() {
         ],
         "{calls:#?}"
     );
+}
+
+/// T-9: `intent` costs the one discovery process, and the durable-envelope
+/// shadow adds none — the envelope store is file I/O only. The marker is
+/// the test process's own, so the session resolves in this worktree.
+#[test]
+fn intent_costs_one_and_the_envelope_shadow_adds_none() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new("dirty");
+    live_marker(&sandbox.cwd, "100-1", &sandbox.cwd, &[]);
+    for shadow in [false, true] {
+        let extra: &[(&str, &str)] = if shadow {
+            &[("TOIMIJA_ENVELOPES_V1", "1")]
+        } else {
+            &[]
+        };
+        let ((calls, stderr), _) = sandbox.git_processes_with(
+            &sandbox.cwd,
+            &["intent", "budget"],
+            0,
+            Some("100-1"),
+            extra,
+        );
+        assert_eq!(calls.len(), 1, "shadow={shadow}: {calls:#?}\n{stderr}");
+        assert_eq!(calls[0], LOCATE, "shadow={shadow}: {calls:#?}");
+    }
+    // The shadow run really wrote its envelope — through file I/O alone.
+    let store = sandbox
+        .cwd
+        .join(".git")
+        .join(".toimija")
+        .join("envelopes")
+        .join("toimija-intent.v1");
+    assert!(store.is_dir(), "the shadow run wrote its envelope");
+}
+
+/// T-9: `handover` with the envelope shadow on still costs its two — the
+/// envelope is written before the handover file, through file I/O alone.
+#[test]
+fn handover_with_the_envelope_shadow_still_costs_two() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new("dirty");
+    let ((calls, stderr), _) = sandbox.git_processes_with(
+        &sandbox.cwd,
+        &["handover", "--next", "budget"],
+        0,
+        None,
+        &[("TOIMIJA_ENVELOPES_V1", "1")],
+    );
+    assert_eq!(calls.len(), 2, "{calls:#?}\n{stderr}");
+    assert_eq!(calls[0], LOCATE, "{calls:#?}");
+    assert_eq!(
+        calls[1],
+        ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+        "{calls:#?}"
+    );
+    let store = sandbox
+        .cwd
+        .join(".git")
+        .join(".toimija")
+        .join("envelopes")
+        .join("toimija-handover.v1");
+    assert!(store.is_dir(), "the shadow run wrote its envelope");
 }

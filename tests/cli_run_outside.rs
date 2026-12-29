@@ -10,8 +10,10 @@ mod common;
 use common::git_available;
 
 /// Everything that could make a folder look like it is inside a repo, or
-/// point toimija at one: the hook-exported `GIT_*` redirects, and handshake
-/// values inherited from an outer session.
+/// point toimija at one: the hook-exported `GIT_*` redirects, handshake
+/// values inherited from an outer session, and the default-off shadow gates
+/// (common::DEFAULT_OFF_GATE_ENV) a caller shell must never leak into a
+/// test — the gate is an explicit probe parameter, not the caller's env.
 const SCRUBBED: &[&str] = &[
     "GIT_DIR",
     "GIT_INDEX_FILE",
@@ -20,6 +22,8 @@ const SCRUBBED: &[&str] = &[
     "GIT_OBJECT_DIRECTORY",
     "GIT_PREFIX",
     "TOIMIJA_SESSION",
+    "TOIMIJA_ENVELOPES_V1",
+    "TOIMIJA_SESSIONS_V1",
     "XDG_STATE_HOME",
 ];
 

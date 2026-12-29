@@ -28,6 +28,7 @@ serde_json = "1"
 serde_yaml = "0.9"
 signal-hook = "0.3"
 libc = "0.2"
+sha2 = "0.10"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
@@ -36,5 +37,4 @@ toml = { version = "1.2.1", default-features = false, features = ["parse", "serd
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
-sha2 = "0.10"
 tempfile = "3"
