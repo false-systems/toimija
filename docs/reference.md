@@ -954,10 +954,12 @@ costs the note. A failed envelope write is said and leaves no partial file
 heads current at that moment (the hashed timestamps and heads are recomputed,
 so the id is not necessarily the same). Nothing is ever rolled back: an
 envelope becomes visible only as a complete file, and once visible nothing
-after it can fail. Concurrent shadow handovers on one branch can order the
-envelope DAG differently from the note files — the files are authoritative
-(last writer wins, as today) and `written_at` orders the declarations; a
-projector exposes conflicts rather than choosing a winner (ARC-005). The
+after it can fail. Concurrent shadow handovers on one branch have no reliable
+total order: the note files are authoritative (last writer wins, as today),
+the envelope DAG preserves every declaration with simultaneous ones as
+siblings a projector exposes rather than resolving (ARC-005), and
+`written_at` is second-precision advisory metadata, not an ordering input.
+Write serialization belongs to the separate producer-switch decision. The
 default behavior is unchanged.
 
 ### `handovers`
@@ -1778,10 +1780,11 @@ Known limits of what it does:
   above are tracked in the [WP-04 independent review](https://github.com/false-systems/toimija/issues/319#issuecomment-8067167800).
 - Coverage says what Toimija read, not what is certain.
 - The default-off envelope shadow (`TOIMIJA_ENVELOPES_V1=1`) takes no lock:
-  concurrent shadow handovers on one branch can order the envelope DAG
-  differently from the note files. The files are authoritative (last writer
-  wins, as today) and `written_at` orders the declarations; a projector
-  exposes conflicts rather than choosing a winner (ARC-005). Write
+  concurrent shadow handovers on one branch have no reliable total order.
+  The note files are authoritative (last writer wins, as today); the envelope
+  DAG preserves every declaration, with simultaneous ones as siblings a
+  projector exposes rather than resolving (ARC-005); `written_at` is
+  second-precision advisory metadata, not an ordering input. Write
   serialization belongs to the separate producer-switch decision.
 
 ## Working on Toimija

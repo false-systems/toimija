@@ -2062,10 +2062,11 @@ fn say_reading_gaps(what: &str, reading: &crate::coverage::Reading) {
 /// file; a retry writes a fresh envelope linking the heads current then (the
 /// hashed timestamps and heads are recomputed, so the id is not necessarily
 /// the same — review round 3, look). Concurrent shadow handovers on one
-/// branch can order the envelope DAG differently from the note files; the
-/// files are authoritative and `written_at` orders the declarations, and a
-/// projector exposes conflicts rather than choosing a winner (ARC-005) —
-/// write serialization belongs to the producer-switch decision. (ohjaa
+/// branch have no reliable total order: the files are authoritative, the DAG
+/// preserves every declaration with simultaneous ones as siblings a
+/// projector exposes (ARC-005), and `written_at` is advisory second-precision
+/// metadata, not an ordering input (review round 4, look) — write
+/// serialization belongs to the producer-switch decision. (ohjaa
 /// orders its decision envelope before the node write because ohjaa commits
 /// both into git history in one commit; this store is plain files, where the
 /// primary artifact standing without its shadow envelope is said and
