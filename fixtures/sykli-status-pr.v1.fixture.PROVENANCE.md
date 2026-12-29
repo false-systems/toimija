@@ -62,7 +62,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–2):
+Consumer-side read scope (review rounds 1–3):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -76,12 +76,19 @@ Consumer-side read scope (review rounds 1–2):
   fork's PR with the same branch name is silent absence; a listed PR whose
   head repository gh did not name is unknown, never displayed. The read
   passes `--limit 100` so the filter cannot miss a match beyond gh's
-  default 30.
+  default 30, and `--repo <owner>/<repo>` so a different gh default
+  repository cannot silently hide the tracked repository's open PR (review
+  round 3, blocking).
 - A config that cannot be read, or a GitHub remote whose url names no
   owner/repository, says unknown WITHOUT asking `gh`: a read whose scope
   cannot be verified is not made, and absence is not assumed either. Raw
-  remote urls are never echoed into diagnostics — they can carry embedded
-  credentials.
+  remote urls AND configured remote values (`branch.<name>.remote` can
+  itself be a url with credentials) are never echoed into diagnostics —
+  they can carry embedded credentials (review round 3, blocking).
+- An all-numeric owner (`https://github.com/12345/repo.git`,
+  `git@github.com:12345/repo.git`) is parsed as an owner, never mistaken
+  for a port; only URL-form urls with an explicit `:port` separator have
+  the port stripped (review round 3, look).
 
 ## Note for the main agent
 

@@ -268,9 +268,12 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
         };
     };
     let Some((_, url)) = remotes.iter().find(|(remote, _)| remote == &name) else {
-        return GitHubRemote::Unknown(format!(
-            "the branch's remote {name:?} names no url in the config"
-        ));
+        // The configured remote value is never echoed either: git allows it
+        // to be a direct url, which can carry embedded credentials (review
+        // round 3, blocking).
+        return GitHubRemote::Unknown(
+            "the branch's configured remote names no url in the config".to_string(),
+        );
     };
     if !github_host(url) {
         // The scope remote is observed not to be GitHub: no GitHub PR scope
@@ -375,12 +378,23 @@ fn owner_repo_of(url: &str) -> Option<(String, String)> {
     let lower = url.to_ascii_lowercase();
     let at = lower.find("github.com")?;
     let rest = &url[at + "github.com".len()..];
-    // After the host, scp-like ':' or URL '/' separates the path; a URL may
-    // carry an explicit port (':8443/') first.
-    let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('/'))?;
-    let rest = match rest.split_once('/') {
-        Some((port, path)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => path,
-        _ => rest,
+    // After the host, scp-like ':' or URL '/' separates the path. Only a URL
+    // form can carry an explicit port (':8443/'), and only then is an
+    // all-numeric first segment a port — an all-numeric owner in an scp-like
+    // or port-less URL is an owner, not a port (review round 3, look).
+    let (rest, url_form) = match rest.strip_prefix(':') {
+        Some(rest) => (rest, url.contains("://")),
+        None => (rest.strip_prefix('/')?, false),
+    };
+    let rest = if url_form {
+        match rest.split_once('/') {
+            Some((port, path)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+                path
+            }
+            _ => rest,
+        }
+    } else {
+        rest
     };
     let path = rest.strip_suffix(".git").unwrap_or(rest);
     let path = path.trim_matches('/');
@@ -463,9 +477,13 @@ fn open_pr_with(
     repo: &str,
     gh: &str,
 ) -> Result<Option<GhPr>, String> {
-    // One read. `--limit 100` (gh's maximum) so the head-repository filter
+    // One read, scoped explicitly with `--repo owner/repo` so a different
+    // GitHub CLI default repository (GH_REPO, another remote) cannot
+    // silently hide the tracked repository's open PR (review round 3,
+    // blocking). `--limit 100` (gh's maximum) so the head-repository filter
     // below cannot silently miss a matching PR beyond gh's default 30; the
     // bounded runner's output cap bounds the answer (review round 2, look).
+    let repo_scope = format!("{owner}/{repo}");
     let output = runner
         .run(
             root,
@@ -479,6 +497,8 @@ fn open_pr_with(
                 "open",
                 "--limit",
                 "100",
+                "--repo",
+                &repo_scope,
                 "--json",
                 "number,title,state,url,headRefName,headRepositoryOwner,headRepository",
             ],
@@ -954,6 +974,8 @@ mod tests {
                 "open".to_string(),
                 "--limit".to_string(),
                 "100".to_string(),
+                "--repo".to_string(),
+                "false-systems/toimija".to_string(),
                 "--json".to_string(),
                 "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
             ]]
@@ -1559,6 +1581,16 @@ mod tests {
             owner_repo_of("ssh://git@github.com:22/false-systems/toimija.git"),
             Some(("false-systems".to_string(), "toimija".to_string()))
         );
+        // An all-numeric owner is an owner, not a port — in URL form without
+        // a port and in scp-like form alike (review round 3, look).
+        assert_eq!(
+            owner_repo_of("https://github.com/12345/repo.git"),
+            Some(("12345".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            owner_repo_of("git@github.com:12345/repo.git"),
+            Some(("12345".to_string(), "repo".to_string()))
+        );
         // A url with embedded credentials parses, but the diagnostic for an
         // unparseable GitHub url never echoes the raw url — it can carry
         // credentials into the packet and the pane (review round 2,
@@ -1574,6 +1606,21 @@ mod tests {
         match github_remote(Some(&git_dir), None, "work") {
             GitHubRemote::Unknown(why) => {
                 assert!(!why.contains("secret-token"), "credential leaked: {why}");
+                assert!(!why.contains("https://"), "raw url echoed: {why}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+        // A branch's configured remote value can itself be a url with
+        // credentials; the diagnostic for a remote with no matching section
+        // never echoes it either (review round 3, blocking).
+        std::fs::write(
+            git_dir.join("config"),
+            "[branch \"work\"]\n\tremote = https://user:branch-secret@github.com/x/y\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Unknown(why) => {
+                assert!(!why.contains("branch-secret"), "credential leaked: {why}");
                 assert!(!why.contains("https://"), "raw url echoed: {why}");
             }
             other => panic!("expected Unknown, got {other:?}"),

@@ -169,6 +169,8 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
             "open".to_string(),
             "--limit".to_string(),
             "100".to_string(),
+            "--repo".to_string(),
+            "false-systems/toimija".to_string(),
             "--json".to_string(),
             "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
         ])
