@@ -769,22 +769,39 @@ pub fn read_store(common: &Path, schema: &str) -> Reading {
     // is a broken chain: said as a gap, never reported as complete (X-5).
     // The store is append-only and never pruned (T-3), so a missing
     // predecessor means corruption or a hand-made file. Only ids of
-    // verified, correctly named envelopes count as held.
-    let held: std::collections::BTreeSet<&str> = envelopes
+    // verified, correctly named envelopes count as held — and a predecessor
+    // must share the naming envelope's subject key: a chain that crosses
+    // subjects is malformed, said as a gap rather than reported complete
+    // (review finding: the check accepted an envelope of a different subject
+    // as a valid predecessor, so a malformed chain reported complete coverage
+    // and received further writes).
+    let held: std::collections::BTreeMap<&str, Option<String>> = envelopes
         .iter()
-        .filter_map(|value| value.get("id").and_then(Value::as_str))
+        .filter_map(|value| {
+            value
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|id| (id, subject_key(value)))
+        })
         .collect();
     for value in &envelopes {
+        let subject = subject_key(value);
         if let Some(Value::Array(previous)) = value.get("previous") {
             for id in previous {
                 if let Some(id) = id.as_str()
                     && valid_id(id)
-                    && !held.contains(id)
                 {
-                    gaps.push(gap(
-                        GapKind::Unreadable,
-                        "an envelope names a predecessor the store does not hold",
-                    ));
+                    match held.get(id) {
+                        None => gaps.push(gap(
+                            GapKind::Unreadable,
+                            "an envelope names a predecessor the store does not hold",
+                        )),
+                        Some(predecessor) if *predecessor != subject => gaps.push(gap(
+                            GapKind::Invalid,
+                            "an envelope names a predecessor of a different subject",
+                        )),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -1414,6 +1431,63 @@ mod tests {
         let subject = subject_key(&value).unwrap();
         let refused = heads(common, INTENT_SCHEMA, &subject).unwrap_err();
         assert_eq!(refused.exit_code(), 4);
+    }
+
+    /// Review finding (look): a predecessor must share the naming envelope's
+    /// subject key. A hand-made chain that crosses subjects is malformed —
+    /// said as a gap, never reported complete, and it refuses further writes
+    /// (X-5: heads fails closed). Mutation evidence: with the subject match
+    /// removed from the predecessor check, this test fails — the
+    /// cross-subject link reported complete coverage and heads succeeded.
+    #[test]
+    fn a_predecessor_of_a_different_subject_is_a_broken_chain() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        let build = |session: &'static str, previous: Vec<String>| {
+            let mut intent = intent();
+            intent.session = session;
+            intent.previous = previous;
+            intent_envelope(&intent).unwrap().0
+        };
+        // Two subjects, and a hand-made link across them: the second
+        // subject's envelope names the first subject's envelope as its
+        // predecessor. Both verify and both are correctly named, so only the
+        // subject match can catch the crossing.
+        let first = build("session-one", Vec::new());
+        let first_id = first["id"].as_str().unwrap().to_owned();
+        let crossing = build("session-two", vec![first_id]);
+        write_envelope(common, INTENT_SCHEMA, &first).unwrap();
+        write_envelope(common, INTENT_SCHEMA, &crossing).unwrap();
+
+        let reading = read_store(common, INTENT_SCHEMA);
+        assert_eq!(reading.coverage, Coverage03::Partial, "{reading:?}");
+        assert_eq!(reading.exit_code(), 4, "T-9: the reader exits 4");
+        assert!(
+            reading.gaps.iter().any(
+                |gap| gap.kind == GapKind::Invalid && gap.message.contains("different subject")
+            ),
+            "{reading:?}"
+        );
+        // X-5: further writes refuse — no new envelope links from a store
+        // that was not read whole.
+        assert!(heads(common, INTENT_SCHEMA, "session::session-one").is_err());
+        assert!(heads(common, INTENT_SCHEMA, "session::session-two").is_err());
+
+        // Control: the same link within one subject is a healthy chain —
+        // complete coverage, one head, writes allowed.
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path();
+        let first = build("session-one", Vec::new());
+        let first_id = first["id"].as_str().unwrap().to_owned();
+        let second = build("session-one", vec![first_id]);
+        write_envelope(common, INTENT_SCHEMA, &first).unwrap();
+        write_envelope(common, INTENT_SCHEMA, &second).unwrap();
+        let reading = read_store(common, INTENT_SCHEMA);
+        assert_eq!(reading.coverage, Coverage03::Complete, "{reading:?}");
+        assert_eq!(
+            heads(common, INTENT_SCHEMA, "session::session-one").unwrap(),
+            vec![second["id"].as_str().unwrap().to_owned()]
+        );
     }
 
     #[test]
