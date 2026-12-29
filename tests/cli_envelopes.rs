@@ -225,9 +225,10 @@ fn the_handover_envelope_rides_the_default_off_shadow() {
 }
 
 /// T-9/X-5/X-7: a store that cannot be read whole refuses the shadow write
-/// — said on stderr, the reading's exit 4, and nothing written (for the
-/// handover, not even the primary file: the envelope is written first, so a
-/// failure leaves the primary write untouched and the command retryable).
+/// — said on stderr, the reading's exit 4, and no envelope written. The
+/// primary artifact stands: the declaration (marker) and the handover file
+/// are written first, and the shadow's refusal comes after them, so a
+/// corrupt store never costs the user their primary write.
 #[test]
 fn a_partial_store_refuses_the_shadow_write_and_exits_4() {
     if !git_available() {
@@ -251,9 +252,9 @@ fn a_partial_store_refuses_the_shadow_write_and_exits_4() {
     assert_eq!(marker_intent(temp.path(), "100-1"), "why");
     assert_eq!(envelope_files(temp.path(), "toimija-intent.v1").len(), 1);
 
-    // A corrupt envelope in the handover store: the handover file is not
-    // written either — the envelope goes first, so the failure leaves the
-    // primary write untouched.
+    // A corrupt envelope in the handover store: the handover file is written
+    // first and stands; the shadow refuses after it, said, exit 4, and no
+    // envelope is added.
     let dir = envelopes_dir(temp.path(), "toimija-handover.v1");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(format!("{corrupt}.json")), "not json").unwrap();
@@ -266,12 +267,56 @@ fn a_partial_store_refuses_the_shadow_write_and_exits_4() {
         .code(4)
         .stderr(predicate::str::contains("handover envelope not written"));
     assert!(
-        !temp
-            .path()
+        temp.path()
             .join(".git/.toimija/handovers/main.json")
-            .exists(),
-        "the primary write is untouched when the shadow cannot run"
+            .is_file(),
+        "the primary write stands; the shadow's refusal comes after it"
     );
+    assert_eq!(envelope_files(temp.path(), "toimija-handover.v1").len(), 1);
+}
+
+/// Review round 2 (look): the CLI must pass digests, not raw labels, into
+/// the envelope's digest fields — a unit test that precomputes digests
+/// cannot catch the wiring passing a raw name through. Declare a name and
+/// role under the shadow and read the envelope back.
+#[test]
+fn the_shadow_passes_name_and_role_as_digests_not_raw_text() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    write_marker(temp.path(), "100-1");
+
+    Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(temp.path())
+        .env_remove("TOIMIJA_WORK_ID")
+        .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
+        .env("TOIMIJA_SESSION", "100-1")
+        .env("TOIMIJA_ENVELOPES_V1", "1")
+        .args([
+            "intent",
+            "closing tracker issues",
+            "--name",
+            "salmon",
+            "--role",
+            "reviewer",
+        ])
+        .assert()
+        .success();
+
+    let files = envelope_files(temp.path(), "toimija-intent.v1");
+    assert_eq!(files.len(), 1, "{files:?}");
+    let raw = fs::read_to_string(&files[0]).unwrap();
+    let value = read_envelope(&files[0]);
+    // The labels travel as digests; the raw words appear nowhere.
+    assert!(!raw.contains("salmon"), "{raw}");
+    assert!(!raw.contains("reviewer"), "{raw}");
+    assert_eq!(value["payload"]["name_sha256"], digest("salmon"));
+    assert_eq!(value["payload"]["role_sha256"], digest("reviewer"));
+    assert!(value["payload"].get("name").is_none(), "{value}");
+    assert!(value["payload"].get("role").is_none(), "{value}");
 }
 
 /// T-3: the durable layout lives in the clone's common git dir; outside any

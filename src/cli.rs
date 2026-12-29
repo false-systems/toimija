@@ -2046,54 +2046,27 @@ fn say_reading_gaps(what: &str, reading: &crate::coverage::Reading) {
     }
 }
 
-/// The outcome of a shadow envelope write before the primary write.
-enum EnvelopeWrite {
-    /// Written; the guard removes it on drop unless kept once the primary
-    /// write succeeds.
-    Written(PublishedEnvelope),
-    /// The store could not be read whole: said, and the command exits with
-    /// the reading's code (T-9) without writing anything.
-    Partial(i32),
-}
-
-/// A shadow envelope this command published and the primary write has not
-/// yet confirmed: removed on drop unless kept, so a failed primary write
-/// leaves no envelope a retry would duplicate (mirrors ohjaa's
-/// `PublishedEnvelope` drop-guard ordering, CL-02-O PR #148). `written` is
-/// false when the file already held the identical bytes — it is then not
-/// this run's to remove, and may be another writer's published envelope.
-/// Best effort, like the no-follow publisher's own temporary cleanup: a
-/// removal that fails leaves the file, which stays inert — content-addressed,
-/// and a retry rewrites the same id.
-struct PublishedEnvelope {
-    path: std::path::PathBuf,
-    written: bool,
-}
-
-impl PublishedEnvelope {
-    /// The primary write succeeded: the envelope stays.
-    fn keep(mut self) {
-        self.written = false;
-    }
-}
-
-impl Drop for PublishedEnvelope {
-    fn drop(&mut self) {
-        if self.written {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 /// Build and write the work's durable handover envelope (T-2/T-3) under the
-/// shadow gate, **before** the handover file itself (ohjaa's ordering: a
-/// failure here leaves the primary write untouched, so the command can be
-/// retried — never a half-written state). The notes travel as content
-/// digests only (X-6); the text stays in the handover file.
+/// shadow gate, called **after** the handover file is written. The notes
+/// travel as content digests only (X-6); the text stays in the handover
+/// file. Returns `Ok(Some(code))` when the store could not be read whole —
+/// the gaps said on stderr, nothing written, and the reading's exit code
+/// (T-9/X-7) — and `Ok(None)` when the envelope was written.
+///
+/// The ordering is the primary file first, then the envelope, and nothing
+/// is ever deleted: an envelope becomes visible only through the atomic
+/// rename of a complete file, and once it is visible nothing after it can
+/// fail — so no concurrent writer can ever link `previous` to an envelope
+/// that is later rolled back (review round 2, look). A failed envelope write
+/// is said as an error after the primary file stands, and a retry
+/// regenerates the same content-addressed id. (ohjaa orders its decision
+/// envelope before the node write because ohjaa commits both into git
+/// history in one commit; this store is plain files, where the primary
+/// artifact standing without its shadow envelope is said and retryable.)
 fn write_handover_envelope(
     common: &std::path::Path,
     handover: &work::Handover,
-) -> Result<EnvelopeWrite> {
+) -> Result<Option<i32>> {
     let digest = |note: &Option<String>| {
         note.as_ref()
             .map(|text| envelope::content_digest(text.as_bytes()))
@@ -2119,20 +2092,14 @@ fn write_handover_envelope(
         Ok(previous) => previous,
         Err(reading) => {
             say_reading_gaps("handover envelope not written", &reading);
-            return Ok(EnvelopeWrite::Partial(reading.exit_code()));
+            return Ok(Some(reading.exit_code()));
         }
     };
     let (value, _) = build(previous).map_err(anyhow::Error::msg)?;
     let written = envelope::write_envelope(common, envelope::HANDOVER_SCHEMA, &value)
         .map_err(anyhow::Error::msg)?;
     info!(event = "toimija.envelope.written", schema = envelope::HANDOVER_SCHEMA, id = %written.id);
-    Ok(EnvelopeWrite::Written(PublishedEnvelope {
-        path: envelope::envelope_path(common, envelope::HANDOVER_SCHEMA, &written.id),
-        // Review round 1 (look): only a file this call actually wrote is
-        // removed on drop — an identical file that already held the bytes
-        // may be another writer's published envelope.
-        written: written.written,
-    }))
+    Ok(None)
 }
 
 /// Where session `id` lives: the worktree the command runs in when its
@@ -2379,19 +2346,15 @@ fn run_handover(args: HandoverArgs) -> Result<i32> {
         next,
         surprised,
     };
-    // T-2/T-3 shadow (default off): the durable envelope is written before
-    // the handover file, so a failure leaves the primary write untouched;
-    // the guard removes the envelope again if the file write fails.
-    let mut published = None;
-    if envelope::envelopes_shadow() {
-        match write_handover_envelope(&common, &handover)? {
-            EnvelopeWrite::Written(guard) => published = Some(guard),
-            EnvelopeWrite::Partial(code) => return Ok(code),
-        }
-    }
+    // T-2/T-3 shadow (default off): the primary file first, then the durable
+    // envelope (see write_handover_envelope for the ordering rationale — once
+    // an envelope is visible nothing after it can fail, so nothing is ever
+    // rolled back and no concurrent writer can link to a deleted predecessor).
     work::write_handover(&common, &handover)?;
-    if let Some(guard) = published {
-        guard.keep();
+    if envelope::envelopes_shadow()
+        && let Some(code) = write_handover_envelope(&common, &handover)?
+    {
+        return Ok(code);
     }
     info!(event = "toimija.handover.written", path = %work::handover_path(&common, &branch).display());
     println!(

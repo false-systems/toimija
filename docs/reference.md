@@ -944,12 +944,15 @@ commit yet, the note is kept for that branch, with no HEAD.
 
 Under the default-off shadow `TOIMIJA_ENVELOPES_V1=1`, `handover` also writes
 a durable envelope at
-`.git/.toimija/envelopes/toimija-handover.v1/<id>.json` before the note file
+`.git/.toimija/envelopes/toimija-handover.v1/<id>.json` after the note file
 itself — content-addressed, CL-01 canonical form, the notes as SHA-256
 digests only (never raw text), linking the branch's previous envelope heads
-forward. A store that cannot be read whole refuses the write, says the gaps,
-and exits 4 without touching the note file; a failed note write removes the
-envelope again. The default behavior is unchanged.
+forward. A store that cannot be read whole refuses the envelope, says the
+gaps, and exits 4 — after the note file stands, so a corrupt store never
+costs the note; a failed envelope write is said and a retry regenerates the
+same id. Nothing is ever rolled back: an envelope becomes visible only as a
+complete file, and once visible nothing after it can fail. The default
+behavior is unchanged.
 
 ### `handovers`
 
