@@ -97,8 +97,9 @@ PR; a sykli that does not know `--pr` or `--remote` fails the read, which reads 
 Only PRs whose head repository matches that remote are displayed — a fork's PR with the same
 branch name is silent absence, and a listed PR whose head repository gh did not name is
 unknown, never displayed. The config files are read in git's own order — the common config,
-the worktree's own, then `config.worktree` where `extensions.worktreeConfig` is set, later
-files overriding earlier ones for the same key — and **any** config file that cannot be read
+the worktree's own, then `config.worktree` where `extensions.worktreeConfig` is set — with
+single-valued keys taking the later file's value and a remote's FIRST url winning across
+files (git fetches from the first url), and **any** config file that cannot be read
 says unknown **without** asking `gh`: the scope is unverifiable while a file cannot be read,
 so such a read is not made. A scope remote whose host is not github.com is silent absence
 (observed not GitHub); a GitHub url that names no owner/repository is unknown — the scope

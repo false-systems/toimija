@@ -367,7 +367,10 @@ fn config_scope(config: &str) -> ConfigScope {
     for line in config.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            section = line.to_string();
+            // A section header may carry a trailing comment —
+            // `[extensions] # per-worktree settings` is still the
+            // extensions section (review round 10, blocking).
+            section = strip_comment(line).trim().to_string();
             continue;
         }
         // Comment lines are not settings.
@@ -412,26 +415,57 @@ fn config_scope(config: &str) -> ConfigScope {
 /// `;`) outside quotes ends the value, and surrounding double quotes are
 /// stripped with their backslash escapes — `worktreeConfig = true # enabled`
 /// enables the extension all the same (review round 9, blocking).
-fn config_value(raw: &str) -> String {
-    let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => {
-                    if let Some(next) = chars.next() {
-                        out.push(next);
-                    }
-                }
-                '"' => break,
-                _ => out.push(c),
-            }
+/// The line without its trailing comment: `#` or `;` outside double quotes
+/// starts a comment, on a setting line and on a section header alike.
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_quotes = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => in_quotes = !in_quotes,
+            b'\\' if in_quotes => i += 1, // the escaped byte inside quotes
+            b'#' | b';' if !in_quotes => return &line[..i],
+            _ => {}
         }
-        return out;
+        i += 1;
     }
-    let end = raw.find(['#', ';']).unwrap_or(raw.len());
-    raw[..end].trim().to_string()
+    line
+}
+
+/// The value of a config line as git reads it: `#`/`;` outside quotes
+/// start a comment, double-quoted segments keep their whitespace and
+/// backslash escapes and CONCATENATE with unquoted parts
+/// (`"https://github.com/acme/widget"-private.git` is one value,
+/// `.../widget-private.git`), and leading/trailing whitespace outside
+/// quotes is discarded (review round 10, look).
+fn config_value(raw: &str) -> String {
+    let mut chars: Vec<(char, bool)> = Vec::new(); // (char, inside quotes)
+    let mut in_quotes = false;
+    let mut iter = raw.chars();
+    while let Some(c) = iter.next() {
+        match c {
+            '"' => in_quotes = !in_quotes,
+            '\\' if in_quotes => {
+                if let Some(next) = iter.next() {
+                    chars.push((next, true));
+                }
+            }
+            '#' | ';' if !in_quotes => break,
+            _ => chars.push((c, in_quotes)),
+        }
+    }
+    // Discard leading/trailing whitespace that is not inside quotes.
+    let start = chars
+        .iter()
+        .position(|(c, quoted)| *quoted || !c.is_whitespace())
+        .unwrap_or(chars.len());
+    let end = chars
+        .iter()
+        .rposition(|(c, quoted)| *quoted || !c.is_whitespace())
+        .map(|i| i + 1)
+        .unwrap_or(start);
+    chars[start..end].iter().map(|(c, _)| c).collect()
 }
 
 /// `remote.<name>.url` is multi-valued in git and accumulates in read
@@ -1858,6 +1892,41 @@ mod tests {
         match github_remote(Some(&git_dir), None, "work") {
             GitHubRemote::Named { owner, .. } => assert_eq!(owner, "false-systems"),
             other => panic!("expected the comment ignored, got {other:?}"),
+        }
+        // A section header may carry a trailing comment: `[extensions] #
+        // note` is still the extensions section (review round 10, blocking).
+        std::fs::write(
+            &config,
+            "[extensions] # per-worktree settings\n\tworktreeConfig = true\n\
+             [remote \"origin\"]\n\turl = git@github.com:someone-else/other.git\n\
+             [remote \"upstream\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        std::fs::write(
+            git_dir.join("config.worktree"),
+            "[branch \"work\"]\n\tremote = upstream\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, .. } => assert_eq!(name, "upstream"),
+            other => panic!("expected the commented section honored, got {other:?}"),
+        }
+        // Quoted and unquoted parts of a value concatenate as git reads
+        // them (review round 10, look).
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = \"https://github.com/false-systems/toimija\"-private.git\n",
+        )
+        .unwrap();
+        std::fs::remove_file(git_dir.join("config.worktree")).unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, repo, .. } => {
+                assert_eq!(
+                    (owner.as_str(), repo.as_str()),
+                    ("false-systems", "toimija-private")
+                )
+            }
+            other => panic!("expected the concatenated value, got {other:?}"),
         }
     }
 

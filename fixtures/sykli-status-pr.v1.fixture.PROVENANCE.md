@@ -83,7 +83,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–9):
+Consumer-side read scope (review rounds 1–10):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -134,7 +134,10 @@ Consumer-side read scope (review rounds 1–9):
   `branch.<name>.remote` is single-valued, so a later file overrides;
   inline comments (`worktreeConfig = true # enabled`), bare keys (a bare
   `worktreeConfig` is boolean true) and quoted values are all honored, and
-  comment lines add no settings.
+  comment lines add no settings. Round 10 extends this: section headers may
+  carry trailing comments (`[extensions] # note`), and quoted value segments
+  concatenate with unquoted parts (`"…/widget"-private.git` is one value),
+  with leading/trailing whitespace outside quotes discarded.
 
 ## Note for the main agent
 
