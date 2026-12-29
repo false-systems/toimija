@@ -1333,10 +1333,15 @@ fn carries_contract_with(
     repo_root: &Path,
     commit: &str,
 ) -> ContractAt {
-    let mut unknown: Option<String> = None;
+    // Every failure is kept and said, none overwritten: a later failed read
+    // must not hide an earlier one's reason behind a generic note (review
+    // round 2, look).
+    let mut reasons: Vec<String> = Vec::new();
     // Asked once, and only where a read failed: whether this clone could
     // fetch the object the read missed.
     let partial = std::cell::OnceCell::new();
+    // The config read's own failure, said once at the end.
+    let mut partial_unasked: Option<String> = None;
     for contract in ["sykli.json", "sykli.rs"] {
         // Pinned to this repository: no inherited GIT_DIR answers for another.
         match runner.run(
@@ -1350,20 +1355,38 @@ fn carries_contract_with(
                 // fetch, so in a partial clone a missing object may be one
                 // fetching is forbidden to fetch. That is not a definitive
                 // "no contract": say unknown (review round 1, blocking).
-                if *partial.get_or_init(|| crate::work::partial_clone(runner, repo_root)) {
-                    unknown = Some(format!(
+                match partial.get_or_init(|| crate::work::partial_clone_asked(runner, repo_root)) {
+                    Ok(true) => reasons.push(format!(
                         "git cat-file -e exited {} in a partial clone, which could fetch \
                          {commit}:{contract}; fetching is forbidden",
                         output.status
-                    ));
+                    )),
+                    // A full clone: git's "not there" is definitive.
+                    Ok(false) => {}
+                    // The config read itself could not answer, so the
+                    // non-zero read cannot be read as "not there" either:
+                    // say both, never Absent (review round 2, blocking).
+                    Err(ask) => {
+                        reasons.push(format!(
+                            "git cat-file -e exited {} for {commit}:{contract}",
+                            output.status
+                        ));
+                        if partial_unasked.is_none() {
+                            partial_unasked = Some(ask.clone());
+                        }
+                    }
                 }
             }
-            Err(error) => unknown = Some(error.to_string()),
+            Err(error) => reasons.push(error.to_string()),
         }
     }
-    match unknown {
-        Some(reason) => ContractAt::Unknown(reason),
-        None => ContractAt::Absent,
+    if let Some(ask) = partial_unasked {
+        reasons.push(ask);
+    }
+    if reasons.is_empty() {
+        ContractAt::Absent
+    } else {
+        ContractAt::Unknown(reasons.join("; "))
     }
 }
 
@@ -2887,9 +2910,19 @@ mod tests {
             Exit(i32),
             Fail(&'static str),
         }
+        /// What the partial-clone config read answers.
+        #[derive(Clone, Copy)]
+        enum Config {
+            /// No promisor remote: a full clone.
+            Full,
+            /// A promisor remote: a partial clone.
+            Partial,
+            /// The config read itself cannot answer.
+            Fail(&'static str),
+        }
         struct Says {
             answers: std::cell::RefCell<Vec<Answer>>,
-            partial: bool,
+            config: Config,
         }
         impl crate::command::CommandRunner for Says {
             fn run(
@@ -2899,16 +2932,20 @@ mod tests {
                 args: &[&str],
             ) -> std::io::Result<crate::command::CommandOutput> {
                 if args.first() == Some(&"config") {
-                    // The partial-clone check: a promisor remote, or none.
-                    return Ok(crate::command::CommandOutput {
-                        status: if self.partial { 0 } else { 1 },
-                        stdout: if self.partial {
-                            b"remote.origin.promisor true\n".to_vec()
-                        } else {
-                            Vec::new()
-                        },
-                        stderr: Vec::new(),
-                    });
+                    // The partial-clone check.
+                    return match self.config {
+                        Config::Full => Ok(crate::command::CommandOutput {
+                            status: 1,
+                            stdout: Vec::new(),
+                            stderr: Vec::new(),
+                        }),
+                        Config::Partial => Ok(crate::command::CommandOutput {
+                            status: 0,
+                            stdout: b"remote.origin.promisor true\n".to_vec(),
+                            stderr: Vec::new(),
+                        }),
+                        Config::Fail(reason) => Err(std::io::Error::other(reason)),
+                    };
                 }
                 match self.answers.borrow_mut().remove(0) {
                     Answer::Exit(status) => Ok(crate::command::CommandOutput {
@@ -2920,21 +2957,25 @@ mod tests {
                 }
             }
         }
-        let says = |answers: Vec<Answer>, partial: bool| Says {
+        let says = |answers: Vec<Answer>, config: Config| Says {
             answers: std::cell::RefCell::new(answers),
-            partial,
+            config,
         };
         let dir = tempfile::tempdir().unwrap();
         let commit = "abc123";
         // git answers "there" on the first contract read.
         assert_eq!(
-            carries_contract_with(&says(vec![Answer::Exit(0)], false), dir.path(), commit),
+            carries_contract_with(
+                &says(vec![Answer::Exit(0)], Config::Full),
+                dir.path(),
+                commit
+            ),
             ContractAt::Carries
         );
         // git answers "not there" for both contracts.
         assert_eq!(
             carries_contract_with(
-                &says(vec![Answer::Exit(1), Answer::Exit(1)], false),
+                &says(vec![Answer::Exit(1), Answer::Exit(1)], Config::Full),
                 dir.path(),
                 commit
             ),
@@ -2948,7 +2989,7 @@ mod tests {
                         Answer::Fail("the tool did not answer within 10s"),
                         Answer::Exit(1),
                     ],
-                    false,
+                    Config::Full,
                 ),
                 dir.path(),
                 commit
@@ -2963,7 +3004,7 @@ mod tests {
                         Answer::Fail("the tool did not answer within 10s"),
                         Answer::Exit(0),
                     ],
-                    false,
+                    Config::Full,
                 ),
                 dir.path(),
                 commit
@@ -2975,13 +3016,50 @@ mod tests {
         // round 1, blocking). The same failed reads in a full clone above
         // answered Absent.
         match carries_contract_with(
-            &says(vec![Answer::Exit(1), Answer::Exit(1)], true),
+            &says(vec![Answer::Exit(1), Answer::Exit(1)], Config::Partial),
             dir.path(),
             commit,
         ) {
             ContractAt::Unknown(reason) => {
                 assert!(reason.contains("partial clone"), "{reason}");
                 assert!(reason.contains("fetching is forbidden"), "{reason}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+        // The config read itself cannot answer: the failed reads still
+        // cannot be read as "not there" — unknown, with the config failure
+        // said, never Absent (review round 2, blocking).
+        match carries_contract_with(
+            &says(
+                vec![Answer::Exit(1), Answer::Exit(1)],
+                Config::Fail("the tool did not answer within 10s"),
+            ),
+            dir.path(),
+            commit,
+        ) {
+            ContractAt::Unknown(reason) => {
+                assert!(reason.contains("could not be asked"), "{reason}");
+                assert!(reason.contains("did not answer within 10s"), "{reason}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+        // A later failed read does not hide an earlier one's reason: the
+        // timeout stays said next to the partial-clone note (review round 2,
+        // look).
+        match carries_contract_with(
+            &says(
+                vec![
+                    Answer::Fail("the tool did not answer within 10s"),
+                    Answer::Exit(1),
+                ],
+                Config::Partial,
+            ),
+            dir.path(),
+            commit,
+        ) {
+            ContractAt::Unknown(reason) => {
+                assert!(reason.contains("did not answer within 10s"), "{reason}");
+                assert!(reason.contains("partial clone"), "{reason}");
             }
             other => panic!("expected Unknown, got {other:?}"),
         }

@@ -1039,12 +1039,16 @@ impl DefaultBranch {
     }
 }
 
-/// Whether the clone fetches missing objects on demand (a promisor remote).
-/// One `git config` read, which follows includes and normalizes the value and
-/// touches no object; only asked where a handover outlived its branch, or
-/// where a read that failed might have needed a fetch (graph's contract read).
-pub(crate) fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
-    runner
+/// Whether the clone fetches missing objects on demand (a promisor remote),
+/// as git's own config says. One `git config` read, which follows includes
+/// and normalizes the value and touches no object; only asked where a
+/// handover outlived its branch, or where a read that failed might have
+/// needed a fetch (graph's contract read). `Err` where the config read
+/// itself could not answer: a failed check must never read as "full clone" —
+/// that turned a missing contract object into a confident `Absent`
+/// (review round 2, blocking).
+pub(crate) fn partial_clone_asked(runner: &dyn CommandRunner, dir: &Path) -> Result<bool, String> {
+    let output = runner
         .run(
             dir,
             "git",
@@ -1055,17 +1059,32 @@ pub(crate) fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
                 r"^remote\..*\.promisor$",
             ],
         )
-        .is_ok_and(|output| {
-            output.status == 0
-                // Lossy read stays: a boolean answer — whether any line's
-                // last word is "true" — that a U+FFFD cannot forge; no
-                // identity is decoded here (WP-08B FS-005 / WI-6b).
-                && output.stdout_lossy().lines().any(|line| {
-                    line.split_whitespace()
-                        .last()
-                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-                })
-        })
+        .map_err(|error| format!("whether the clone is partial could not be asked: {error}"))?;
+    match output.status {
+        // Lossy read stays: a boolean answer — whether any line's last word
+        // is "true" — that a U+FFFD cannot forge; no identity is decoded
+        // here (WP-08B FS-005 / WI-6b).
+        0 => Ok(output.stdout_lossy().lines().any(|line| {
+            line.split_whitespace()
+                .last()
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        })),
+        // `--get-regexp` exits 1 where no promisor is configured.
+        1 => Ok(false),
+        status => Err(format!(
+            "whether the clone is partial could not be asked: git config exited {status}"
+        )),
+    }
+}
+
+/// The bool answer for the gone-head gate in `base_report`. Where the config
+/// read itself fails the gate keeps its old "full clone" answer: every
+/// lookup it lets through either answers completely or fails into a said gap
+/// downstream, never a quiet claim. graph's contract read has no such
+/// downstream — a failed check there would claim `Absent` — so it asks
+/// [`partial_clone_asked`] and says the failure itself.
+fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
+    partial_clone_asked(runner, dir).unwrap_or(false)
 }
 
 /// The clone's default branch, read from its files: `origin/HEAD`'s target,
