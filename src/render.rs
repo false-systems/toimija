@@ -448,6 +448,18 @@ pub fn render_context_markdown(packet: &ContextPacket, budget: usize) -> String 
         writeln!(&mut output, "{said}").unwrap();
     }
 
+    // The branch's open PR and where it stands (WP-13, toimija#333): early,
+    // beside the branch state, because it is where the work stands. One
+    // line where `gh` could not answer; the composed block where it could.
+    // Always rendered when present — a budget never cuts a said unknown.
+    if let Some(pr) = &packet.pr {
+        write_h2(&mut output, "PR");
+        writeln!(&mut output, "{}", crate::pr::headline(pr)).unwrap();
+        for row in crate::pr::rows(pr) {
+            writeln!(&mut output, "  {}", row.text).unwrap();
+        }
+    }
+
     // In the main working copy: the repository's works that have a handover
     // or a session, wherever they are checked out. Open work first.
     if !packet.works.is_empty() {
@@ -1060,6 +1072,7 @@ mod tests {
             more_in_base: 0,
             finished_worktrees: Vec::new(),
             workspace: None,
+            pr: None,
         }
     }
 

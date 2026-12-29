@@ -27,7 +27,12 @@ toimija enter
 ```
 
 Look for **Git**, **Read first** and **Validation plan**. If someone left a
-note on this branch, you'll also see **Last handover**. No setup or agent
+note on this branch, you'll also see **Last handover**. Where the branch has
+an open PR in a clone that names a GitHub remote, a **PR** block shows where
+it stands — review, gate, CI, what is missing — from one bounded, read-only
+`gh pr list` ask and one bounded `sykli status --pr` ask (WP-13, toimija#333);
+no block where there is no open PR, one `PR state: unknown` line where a read
+cannot answer, never a guessed status. No setup or agent
 is needed to inspect the repository. If a handover in the clone cannot be
 read, `enter` still prints the packet with the warning and exits 4 —
 partial, not clean — and `toimija handovers` lists what could not be read

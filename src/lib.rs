@@ -17,6 +17,7 @@ mod occurrence;
 mod owned;
 mod path_codec;
 mod pending;
+mod pr;
 mod project;
 mod read_scope;
 mod render;

@@ -40,6 +40,7 @@ later repository.
 | `more_in_base` | number \| absent | how many more in-base notes than `works` shows |
 | `finished_worktrees` | array \| absent | other worktrees whose work is done here |
 | `workspace` | object \| absent | what the workspace above this repository declares about it |
+| `pr` | object \| absent | WP-13 (toimija#333): the open PR of the branch checked out here and where it stands — below; absent where there is nothing to ask about (no GitHub remote in the clone's config, a detached HEAD, no open PR) |
 
 Optional fields are absent (not `null`) when they have nothing to say; `role`, `upstream` and
 similar always-present keys are `null` when unknown.
@@ -76,6 +77,58 @@ similar always-present keys are `null` when unknown.
 | `fast` / `strict` / `full` / `privileged` | array of strings | the validation tiers, as configured or inferred |
 | `notes` | array of strings | what the plan is and is not — e.g. inference "not proven by Sykli" |
 
+## `pr` (WP-13, toimija#333)
+
+Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --limit 100
+--repo github.com/<owner>/<repo> --json number,title,state,url,headRefName,headRepositoryOwner,headRepository`
+read** and, where that finds an open PR **of this clone's own GitHub remote**, **one bounded
+`sykli status --pr N --json --remote <name>` read** — both through the bounded runner (10s deadline, 1 MiB
+cap, kill and reap; issue #328). Toimija stays a read-only composer: it writes nothing,
+posts nothing, and parses no PR page. `gh` is asked only where the clone's config files name
+a GitHub remote in a `[remote "..."]` section (read from the files, no git process), scoped
+to the remote the branch tracks (else origin, else the first remote — the resolution gh itself
+makes). The `gh` read is pinned to that repository with `--repo github.com/<owner>/<repo>` —
+the `[HOST/]OWNER/REPO` form — so a different gh default repository (GH_REPO, another remote)
+cannot silently hide the tracked repository's open PR, and a configured `GH_HOST` (a GitHub
+Enterprise host) cannot receive the lookup meant for github.com. The `sykli` read is pinned to
+the same remote by name with `--remote <name>`, so sykli cannot resolve the PR number in a
+different default repository and display another repository's review, gate and CI against this
+PR; a sykli that does not know `--pr` or `--remote` fails the read, which reads as unknown.
+Only PRs whose head repository matches that remote are displayed — a fork's PR with the same
+branch name is silent absence, and a listed PR whose head repository gh did not name is
+unknown, never displayed. The config files are read in git's own order — the common config,
+the worktree's own, then `config.worktree` where `extensions.worktreeConfig` is set — with
+single-valued keys taking the later file's value and a remote's FIRST url winning across
+files (git fetches from the first url), and **any** config file that cannot be read
+says unknown **without** asking `gh`: the scope is unverifiable while a file cannot be read,
+so such a read is not made. A config with an `[include]`/`[includeIf]` section is the same
+class — git reads the included file, this read does not follow includes, so the scope is
+unverifiable and the answer is unknown without asking `gh`. Section keywords are matched
+case-insensitively as git does (`[Branch "work"]` is the branch section); quoted names stay
+case-sensitive. A scope remote whose host is not github.com is silent absence
+(observed not GitHub); a GitHub url that names no owner/repository is unknown — the scope
+cannot be verified, so nothing is asked and nothing is displayed. Raw remote urls and
+configured remote values are never
+echoed into diagnostics — they can carry embedded credentials. An all-numeric owner
+(`https://github.com/12345/repo.git`) is parsed as an owner, never mistaken for a port.
+
+Adjacently tagged: `{"state": "open", "detail": {...}}` or `{"state": "unknown", "detail":
+"<reason>"}`.
+
+- `open.detail`: `{number, branch, title, state, url, status}` — the PR as `gh` reported it,
+  and `status`, adjacently tagged again: `{"state": "read", "detail": <record>}` or
+  `{"state": "unknown", "detail": "<reason>"}`.
+- The record is a validated `sykli-status-pr.v1` document (contract owned by sykli; see
+  `fixtures/sykli-status-pr.v1.fixture.PROVENANCE.md` for the assumptions this consumer made
+  and the re-alignment against the producer's in-progress code): `{head?, review: {state,
+  level?, blocking?, look?}, gate, ci, missing[]}` — `missing` is always present, empty
+  included, so a confirmed nothing-missing stays distinguishable from an incomplete record —
+  with `review.state` ∈
+  `fresh|stale|unreviewed|unreadable|no-evidence|unknown` (`no-evidence` — a kept review
+  whose reviewer evidence is unproven — reads as `unreadable`), `level` ∈
+  `fine|look|blocking` displayed **only** from a `fresh` review, `gate` ∈
+  `proven|unproven|unknown`, `ci` ∈ `green|failing|pending|unknown`.
+
 ## The launch-prompt text (a prose contract, kept per D-14)
 
 The packet also travels as text: `toimija run` composes a launch prompt whose fixed openings
@@ -101,3 +154,10 @@ tests:
    provenance (DOC-001).
 4. Identity fields that cannot be represented are said gaps (`identity_gaps`, warnings),
    never lossy strings and never silence.
+5. The `pr` block is fail-closed (WP-13): absent ≠ empty ≠ unreadable ≠ unknown. No GitHub
+   remote, a detached HEAD or no open PR of this repository is silent absence (no `pr` key);
+   a `gh` that cannot be asked or answered is `{"state": "unknown"}` — one said line, never a
+   fabricated status; a `sykli status --pr` that fails or does not validate leaves every state
+   unknown — including an absent `missing` list, which the spec never emits. A verdict —
+   including `fine` — is displayed only from a record that parsed and validated as
+   `sykli-status-pr.v1` (sykli-review.v1 rule 1: a parse failure is unreadable, never fine).

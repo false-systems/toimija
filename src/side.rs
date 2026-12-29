@@ -1052,6 +1052,9 @@ struct Scene<'a> {
     here: Option<&'a follow::Here>,
     /// The files not committed where the shell is; `None` while asked.
     changed: Option<&'a Result<Vec<String>, String>>,
+    /// The PR context of the branch the shell is on, where it was asked and
+    /// answered (WP-13, toimija#333); `None` where there is nothing to say.
+    pr: Option<&'a crate::pr::PrContext>,
     turning: Option<char>,
     /// The mark of a gate that is running, a turn further each frame.
     spin: char,
@@ -1177,6 +1180,12 @@ impl Scene<'_> {
                         self.changed,
                         width,
                     ));
+                }
+                // The open PR of the branch the shell is on, and where it
+                // stands (WP-13, toimija#333): the same words the enter
+                // packet renders.
+                if let Some(pr) = self.pr {
+                    body.extend(look::pr_block(pr, width));
                 }
                 look::keys(key_row(&self.pane.showing))
             }
@@ -1328,6 +1337,35 @@ impl Tools {
     }
 }
 
+/// The branch the working copy at `top` has checked out now, re-read from
+/// the HEAD file. A `git checkout` in place moves no directory, so the pane
+/// re-reads the branch on the tick instead of trusting the one it saw when
+/// the shell arrived — otherwise it would ask after, and show, the previous
+/// branch's PR indefinitely (review round 1, blocking). File reads only.
+fn fresh_branch(top: &Path) -> Option<String> {
+    crate::work::git_dir_of(top).and_then(|git_dir| crate::work::branch_at(&git_dir))
+}
+
+/// The PR answer belongs on screen only while it answers for the branch the
+/// shell is on now — including while a previous lookup is still outstanding
+/// and the branch has since changed: an answer keyed to another branch or
+/// working copy is not displayed (review round 2, look). A silent absence
+/// shows nothing, and its key is kept by the caller so a move re-asks at
+/// once.
+fn pr_on_screen<'a>(
+    here: Option<&follow::Here>,
+    pr: &'a Option<(PathBuf, String, Option<crate::pr::PrContext>)>,
+) -> Option<&'a crate::pr::PrContext> {
+    match (here, pr) {
+        (Some(here), Some((top, branch, Some(context))))
+            if top == &here.top && Some(branch.as_str()) == here.branch.as_deref() =>
+        {
+            Some(context)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 fn live(
     root: &Path,
@@ -1383,6 +1421,16 @@ fn live(
     let mut changed: Option<(PathBuf, Changed)> = None;
     let mut changed_at: Option<Instant> = None;
     let mut changing: Option<(PathBuf, Job<Changed>)> = None;
+    // The PR context of the branch the shell is on (WP-13, toimija#333):
+    // for which working copy and branch, the answer — `None` inside for a
+    // silent absence, whose key is still kept so moving to another branch
+    // re-asks at once (review round 1, look) — when it was asked, and the
+    // asking still under way. Asked on the tools' two-minute cycle — a
+    // bounded read that must never slow the pane — and on a background
+    // thread, like the tools themselves.
+    let mut pr: Option<(PathBuf, String, Option<crate::pr::PrContext>)> = None;
+    let mut pr_at: Option<Instant> = None;
+    let mut pr_asking: Option<(PathBuf, String, Job<Option<crate::pr::PrContext>>)> = None;
     // The frame on which news last arrived: a light then crosses the name.
     let mut news: Option<u64> = None;
     let mut frame: u64 = 0;
@@ -1448,6 +1496,19 @@ fn live(
             if asked.is_none_or(|at| at.elapsed() >= BUSY_RECHECK) || memory.moved(root) {
                 stale = true;
             }
+            // The branch the shell has checked out is re-read from the HEAD
+            // file on the tick, not only when the shell changes directory: a
+            // `git checkout` in place moves no directory, and a pane that
+            // kept the old branch would ask after — and show — the previous
+            // branch's PR indefinitely (review round 1, blocking). File
+            // reads only; no process is started.
+            if let Some(here) = &mut here {
+                let fresh = fresh_branch(&here.top);
+                if fresh != here.branch {
+                    here.branch = fresh;
+                    redraw = true;
+                }
+            }
         }
         // The files not committed where the shell is are asked for when it
         // moves, when the repository's files move, and every so often, as
@@ -1475,6 +1536,68 @@ fn live(
                 }
             }
             None => changed = None,
+        }
+        // The PR context of the branch the shell is on is asked on the
+        // tools' two-minute cycle (WP-13, toimija#333): a push or a review
+        // moves no file here, so the timer — not the fingerprints — says
+        // when to ask again. The read runs on a background thread through
+        // the bounded runner; the pane never waits for it, and a `gh` that
+        // hangs is killed at the deadline and said unknown.
+        if let Some((top, branch, job)) = &pr_asking
+            && let Some(answer) = job.answer()
+        {
+            // The key is kept even for a silent absence, so a shell that
+            // moves to another branch or repository re-asks at once instead
+            // of waiting out the two-minute timer (review round 1, look).
+            pr = Some((top.clone(), branch.clone(), answer));
+            pr_asking = None;
+            redraw = true;
+        }
+        match &here {
+            Some(here) => match &here.branch {
+                Some(branch) => {
+                    let same = |top: &PathBuf, known: &String| top == &here.top && known == branch;
+                    let moved = pr.as_ref().is_some_and(|(top, known, _)| !same(top, known))
+                        || pr_asking
+                            .as_ref()
+                            .is_some_and(|(top, known, _)| !same(top, known));
+                    if moved {
+                        pr = None;
+                        pr_asking = None;
+                        pr_at = None;
+                    }
+                    let due = pr_at.is_none_or(|at| at.elapsed() >= TOOLS_RECHECK);
+                    if pr_asking.is_none() && due {
+                        let top = here.top.clone();
+                        let asked = branch.clone();
+                        pr_at = Some(Instant::now());
+                        pr_asking = Some((
+                            top.clone(),
+                            asked.clone(),
+                            Job::start(move || {
+                                let runner = crate::command::BoundedCommandRunner;
+                                match crate::git::discover(&runner, &top) {
+                                    Ok(worktree) => {
+                                        crate::pr::context(&runner, &worktree, Some(&asked))
+                                    }
+                                    Err(error) => Some(crate::pr::PrContext::Unknown(format!(
+                                        "the worktree could not be read: {error}"
+                                    ))),
+                                }
+                            }),
+                        ));
+                    }
+                }
+                // A detached HEAD is no branch: no PR head to ask about.
+                None => {
+                    pr = None;
+                    pr_at = None;
+                }
+            },
+            None => {
+                pr = None;
+                pr_at = None;
+            }
         }
         let facts = tools.facts();
         let lively = facts
@@ -1578,6 +1701,9 @@ fn live(
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|since| since.as_secs())
             .unwrap_or(0);
+        // The PR answer belongs on screen only while it answers for the
+        // branch the shell is on now (WP-13, toimija#333).
+        let pr_here = pr_on_screen(here.as_ref(), &pr);
         macro_rules! scene {
             () => {
                 Scene {
@@ -1590,6 +1716,7 @@ fn live(
                     root,
                     here: here.as_ref(),
                     changed: changed.as_ref().map(|(_, lines)| lines),
+                    pr: pr_here,
                     turning,
                     spin: TURNING[(frame % 10) as usize],
                     pulse,
@@ -2198,6 +2325,52 @@ fn applescript_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review round 2 (look): the in-place checkout fix needs a regression
+    /// test — a branch change while a previous PR lookup is outstanding must
+    /// be reflected: the fresh read names the new branch, and an answer
+    /// keyed to the old branch is not displayed for it.
+    #[test]
+    fn a_branch_switch_in_place_is_reflected_and_a_stale_pr_answer_is_not_shown() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path();
+        // A working copy fabricated from files, no git process: .git/HEAD
+        // names the branch, as a real checkout's does.
+        let git_dir = top.join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let head = git_dir.join("HEAD");
+        std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        assert_eq!(fresh_branch(top).as_deref(), Some("main"));
+        // The checkout switches branch in place: the directory does not move.
+        std::fs::write(&head, "ref: refs/heads/other\n").unwrap();
+        assert_eq!(fresh_branch(top).as_deref(), Some("other"));
+        // A detached HEAD names no branch.
+        std::fs::write(&head, "2b21aad4601c3ab24ea0e43f346890f49455d315\n").unwrap();
+        assert_eq!(fresh_branch(top), None);
+
+        // An answer keyed to the branch the shell has left is not displayed
+        // for the branch it is on now, even while that lookup was the one
+        // outstanding; the answer for the current branch is.
+        std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        let here = follow::Here {
+            repository: "repo".to_string(),
+            top: top.to_path_buf(),
+            branch: Some("main".to_string()),
+        };
+        let context = crate::pr::PrContext::Unknown("gh failed".to_string());
+        let stale = Some((
+            top.to_path_buf(),
+            "other".to_string(),
+            Some(context.clone()),
+        ));
+        assert!(pr_on_screen(Some(&here), &stale).is_none());
+        let current = Some((top.to_path_buf(), "main".to_string(), Some(context.clone())));
+        assert_eq!(pr_on_screen(Some(&here), &current), Some(&context));
+        // A silent absence shows nothing, and no here means nothing shown.
+        let absent = Some((top.to_path_buf(), "main".to_string(), None));
+        assert!(pr_on_screen(Some(&here), &absent).is_none());
+        assert!(pr_on_screen(None, &current).is_none());
+    }
 
     /// A path or pattern from a landing workflow or an approval reaches a
     /// person or an agent only escaped: a filename with a newline and a

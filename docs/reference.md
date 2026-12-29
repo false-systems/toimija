@@ -312,6 +312,24 @@ in the clone could not be read, the packet is printed all the same with the
 warning, and `enter` exits 4 — partial status, not a clean packet (WP-08B
 TOI-002); a whole packet exits 0.
 
+Where the clone's config names a GitHub remote, `enter` also composes the
+**PR block** (WP-13, toimija#333): one bounded, read-only `gh pr list` ask
+for the open PR of the branch checked out here, and one bounded
+`sykli status --pr N --json` ask for its review, gate and CI state — both
+pinned to the clone's own GitHub remote (the `gh` read with
+`--repo github.com/<owner>/<repo>`, the sykli read with `--remote <name>`),
+so neither can answer for another repository's pull request. Only a
+PR whose head repository matches the clone's own remote is shown — a
+fork's PR with the same branch name is not this branch's. It is
+fail-closed — no GitHub remote, a detached HEAD or no open PR means no block
+at all; a `gh` that cannot answer means one line `PR state: unknown`; a
+sykli answer that fails or does not validate leaves every state unknown, and
+a verdict (including `fine`) is shown only from a record that parsed and
+validated as `sykli-status-pr.v1`. Both reads go through the bounded runner
+(10s deadline, 1 MiB cap, kill and reap), so a hung `gh` is killed and said
+unknown, never waited on. Toimija writes nothing, posts nothing, and parses
+no PR page.
+
 ### What it holds
 
 - **Repository**: name, role, what it is not, its kind, and other languages
@@ -327,6 +345,12 @@ TOI-002); a whole packet exits 0.
   see (the caller's own, or one the Works list) and says when this worktree
   has uncommitted changes; otherwise it says no committed work is here to
   continue. The JSON has `in_base` with `base` and `tip`.
+- **PR**, where the branch checked out here has an open PR in a clone that
+  names a GitHub remote (WP-13, toimija#333): `PR #332 feat/x — open`, then
+  `review: fine @ 2b21aad (fresh) · 0 blocking · 2 look`, `gate: proven ·
+  CI: green`, and `missing: …` where something waits. Absent where there is
+  no open PR; one `PR state: unknown` line where `gh` could not answer;
+  every state unknown where sykli could not.
 - **Works**, in the main working copy only: the repository's branches with a
   handover or an open session in any of its worktrees. Open work comes
   first — a branch with an open session, or a handover whose commits the
@@ -1449,6 +1473,11 @@ workspace folder or any of its repositories:
   not committed, and names them, from `git status --porcelain`, asked
   when you change directory and every twenty seconds. Toimija's and
   sykli's own files are left out, as everywhere.
+- Beside `HERE`, a `PR #…` card shows the open PR of the branch your shell
+  is on and where it stands — review, gate, CI, what is missing — the same
+  words the `enter` packet renders (WP-13, toimija#333). No card where
+  there is no open PR; one said `PR state: unknown` line where `gh` could
+  not answer.
 - Each tip of the graph says how long since its branch got a commit, and a
   branch left for two weeks is drawn faint.
 - **Toggle during a Ghostty agent session (macOS):** needs Ghostty 1.4 or
@@ -1483,7 +1512,11 @@ workspace folder or any of its repositories:
     when its files move, and every 20 seconds while a gate runs there;
   - `git status --porcelain` where your shell is: when you change
     directory, when the repositories are asked again, and every 20 seconds;
-  - vessa and ohjaa every two minutes.
+  - vessa and ohjaa every two minutes;
+  - `gh` and `sykli status --pr` for the open PR of the branch your shell is
+    on, every two minutes, where the clone names a GitHub remote (WP-13,
+    toimija#333) — bounded reads on a background thread, shown beside the
+    HERE card, said `unknown` where they cannot answer.
 - `--once` prints the view and exits, as it does whenever the output is not a
   terminal. `--width` sets the columns.
 
@@ -1664,7 +1697,12 @@ generated-state folders at the root.
   with its agent and `side` with its pane. A git, sykli, vessa or ohjaa
   process `side` was still waiting for when its pane closed runs to its own
   end.
-- Toimija's own code makes no network calls. `side` asks vessa with
+- Toimija's own code makes no network calls beyond one bounded, read-only
+  `gh pr list` ask for the branch's open PR (and one bounded
+  `sykli status --pr` ask for its status), both pinned to the clone's own
+  GitHub remote, and only where the clone's config
+  names a GitHub remote (WP-13, toimija#333; a clone with no GitHub remote
+  never starts `gh`). `side` asks vessa with
   `--no-collect`, so vessa starts no collect, which would reach the network,
   and `sykli status` reads only the clone.
 - Toimija reads other tools' stores only through the registered read scopes

@@ -139,6 +139,9 @@ const CONTEXT_KEYS: &[&str] = &[
     "more_in_base",
     "finished_worktrees",
     "workspace",
+    // WP-13 (toimija#333): the branch's open PR and where it stands;
+    // absent where there is nothing to ask about.
+    "pr",
 ];
 
 /// The packet fields emitted in every repository, optional ones excluded.
@@ -259,6 +262,14 @@ const PRESENT_REQUIRED: &[&str] = &["agent", "liveness", "intent", "worktree"];
 const APPROVAL_KEYS: &[&str] = &["state", "waits"];
 const APPROVAL_REQUIRED: &[&str] = &["state"];
 
+/// The packet's `pr` object (WP-13, toimija#333): adjacently tagged —
+/// `open` with the composed status, or `unknown` with the reason.
+const PR_KEYS: &[&str] = &["state", "detail"];
+const PR_REQUIRED: &[&str] = &["state"];
+const PR_DETAIL_KEYS: &[&str] = &["number", "branch", "title", "state", "url", "status"];
+const PR_DETAIL_REQUIRED: &[&str] = &["number", "branch", "title", "state", "url", "status"];
+const PR_STATUS_KEYS: &[&str] = &["state", "detail"];
+
 /// The identity document is deterministic given `.toimija/repo.yaml`: the
 /// fixture and the live producer must agree exactly, not only in shape.
 #[test]
@@ -314,6 +325,21 @@ fn check_packet(packet: &Value, what: &str) {
         let land = &gate["land"];
         assert_keys_known(land, LAND_KEYS, &format!("{what} gate.land"));
         assert_keys_present(land, LAND_REQUIRED, &format!("{what} gate.land"));
+    }
+    // WP-13 (toimija#333): the PR block, where the branch has one.
+    if let Some(pr) = packet.get("pr") {
+        assert_keys_known(pr, PR_KEYS, &format!("{what} pr"));
+        assert_keys_present(pr, PR_REQUIRED, &format!("{what} pr"));
+        if pr["state"] == "open" {
+            let detail = &pr["detail"];
+            assert_keys_known(detail, PR_DETAIL_KEYS, &format!("{what} pr.detail"));
+            assert_keys_present(detail, PR_DETAIL_REQUIRED, &format!("{what} pr.detail"));
+            assert_keys_known(
+                &detail["status"],
+                PR_STATUS_KEYS,
+                &format!("{what} pr.detail.status"),
+            );
+        }
     }
 }
 
