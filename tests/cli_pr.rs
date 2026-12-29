@@ -111,9 +111,9 @@ fn logged_args(bin: &Path, name: &str) -> Option<Vec<String>> {
 /// The open-PR answer of the fake `gh`, for PR 332 on `feat/pr-context`.
 const GH_ONE_PR: &str = r#"[{"number":332,"title":"PR context for agents","state":"open","url":"https://example.invalid/pr/332","headRefName":"feat/pr-context"}]"#;
 
-/// The contract fixture, the proposed `sykli-status-pr.v1` shape (see its
-/// provenance note: authored, not captured — re-align when the sykli
-/// child's spec lands).
+/// The contract fixture: the producer's own capture of
+/// `sykli status --pr 332 --json`, copied from the sykli child's branch (see
+/// `fixtures/sykli-status-pr.v1.fixture.PROVENANCE.md`).
 fn fixture() -> String {
     fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sykli-status-pr.v1.fixture.json"),
@@ -145,13 +145,14 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("## PR"), "{text}");
     assert!(text.contains("PR #332 feat/pr-context — open"), "{text}");
-    // The fixture's head, shortened beside the verdict it applies to.
+    // The producer fixture's head, shortened beside the verdict it applies
+    // to; its findings, gate, CI and missing list as captured.
     assert!(
-        text.contains("review: fine @ 2b21aad (fresh) · 0 blocking · 2 look"),
+        text.contains("review: fine @ 33f4f8c (fresh) · 0 blocking · 0 look"),
         "{text}"
     );
-    assert!(text.contains("gate: proven · CI: green"), "{text}");
-    assert!(text.contains("missing: owner word to merge"), "{text}");
+    assert!(text.contains("gate: proven · CI: pending"), "{text}");
+    assert!(text.contains("missing: ci"), "{text}");
 
     // Exactly one gh read, with the pinned argv; exactly one sykli read,
     // for the PR that was found.
@@ -194,18 +195,15 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
     assert_eq!(record["review"]["state"], "fresh", "{record}");
     assert_eq!(record["review"]["level"], "fine", "{record}");
     assert_eq!(record["gate"], "proven", "{record}");
-    assert_eq!(record["ci"], "green", "{record}");
-    assert_eq!(
-        record["missing"],
-        serde_json::json!(["owner-word"]),
-        "{record}"
-    );
+    assert_eq!(record["ci"], "pending", "{record}");
+    assert_eq!(record["missing"], serde_json::json!(["ci"]), "{record}");
 }
 
-/// The fixture pins the assumed shape, so the re-alignment against the real
-/// spec is a visible diff and not a silent guess.
+/// The fixture is the producer's own capture (copied from the sykli child's
+/// branch, see its provenance note), so the consumer's contract test runs
+/// against the real wire shape, not an authored guess.
 #[test]
-fn the_fixture_pins_the_assumed_sykli_status_pr_shape() {
+fn the_fixture_pins_the_producers_sykli_status_pr_shape() {
     let value: serde_json::Value = serde_json::from_str(&fixture()).unwrap();
     assert_eq!(value["schema"], "sykli-status-pr.v1");
     for key in [
@@ -217,10 +215,11 @@ fn the_fixture_pins_the_assumed_sykli_status_pr_shape() {
         "gate",
         "ci",
         "missing",
+        "warnings",
     ] {
         assert!(value.get(key).is_some(), "the fixture lacks {key}: {value}");
     }
-    for key in ["state", "level", "findings", "note_tree", "at"] {
+    for key in ["state", "level", "findings", "note_tree", "at", "overruled"] {
         assert!(
             value["review"].get(key).is_some(),
             "the fixture's review lacks {key}"
