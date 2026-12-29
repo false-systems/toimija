@@ -167,6 +167,8 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
             "feat/pr-context".to_string(),
             "--state".to_string(),
             "open".to_string(),
+            "--limit".to_string(),
+            "100".to_string(),
             "--json".to_string(),
             "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
         ])

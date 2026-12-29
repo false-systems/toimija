@@ -1320,6 +1320,35 @@ impl Tools {
     }
 }
 
+/// The branch the working copy at `top` has checked out now, re-read from
+/// the HEAD file. A `git checkout` in place moves no directory, so the pane
+/// re-reads the branch on the tick instead of trusting the one it saw when
+/// the shell arrived — otherwise it would ask after, and show, the previous
+/// branch's PR indefinitely (review round 1, blocking). File reads only.
+fn fresh_branch(top: &Path) -> Option<String> {
+    crate::work::git_dir_of(top).and_then(|git_dir| crate::work::branch_at(&git_dir))
+}
+
+/// The PR answer belongs on screen only while it answers for the branch the
+/// shell is on now — including while a previous lookup is still outstanding
+/// and the branch has since changed: an answer keyed to another branch or
+/// working copy is not displayed (review round 2, look). A silent absence
+/// shows nothing, and its key is kept by the caller so a move re-asks at
+/// once.
+fn pr_on_screen<'a>(
+    here: Option<&follow::Here>,
+    pr: &'a Option<(PathBuf, String, Option<crate::pr::PrContext>)>,
+) -> Option<&'a crate::pr::PrContext> {
+    match (here, pr) {
+        (Some(here), Some((top, branch, Some(context))))
+            if top == &here.top && Some(branch.as_str()) == here.branch.as_deref() =>
+        {
+            Some(context)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 fn live(
     root: &Path,
@@ -1457,8 +1486,7 @@ fn live(
             // branch's PR indefinitely (review round 1, blocking). File
             // reads only; no process is started.
             if let Some(here) = &mut here {
-                let fresh = crate::work::git_dir_of(&here.top)
-                    .and_then(|git_dir| crate::work::branch_at(&git_dir));
+                let fresh = fresh_branch(&here.top);
                 if fresh != here.branch {
                     here.branch = fresh;
                     redraw = true;
@@ -1658,14 +1686,7 @@ fn live(
             .unwrap_or(0);
         // The PR answer belongs on screen only while it answers for the
         // branch the shell is on now (WP-13, toimija#333).
-        let pr_here = match (&here, &pr) {
-            (Some(here), Some((top, branch, Some(context))))
-                if top == &here.top && Some(branch.as_str()) == here.branch.as_deref() =>
-            {
-                Some(context)
-            }
-            _ => None,
-        };
+        let pr_here = pr_on_screen(here.as_ref(), &pr);
         macro_rules! scene {
             () => {
                 Scene {
@@ -2287,6 +2308,52 @@ fn applescript_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review round 2 (look): the in-place checkout fix needs a regression
+    /// test — a branch change while a previous PR lookup is outstanding must
+    /// be reflected: the fresh read names the new branch, and an answer
+    /// keyed to the old branch is not displayed for it.
+    #[test]
+    fn a_branch_switch_in_place_is_reflected_and_a_stale_pr_answer_is_not_shown() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path();
+        // A working copy fabricated from files, no git process: .git/HEAD
+        // names the branch, as a real checkout's does.
+        let git_dir = top.join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let head = git_dir.join("HEAD");
+        std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        assert_eq!(fresh_branch(top).as_deref(), Some("main"));
+        // The checkout switches branch in place: the directory does not move.
+        std::fs::write(&head, "ref: refs/heads/other\n").unwrap();
+        assert_eq!(fresh_branch(top).as_deref(), Some("other"));
+        // A detached HEAD names no branch.
+        std::fs::write(&head, "2b21aad4601c3ab24ea0e43f346890f49455d315\n").unwrap();
+        assert_eq!(fresh_branch(top), None);
+
+        // An answer keyed to the branch the shell has left is not displayed
+        // for the branch it is on now, even while that lookup was the one
+        // outstanding; the answer for the current branch is.
+        std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        let here = follow::Here {
+            repository: "repo".to_string(),
+            top: top.to_path_buf(),
+            branch: Some("main".to_string()),
+        };
+        let context = crate::pr::PrContext::Unknown("gh failed".to_string());
+        let stale = Some((
+            top.to_path_buf(),
+            "other".to_string(),
+            Some(context.clone()),
+        ));
+        assert!(pr_on_screen(Some(&here), &stale).is_none());
+        let current = Some((top.to_path_buf(), "main".to_string(), Some(context.clone())));
+        assert_eq!(pr_on_screen(Some(&here), &current), Some(&context));
+        // A silent absence shows nothing, and no here means nothing shown.
+        let absent = Some((top.to_path_buf(), "main".to_string(), None));
+        assert!(pr_on_screen(Some(&here), &absent).is_none());
+        assert!(pr_on_screen(None, &current).is_none());
+    }
 
     /// A path or pattern from a landing workflow or an approval reaches a
     /// person or an agent only escaped: a filename with a newline and a

@@ -62,17 +62,26 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review round 1):
+Consumer-side read scope (review rounds 1–2):
 
-- `gh` is asked only where a `[remote "..."]` section's url names github.com
-  with a parseable owner/repository; a submodule or `insteadOf` url naming
-  github.com does not trigger the read.
+- `gh` is asked only where a `[remote "..."]` section's url has host exactly
+  github.com with a parseable owner/repository; a submodule or `insteadOf`
+  url, a local path containing the text `github.com`, or a lookalike host
+  does not trigger the read.
+- The scope is the remote the branch tracks (`branch.<name>.remote`), else
+  origin, else the first remote — the resolution gh itself makes — so a
+  multi-remote clone is never verified against the wrong remote. A scope
+  remote observed not to be GitHub is silent absence.
 - Only PRs whose head repository matches that remote are displayed — a
   fork's PR with the same branch name is silent absence; a listed PR whose
-  head repository gh did not name is unknown, never displayed.
+  head repository gh did not name is unknown, never displayed. The read
+  passes `--limit 100` so the filter cannot miss a match beyond gh's
+  default 30.
 - A config that cannot be read, or a GitHub remote whose url names no
   owner/repository, says unknown WITHOUT asking `gh`: a read whose scope
-  cannot be verified is not made, and absence is not assumed either.
+  cannot be verified is not made, and absence is not assumed either. Raw
+  remote urls are never echoed into diagnostics — they can carry embedded
+  credentials.
 
 ## Note for the main agent
 

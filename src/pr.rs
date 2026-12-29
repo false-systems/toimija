@@ -192,7 +192,7 @@ pub fn for_branch(
     common_dir: Option<&Path>,
     branch: &str,
 ) -> Option<PrContext> {
-    match github_remote(git_dir, common_dir) {
+    match github_remote(git_dir, common_dir, branch) {
         // No GitHub remote in the clone's config: no PR can exist here —
         // silent absence, and no network read where none can answer.
         GitHubRemote::None => None,
@@ -226,13 +226,18 @@ enum GitHubRemote {
     Unknown(String),
 }
 
-fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>) -> GitHubRemote {
-    let mut urls: Vec<String> = Vec::new();
+fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str) -> GitHubRemote {
+    let mut remotes: Vec<(String, String)> = Vec::new();
+    let mut branch_remotes: Vec<(String, String)> = Vec::new();
     let mut unreadable: Option<String> = None;
     for dir in [git_dir, common_dir].into_iter().flatten() {
         let path = dir.join("config");
         match std::fs::read_to_string(&path) {
-            Ok(text) => urls.extend(remote_urls(&text)),
+            Ok(text) => {
+                let parsed = config_scope(&text);
+                remotes.extend(parsed.remotes);
+                branch_remotes.extend(parsed.branch_remotes);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 if unreadable.is_none() {
@@ -241,71 +246,143 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>) -> GitHubRem
             }
         }
     }
-    let mut github_unparsed: Option<String> = None;
-    for url in &urls {
-        if !url.to_ascii_lowercase().contains("github.com") {
-            continue;
-        }
-        match owner_repo_of(url) {
-            Some((owner, repo)) => {
-                return GitHubRemote::Named { owner, repo };
-            }
-            None => {
-                if github_unparsed.is_none() {
-                    github_unparsed = Some(format!(
-                        "the GitHub remote's url names no owner/repository: {url}"
-                    ));
-                }
-            }
-        }
+    // The scope every read is verified against: the remote the branch
+    // tracks, else origin, else the first remote — the same resolution gh
+    // itself makes, so a multi-remote clone is never verified against the
+    // wrong remote (review round 2, blocking).
+    let scope_name = branch_remotes
+        .iter()
+        .find(|(name, _)| name == branch)
+        .map(|(_, remote)| remote.clone())
+        .or_else(|| {
+            remotes
+                .iter()
+                .any(|(name, _)| name == "origin")
+                .then(|| "origin".to_string())
+        })
+        .or_else(|| remotes.first().map(|(name, _)| name.clone()));
+    let Some(name) = scope_name else {
+        return match unreadable {
+            Some(why) => GitHubRemote::Unknown(why),
+            None => GitHubRemote::None,
+        };
+    };
+    let Some((_, url)) = remotes.iter().find(|(remote, _)| remote == &name) else {
+        return GitHubRemote::Unknown(format!(
+            "the branch's remote {name:?} names no url in the config"
+        ));
+    };
+    if !github_host(url) {
+        // The scope remote is observed not to be GitHub: no GitHub PR scope
+        // for this branch — an observed absence, not a guess. An unreadable
+        // config alongside keeps it unknown.
+        return match unreadable {
+            Some(why) => GitHubRemote::Unknown(why),
+            None => GitHubRemote::None,
+        };
     }
-    if let Some(why) = github_unparsed {
-        return GitHubRemote::Unknown(why);
-    }
-    match unreadable {
-        Some(why) => GitHubRemote::Unknown(why),
-        None => GitHubRemote::None,
+    match owner_repo_of(url) {
+        Some((owner, repo)) => GitHubRemote::Named { owner, repo },
+        // The raw url is never echoed into a diagnostic: it can carry
+        // embedded credentials (review round 2, blocking).
+        None => {
+            GitHubRemote::Unknown("a GitHub remote's url names no owner/repository".to_string())
+        }
     }
 }
 
-/// The `url` values of a git config file's `[remote "..."]` sections, and
-/// of no other section: a submodule's url or an `insteadOf` base naming
-/// github.com is not this clone's remote and must not trigger a `gh` read
-/// (review round 1, look).
-fn remote_urls(config: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    let mut in_remote = false;
+/// The remotes and branch remotes a git config text declares, from its
+/// `[remote "..."]` and `[branch "..."]` sections and no others: a
+/// submodule's url or an `insteadOf` base naming github.com is not this
+/// clone's remote and must not trigger a `gh` read (review round 1, look).
+struct ConfigScope {
+    /// (name, url) in config order.
+    remotes: Vec<(String, String)>,
+    /// (branch, remote name).
+    branch_remotes: Vec<(String, String)>,
+}
+
+fn config_scope(config: &str) -> ConfigScope {
+    let mut scope = ConfigScope {
+        remotes: Vec::new(),
+        branch_remotes: Vec::new(),
+    };
+    let mut section = String::new();
     for line in config.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            in_remote = line.starts_with("[remote ");
+            section = line.to_string();
             continue;
         }
-        if !in_remote {
+        let Some((key, value)) = line.split_once('=') else {
             continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("url")
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let section_name = |prefix: &str| {
+            section
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix("\"]"))
+        };
+        if let Some(name) = section_name("[remote \"")
+            && key.eq_ignore_ascii_case("url")
         {
-            urls.push(value.trim().to_string());
+            scope.remotes.push((name.to_string(), value.to_string()));
+        }
+        if let Some(name) = section_name("[branch \"")
+            && key.eq_ignore_ascii_case("remote")
+        {
+            scope
+                .branch_remotes
+                .push((name.to_string(), value.to_string()));
         }
     }
-    urls
+    scope
+}
+
+/// Whether a url's host is exactly github.com — scp-like
+/// (`[user@]github.com:path`) or URL form (`scheme://[user@]host[:port]/path`).
+/// A local path that merely contains the text `github.com`, or a lookalike
+/// host, is not GitHub and must not trigger a `gh` read (review round 2,
+/// look).
+fn github_host(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if let Some(at) = lower.find('@') {
+        let (user, rest) = lower.split_at(at);
+        if !user.contains('/') && rest.starts_with("@github.com:") {
+            return true;
+        }
+    }
+    if let Some(scheme) = lower.find("://") {
+        let authority = lower[scheme + 3..].split('/').next().unwrap_or("");
+        let host = authority.rsplit('@').next().unwrap_or("");
+        let host = host.split(':').next().unwrap_or("");
+        return host == "github.com";
+    }
+    false
 }
 
 /// The owner and repository a GitHub remote url names, from any of the
 /// usual spellings: `git@github.com:owner/repo.git`,
 /// `https://github.com/owner/repo(.git)`, `ssh://git@github.com/owner/repo`,
-/// `git://github.com/owner/repo`. Anything else — a bare host, a url with
-/// no path — names no verifiable scope.
+/// with an optional explicit port. Anything else — a bare host, a url with
+/// no path, a path deeper than owner/repo — names no verifiable scope. The
+/// url itself is never echoed into a diagnostic: it can carry embedded
+/// credentials (review round 2, blocking).
 fn owner_repo_of(url: &str) -> Option<(String, String)> {
+    if !github_host(url) {
+        return None;
+    }
     let lower = url.to_ascii_lowercase();
     let at = lower.find("github.com")?;
     let rest = &url[at + "github.com".len()..];
-    // scp-like spellings separate host and path with ':'; URL spellings
-    // with '/'.
-    let path = rest.strip_prefix(':').or_else(|| rest.strip_prefix('/'))?;
-    let path = path.strip_suffix(".git").unwrap_or(path);
+    // After the host, scp-like ':' or URL '/' separates the path; a URL may
+    // carry an explicit port (':8443/') first.
+    let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('/'))?;
+    let rest = match rest.split_once('/') {
+        Some((port, path)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => path,
+        _ => rest,
+    };
+    let path = rest.strip_suffix(".git").unwrap_or(rest);
     let path = path.trim_matches('/');
     let mut parts = path.split('/');
     let owner = parts.next()?;
@@ -386,8 +463,9 @@ fn open_pr_with(
     repo: &str,
     gh: &str,
 ) -> Result<Option<GhPr>, String> {
-    // One read, no `--limit`: the head-repository filter below needs every
-    // match, and the bounded runner's output cap bounds the answer.
+    // One read. `--limit 100` (gh's maximum) so the head-repository filter
+    // below cannot silently miss a matching PR beyond gh's default 30; the
+    // bounded runner's output cap bounds the answer (review round 2, look).
     let output = runner
         .run(
             root,
@@ -399,6 +477,8 @@ fn open_pr_with(
                 branch,
                 "--state",
                 "open",
+                "--limit",
+                "100",
                 "--json",
                 "number,title,state,url,headRefName,headRepositoryOwner,headRepository",
             ],
@@ -872,6 +952,8 @@ mod tests {
                 "fix/330-followup-bounds".to_string(),
                 "--state".to_string(),
                 "open".to_string(),
+                "--limit".to_string(),
+                "100".to_string(),
                 "--json".to_string(),
                 "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
             ]]
@@ -1290,7 +1372,7 @@ mod tests {
         let config = git_dir.join("config");
         // No config at all: no remote is named anywhere.
         assert!(matches!(
-            github_remote(Some(&git_dir), None),
+            github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::None
         ));
         // A local-path remote is not a GitHub remote.
@@ -1300,7 +1382,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            github_remote(Some(&git_dir), None),
+            github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::None
         ));
         // Both GitHub spellings are named, with owner and repository parsed.
@@ -1309,7 +1391,7 @@ mod tests {
             "[remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
         )
         .unwrap();
-        match github_remote(Some(&git_dir), None) {
+        match github_remote(Some(&git_dir), None, "work") {
             GitHubRemote::Named { owner, repo } => {
                 assert_eq!(
                     (owner.as_str(), repo.as_str()),
@@ -1324,7 +1406,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            github_remote(Some(&git_dir), None),
+            github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::Named { .. }
         ));
         // A github.com url OUTSIDE a [remote] section — a submodule, an
@@ -1336,7 +1418,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            github_remote(Some(&git_dir), None),
+            github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::None
         ));
         // A GitHub remote whose url names no owner/repository is unknown,
@@ -1347,7 +1429,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            github_remote(Some(&git_dir), None),
+            github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::Unknown(_)
         ));
         // A linked worktree: the shared config lives in the common dir.
@@ -1360,7 +1442,7 @@ mod tests {
         .unwrap();
         std::fs::write(&config, "[core]\n\trepositoryformatversion = 0\n").unwrap();
         assert!(matches!(
-            github_remote(Some(&git_dir), Some(&common)),
+            github_remote(Some(&git_dir), Some(&common), "work"),
             GitHubRemote::Named { .. }
         ));
         // A config that cannot be read is unknown — and no gh read is made
@@ -1369,7 +1451,7 @@ mod tests {
         let broken = temp.path().join("broken");
         std::fs::create_dir_all(broken.join("config")).unwrap();
         assert!(matches!(
-            github_remote(Some(&broken), None),
+            github_remote(Some(&broken), None, "work"),
             GitHubRemote::Unknown(_)
         ));
         // owner_repo_of parses the usual spellings and refuses the rest.
@@ -1393,6 +1475,109 @@ mod tests {
             None,
             "a path deeper than owner/repo names no verifiable scope"
         );
+    }
+
+    #[test]
+    fn the_scope_remote_is_the_branches_own_not_the_first_in_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let git_dir = temp.path().join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let config = git_dir.join("config");
+        // Multi-remote clone: a fork remote first in config order, the real
+        // remote second, and the branch tracking the real one. The scope is
+        // the branch's remote, not the first GitHub remote in the file
+        // (review round 2, blocking).
+        std::fs::write(
+            &config,
+            "[remote \"fork\"]\n\turl = git@github.com:someone-else/toimija.git\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n\
+             [branch \"work\"]\n\tremote = origin\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, repo } => {
+                assert_eq!(
+                    (owner.as_str(), repo.as_str()),
+                    ("false-systems", "toimija")
+                )
+            }
+            other => panic!("expected the branch's remote, got {other:?}"),
+        }
+        // A branch tracking the fork is scoped to the fork.
+        std::fs::write(
+            &config,
+            "[remote \"fork\"]\n\turl = git@github.com:someone-else/toimija.git\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n\
+             [branch \"work\"]\n\tremote = fork\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, .. } => assert_eq!(owner, "someone-else"),
+            other => panic!("expected the fork scope, got {other:?}"),
+        }
+        // No branch remote configured: origin wins over config order.
+        std::fs::write(
+            &config,
+            "[remote \"fork\"]\n\turl = git@github.com:someone-else/toimija.git\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { owner, .. } => assert_eq!(owner, "false-systems"),
+            other => panic!("expected origin, got {other:?}"),
+        }
+        // The branch's remote is observed not to be GitHub: absence, and no
+        // fall-through to another remote's GitHub url.
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n\
+             [remote \"local\"]\n\turl = /srv/git/toimija\n\
+             [branch \"work\"]\n\tremote = local\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            github_remote(Some(&git_dir), None, "work"),
+            GitHubRemote::None
+        ));
+    }
+
+    #[test]
+    fn urls_are_parsed_exactly_and_never_echoed_into_diagnostics() {
+        // A local path that merely contains the text github.com is not a
+        // GitHub remote (review round 2, look).
+        assert!(!github_host("/srv/mirrors/github.com/owner/repo.git"));
+        assert!(!github_host("https://github.com.evil.com/owner/repo"));
+        assert!(github_host("git@github.com:owner/repo.git"));
+        assert!(github_host("https://github.com/owner/repo"));
+        assert!(github_host("https://user:token@github.com/owner/repo"));
+        // An explicit port is parsed, not mistaken for the owner.
+        assert_eq!(
+            owner_repo_of("https://github.com:8443/false-systems/toimija"),
+            Some(("false-systems".to_string(), "toimija".to_string()))
+        );
+        assert_eq!(
+            owner_repo_of("ssh://git@github.com:22/false-systems/toimija.git"),
+            Some(("false-systems".to_string(), "toimija".to_string()))
+        );
+        // A url with embedded credentials parses, but the diagnostic for an
+        // unparseable GitHub url never echoes the raw url — it can carry
+        // credentials into the packet and the pane (review round 2,
+        // blocking).
+        let temp = tempfile::tempdir().unwrap();
+        let git_dir = temp.path().join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(
+            git_dir.join("config"),
+            "[remote \"origin\"]\n\turl = https://user:secret-token@github.com/\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Unknown(why) => {
+                assert!(!why.contains("secret-token"), "credential leaked: {why}");
+                assert!(!why.contains("https://"), "raw url echoed: {why}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
     }
 
     #[test]

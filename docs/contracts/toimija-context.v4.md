@@ -79,18 +79,20 @@ similar always-present keys are `null` when unknown.
 
 ## `pr` (WP-13, toimija#333)
 
-Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --json
-number,title,state,url,headRefName,headRepositoryOwner,headRepository` read** and, where that
-finds an open PR **of this clone's own GitHub remote**, **one bounded
+Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --limit 100
+--json number,title,state,url,headRefName,headRepositoryOwner,headRepository` read** and, where
+that finds an open PR **of this clone's own GitHub remote**, **one bounded
 `sykli status --pr N --json` read** — both through the bounded runner (10s deadline, 1 MiB
 cap, kill and reap; issue #328). Toimija stays a read-only composer: it writes nothing,
 posts nothing, and parses no PR page. `gh` is asked only where the clone's config files name
-a GitHub remote in a `[remote "..."]` section (read from the files, no git process), and only
-PRs whose head repository matches that remote are displayed — a fork's PR with the same
-branch name is silent absence, and a listed PR whose head repository gh did not name is
-unknown, never displayed. A config that cannot be read, or a GitHub remote whose url names no
-owner/repository, says unknown **without** asking `gh`: a read whose scope cannot be verified
-is not made.
+a GitHub remote in a `[remote "..."]` section (read from the files, no git process), scoped
+to the remote the branch tracks (else origin, else the first remote — the resolution gh itself
+makes), and only PRs whose head repository matches that remote are displayed — a fork's PR
+with the same branch name is silent absence, and a listed PR whose head repository gh did not
+name is unknown, never displayed. A config that cannot be read, a scope remote that is not
+GitHub-with-a-parseable-url, says unknown **without** asking `gh` when the scope cannot be
+verified: such a read is not made. Raw remote urls are never echoed into diagnostics — they
+can carry embedded credentials.
 
 Adjacently tagged: `{"state": "open", "detail": {...}}` or `{"state": "unknown", "detail":
 "<reason>"}`.
