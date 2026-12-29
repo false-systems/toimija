@@ -512,6 +512,26 @@ pub fn label(raw: &str) -> std::result::Result<String, String> {
     Ok(value.to_string())
 }
 
+/// The longest intent a session may declare, in bytes (CL-02-T T-7,
+/// proposed default ratified 2026-12-28: today the intent is unbounded
+/// free text). **The owner pins the exact limit before this lands.**
+pub const INTENT_MAX_BYTES: usize = 4096;
+
+/// A declared intent (T-7): at most [`INTENT_MAX_BYTES`] bytes. Multiline
+/// is allowed — unlike a [`label`], an intent may span lines; the marker
+/// keeps the text whole and every reading escapes it
+/// ([`crate::path_codec::escape_text`]), so a newline never forges a line
+/// of a listing or emits a raw terminal escape.
+pub fn intent_text(raw: &str) -> std::result::Result<String, String> {
+    if raw.len() > INTENT_MAX_BYTES {
+        return Err(format!(
+            "must be at most {INTENT_MAX_BYTES} bytes, not {}",
+            raw.len()
+        ));
+    }
+    Ok(raw.to_owned())
+}
+
 /// Update the intent (and append declared scope paths) on an *existing*
 /// session marker — the session belongs to `run`; this is the wrapped agent
 /// reaching back into its own record via the `TOIMIJA_SESSION` handshake.
@@ -548,6 +568,10 @@ pub fn declare_intent(
         marker_path.display(),
         marker.id
     );
+    // T-7: the declared intent is bounded, at the write path too — a caller
+    // that did not come through the CLI's value parser is held to the same
+    // limit.
+    let intent = intent_text(&intent).map_err(anyhow::Error::msg)?;
     marker.intent = Some(intent);
     if name.is_some() {
         marker.name = name;
@@ -794,5 +818,43 @@ mod tests {
             Some(format!("work-{}", session.id))
         );
         assert_eq!(env.len(), 5, "{env:?}");
+    }
+
+    /// T-7: the intent is bounded in bytes, and multiline is allowed —
+    /// unlike a name or role, which is one short line.
+    #[test]
+    fn the_intent_is_bounded_in_bytes_and_may_span_lines() {
+        assert_eq!(intent_text("why").unwrap(), "why");
+        // Exactly the limit passes; one byte over is refused, said.
+        let at_limit = "x".repeat(INTENT_MAX_BYTES);
+        assert_eq!(intent_text(&at_limit).unwrap(), at_limit);
+        let over = "x".repeat(INTENT_MAX_BYTES + 1);
+        let error = intent_text(&over).unwrap_err();
+        assert!(
+            error.contains(&format!("at most {INTENT_MAX_BYTES} bytes")),
+            "{error}"
+        );
+        // The limit is bytes, not characters: a multibyte character counts
+        // its full UTF-8 width.
+        let multibyte = "é".repeat(INTENT_MAX_BYTES / 2 + 1);
+        assert!(intent_text(&multibyte).is_err());
+        // Multiline is allowed (a label would refuse it).
+        let multiline = format!("first line\nsecond line\n{}", "y".repeat(100));
+        assert_eq!(intent_text(&multiline).unwrap(), multiline);
+        assert!(label("first\nsecond").is_err());
+    }
+
+    /// T-7: the write path holds the same limit as the CLI's value parser.
+    #[test]
+    fn declare_intent_refuses_an_over_limit_intent() {
+        let temp = tempfile::tempdir().unwrap();
+        let session =
+            Session::open(temp.path(), &["claude".to_string()], None, Vec::new()).unwrap();
+        let over = "x".repeat(INTENT_MAX_BYTES + 1);
+        let error =
+            declare_intent(temp.path(), &session.id, over, Vec::new(), None, None).unwrap_err();
+        assert!(error.to_string().contains("at most"), "{error}");
+        // Nothing was written: the marker keeps its previous intent.
+        assert_eq!(read_marker(temp.path(), &session.id).intent, None);
     }
 }

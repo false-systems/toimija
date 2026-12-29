@@ -41,6 +41,7 @@ repository live in a state directory on the machine.
 .toimija/sessions/<id>/                Toimija   one running session's marker; removed when the session ends
 .toimija/tmp/                          Toimija   staging for atomic writes; it ignores itself
 .git/.toimija/handovers/<branch>.json  Toimija   the note for the next agent on that branch, for every worktree of the clone
+.git/.toimija/envelopes/<schema>/<id>.json  Toimija   durable intent/handover envelopes, content-addressed (default-off shadow, below)
 .git/false/occurrences/<id>.json       shared    local events, including one work.started per launch
 AGENTS.md, CLAUDE.md                   yours     Toimija never writes them
 ```
@@ -104,7 +105,7 @@ to read first.
 
 | Option | Meaning |
 | --- | --- |
-| `--intent <TEXT>` | Why the session exists. Other sessions see it. Without it they see `unknown` until the agent runs `toimija intent`. |
+| `--intent <TEXT>` | Why the session exists. Other sessions see it. Without it they see `unknown` until the agent runs `toimija intent`. At most 4096 bytes; multiline allowed. |
 | `--work-id <ID>` | Continue work, including on a second laptop. Otherwise inherit a valid ID or start a new one. |
 | `--remember-intent` | With `--intent`, save the declaration locally before launch. Also available on `toimija intent`. |
 | `--scope <PATH>` | A path the session expects to touch. Repeatable. Advisory, never a lock. |
@@ -851,6 +852,13 @@ signals its own agent, when `run` itself is told to stop.
   sessions opened outside any repository, and says so. That listing is as it
   was: no `work` and no `elsewhere`.
 
+Under the default-off shadow `TOIMIJA_SESSIONS_V1=1`, the `--json` document
+carries `"schema": "toimija-sessions.v1"` and nothing else changes — the
+versioned form the owner chose (OQ-5, 2026-12-28), which vessa, leon and
+ohjaa already dual-read alongside the unversioned document. The default
+output is byte-identical to today; the producer switch is a separate
+decision.
+
 Separate worktrees give real isolation: the same code, separate sessions,
 one listing.
 
@@ -920,9 +928,20 @@ repository. A clone whose git dir has another name than `.git`
 other worktrees a session there cannot be found, and `intent` says so.
 `--scope` adds paths to the declared scope. `--name` and `--role` replace the
 name and role the session declared, each one line of at most 40 characters;
-without them both stay as they were. All
+without them both stay as they were. The intent text is at most 4096 bytes,
+multiline allowed. All
 are advisory text on the marker. An ended session has no marker, and `intent`
 says so.
+
+Under the default-off shadow `TOIMIJA_ENVELOPES_V1=1`, `intent` also writes a
+durable envelope of the declaration at
+`.git/.toimija/envelopes/toimija-intent.v1/<id>.json` in the clone's common
+git dir — content-addressed (the file is named by its `sha256:` id), in the
+CL-01 canonical form, carrying safe identifiers only: the intent text travels
+as its SHA-256 digest, never raw. Outside any repository there is no common
+git dir, and the shadow says so and writes nothing. The shadow is opt-in; the
+default behavior is unchanged, and the producer switch is a separate
+decision.
 
 ### `handover`
 
@@ -946,6 +965,28 @@ the default branch already contains is kept and shown, marked `already in
 On a detached HEAD there is no work, so `handover` refuses and writes
 nothing: switch to the branch the work is on first. On a branch with no
 commit yet, the note is kept for that branch, with no HEAD.
+
+Under the default-off shadow `TOIMIJA_ENVELOPES_V1=1`, `handover` also writes
+a durable envelope at
+`.git/.toimija/envelopes/toimija-handover.v1/<id>.json` after the note file
+itself — content-addressed, CL-01 canonical form, the notes as SHA-256
+digests only (never raw text), linking the branch's previous envelope heads
+forward. A store that cannot be read whole refuses the envelope, says the
+gaps, and exits 4 — after the note file stands, so a corrupt store never
+costs the note. A failed envelope write is said and leaves no partial file
+(the write is an atomic rename); a retry writes a fresh envelope linking the
+heads current at that moment (the hashed timestamps and heads are recomputed,
+so the id is not necessarily the same). Nothing is ever rolled back: an
+envelope becomes visible only as a complete file, and once visible nothing
+after it can fail. Concurrent shadow handovers on one branch have no reliable
+total order: the note files are authoritative (last writer wins, as today);
+the envelope DAG preserves every declaration, but its shape — siblings or a
+chain — reflects the order writers happened to observe each other, which need
+not match the note files; `written_at` is second-precision advisory metadata,
+not an ordering input. A projector exposes conflicts rather than choosing a
+winner (ARC-005). Write serialization belongs to the separate producer-switch
+decision. The
+default behavior is unchanged.
 
 ### `handovers`
 
@@ -1664,6 +1705,20 @@ generated-state folders at the root.
   never starts `gh`). `side` asks vessa with
   `--no-collect`, so vessa starts no collect, which would reach the network,
   and `sykli status` reads only the clone.
+- Toimija reads other tools' stores only through the registered read scopes
+  (the read-scope register in `src/read_scope.rs`, per the family contract
+  register §6.7): sykli's status documents and review notes, the `sykli.json`
+  file, vessa's digest with `--no-collect` and its `share --dry-run --json`
+  trace, and ohjaa's `check` and `review --list --json` — plus sykli receipt
+  files only at the paths a commit-status document names **inside the
+  registered receipt locations** (the working copy's `.sykli/receipt.json`
+  and `.sykli/receipts/`, the common git dir's `sykli/receipts/`, and a run's
+  own kept `rcpt_*.json` in `sykli/runs/<run>/` — real directories, never
+  links), and the three directory
+  metadata stats (mtime and length, never content) `side` takes as its
+  change fingerprint. A read the register denies is said as a structured
+  gap and never performed. The ohjaa home, vessa's raw transcripts and refs,
+  and any other `.sykli/` internal or content read are not read.
 - Nothing is written or deleted through a symlink. Every directory Toimija
   writes into or deletes from under `.toimija/`, in the working copy or in
   the common git dir, must be a real directory, checked from there down.
@@ -1770,6 +1825,15 @@ Known limits of what it does:
   ZWNJ/ZWJ exception, parent-component and off-Unix hardening, and raw surfaces
   above are tracked in the [WP-04 independent review](https://github.com/false-systems/toimija/issues/319#issuecomment-8067167800).
 - Coverage says what Toimija read, not what is certain.
+- The default-off envelope shadow (`TOIMIJA_ENVELOPES_V1=1`) takes no lock:
+  concurrent shadow handovers on one branch have no reliable total order.
+  The note files are authoritative (last writer wins, as today); the envelope
+  DAG preserves every declaration, but its shape — siblings or a chain —
+  reflects the order writers happened to observe each other, which need not
+  match the note files; `written_at` is second-precision advisory metadata,
+  not an ordering input. A projector exposes conflicts rather than choosing a
+  winner (ARC-005). Write serialization belongs to the separate
+  producer-switch decision.
 
 ## Working on Toimija
 

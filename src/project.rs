@@ -132,10 +132,18 @@ pub fn ask_with(runner: &dyn CommandRunner, dir: &Path, sykli: &str) -> Asked {
                         asked.behind = branch["behind"].as_u64();
                         // Which task failed is in the commit's own records:
                         // one more sykli process, only for a failed gate.
+                        // A receipt read the register denied is said in the
+                        // asked warnings too, never dropped (review finding).
                         if let (Some("failed"), Some(commit)) =
                             (asked.proof.as_deref(), branch["commit"].as_str())
                         {
-                            asked.failed = crate::graph::said_from(sykli, dir, commit).1.failed;
+                            let (_, gate) = crate::graph::said_from(sykli, dir, commit);
+                            asked.failed = gate.failed;
+                            for gap in gate.gaps {
+                                if !asked.warnings.contains(&gap) {
+                                    asked.warnings.push(gap);
+                                }
+                            }
                         }
                     }
                     // A detached HEAD is on no branch: sykli lists branches.

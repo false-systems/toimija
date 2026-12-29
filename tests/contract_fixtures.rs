@@ -45,7 +45,9 @@ fn demo_repo(path: &Path) {
 
 /// Run `toimija <args>` in `dir` with the ambient session environment
 /// scrubbed, so a test running under `toimija run` sees no session, and
-/// parse its JSON stdout.
+/// parse its JSON stdout. The default-off shadow gates
+/// (common::DEFAULT_OFF_GATE_ENV) are scrubbed too: a caller shell must
+/// never flip a test's default behavior.
 fn toimija(dir: &Path, args: &[&str]) -> Value {
     let output = Command::cargo_bin("toimija")
         .unwrap()
@@ -55,6 +57,8 @@ fn toimija(dir: &Path, args: &[&str]) -> Value {
         .env_remove("TOIMIJA_RUN")
         .env_remove("TOIMIJA_RUN_ID")
         .env_remove("VIBE_SESSION")
+        .env_remove("TOIMIJA_ENVELOPES_V1")
+        .env_remove("TOIMIJA_SESSIONS_V1")
         .env("TOIMIJA_STATE_DIR", dir.join("test-state"))
         .args(args)
         .output()

@@ -25,6 +25,16 @@ document, which this consumer reads as unknown (any non-zero exit), and
 `findings: null` when no note reads is displayed as no counts (counts are
 shown only when they are JSON numbers).
 
+Re-verified again after the consumer merged origin/main (CL-02-T, PR #334),
+against the producer's then-HEAD `fa92358` (their review rounds 4–6): the
+fixture is still byte-identical (`diff` re-run), the emitter CLI and word sets
+are unchanged, and the rounds 4–6 spec edits are producer-internal semantics
+only (which receipt decides the gate verdict; CI `total_count` accounting) —
+this consumer displays the record's words as emitted and stays fail-closed.
+The producer noted one further round (removing the CI job) may still move
+their branch; the `status --pr` document shape this consumer reads is not
+affected by that job.
+
 ## Alignment status against the producer's spec (`sykli-status-pr.v1.md`)
 
 Confirmed against the spec and the producer's code:

@@ -62,17 +62,25 @@ pub fn fingerprint(dir: &Path) -> Fingerprint {
             .ok()
             .and_then(|found| Some((found.modified().ok()?, found.len())))
     };
+    // T-6: the three sykli directory stats below are the registered set —
+    // defined in the read-scope register (src/read_scope.rs), not here, so
+    // the register cannot contradict the reads the code performs (review
+    // finding: these three were unregistered while the register denied
+    // unnamed `.sykli/` reads). Metadata only: mtime + length of the
+    // directories, never content.
+    let [sykli_receipts, worktree_receipts, sykli_runs] =
+        crate::read_scope::side_fingerprint_paths(&git_dir, dir, &common_dir(&git_dir));
     Fingerprint(vec![
         stamp(git_dir.join("HEAD")),
         stamp(git_dir.join("index")),
         stamp(git_dir.join("logs/HEAD")),
         stamp(git_dir.join("packed-refs")),
         stamp(git_dir.join("FETCH_HEAD")),
-        stamp(git_dir.join("sykli/receipts")),
-        stamp(dir.join(".sykli/receipts")),
+        stamp(sykli_receipts),
+        stamp(worktree_receipts),
         // A gate that starts adds its run here, in the clone's own git
         // directory, whichever working copy it runs in.
-        stamp(common_dir(&git_dir).join("sykli/runs")),
+        stamp(sykli_runs),
     ])
 }
 
@@ -732,8 +740,12 @@ impl Seen {
         // The answer that gives a tip its proof also says what its gate is
         // doing: kept from the same sykli process, not asked for again.
         let gates = std::cell::RefCell::new(std::collections::HashMap::new());
+        // A receipt read the read-scope register denied is said in the
+        // graph's warnings, never silently dropped (review finding).
+        let denials = std::cell::RefCell::new(Vec::new());
         let prover = |dir: &Path, commit: &str| {
             let (proof, gate) = crate::graph::sykli_said(dir, commit);
+            denials.borrow_mut().extend(gate.gaps.iter().cloned());
             gates.borrow_mut().insert(commit.to_string(), gate);
             proof
         };
@@ -750,6 +762,11 @@ impl Seen {
         // landing waits for from a person.
         let status = crate::graph::sykli_branch_status(dir);
         if let Ok(graph) = &mut graph {
+            for gap in denials.borrow().iter() {
+                if !graph.warnings.contains(gap) {
+                    graph.warnings.push(gap.clone());
+                }
+            }
             crate::graph::with_approvals(graph, &status, &|commit| {
                 crate::graph::carries_contract(dir, commit)
             });

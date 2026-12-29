@@ -1301,6 +1301,83 @@ fn graph_in_a_workspace_shows_each_repository_of_a_project_as_it_stands() {
     assert_eq!(json["projects"][0]["repositories"][1]["present"], false);
 }
 
+/// Review finding (look): a receipt read the read-scope register denied
+/// reaches the workspace warnings and costs the view its complete coverage
+/// (exit 4) — never silently dropped. The fake sykli answers the branch
+/// status with a failed proof and the commit status with a receipt path
+/// outside every registered location; the workspace file names only the one
+/// repository, so the denial is the only warning and the exit 4 is its.
+#[cfg(unix)]
+#[test]
+fn a_denied_receipt_read_is_said_in_the_project_view_and_exits_4() {
+    if !git_available() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    sandbox.workspace_file("projects:\n  - name: Tools\n    repositories: [teller]\n");
+    real_repository(&sandbox, "teller");
+    // The receipt the commit status names: outside every registered
+    // location (a sibling of the workspace folder, not in any store).
+    let outside = sandbox.ceiling.join("outside.json");
+    fs::write(&outside, "{}").unwrap();
+    let bin = sandbox.ceiling.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("sykli");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *--commit*) printf '%s' ' {{\"schema\":\"sykli-commit-status.v1\",\"verdict\":\"failed\",\"conflict\":null,\"current\":[ {{\"receipt\":\"{}\",\"judgement\":\"verified\",\"outcome\":\"failed\",\"run\":\"r1\",\"started_at_ms\":1000}} ],\"runs\":[ {{\"run\":\"r1\",\"state\":\"completed\",\"outcome\":\"failed\",\"tasks\":[ {{\"name\":\"test\",\"state\":\"failed\"}} ]}} ]}}' ;;\n  *) printf '%s' ' {{\"schema\":\"sykli-branch-status.v1\",\"branches\":[ {{\"branch\":\"main\",\"current\":true,\"proof\":\"failed\",\"commit\":\"abc123\",\"ahead\":0,\"behind\":0}} ]}}' ;;\nesac\n",
+            outside.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = sandbox
+        .toimija(&sandbox.root)
+        .env("PATH", &path)
+        .args(["graph", "--project", "tools"])
+        .output()
+        .unwrap();
+    let view = String::from_utf8(output.stdout).unwrap();
+    // The denial is said in the view's not-read section (the text view cuts
+    // long lines, so the full message is asserted on the JSON below).
+    assert!(view.contains("\nnot read\n"), "{view}");
+    assert!(
+        view.contains("denied by the read-scope"),
+        "the denial is said, not dropped: {view}"
+    );
+    assert_eq!(output.status.code(), Some(4), "{view}");
+
+    let output = sandbox
+        .toimija(&sandbox.root)
+        .env("PATH", &path)
+        .args(["graph", "--project", "tools", "--json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let warnings = json["warnings"].as_array().expect("warnings are listed");
+    assert_eq!(warnings.len(), 1, "{json}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(
+        warning.contains("denied by the read-scope register"),
+        "the denial is said whole, not dropped: {warning}"
+    );
+    assert!(
+        !warning.contains(&outside.display().to_string()),
+        "X-6: no path in the warning: {warning}"
+    );
+    assert_eq!(output.status.code(), Some(4), "{json}");
+}
+
 #[test]
 fn without_sykli_proof_is_unknown_never_a_pass() {
     if !git_available() {

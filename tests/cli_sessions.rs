@@ -34,7 +34,7 @@ fn now_secs() -> u64 {
 /// `toimija` in `dir`, outside any session, with an empty state directory of
 /// its own: no session outside any repository but those a test writes.
 fn toimija_at(dir: &Path, state: &Path) -> Command {
-    let mut command = Command::cargo_bin("toimija").unwrap();
+    let mut command = common::toimija_command();
     command
         .current_dir(dir)
         .env("TOIMIJA_STATE_DIR", state)
@@ -351,8 +351,7 @@ fn a_run_reads_as_live_while_it_runs_and_leaves_no_marker() {
     )
     .unwrap();
     fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
@@ -398,8 +397,7 @@ fn run_removes_the_markers_of_sessions_that_ended_without_removing_them() {
     write_marker(temp.path(), "100-2", &live_marker("100-2", "alive", 0));
     write_marker(temp.path(), "100-3", "{corrupt");
 
-    Command::cargo_bin("toimija")
-        .unwrap()
+    common::toimija_command()
         .current_dir(temp.path())
         .env_remove("TOIMIJA_WORK_ID")
         .env("TOIMIJA_STATE_DIR", temp.path().join("test-state"))
@@ -444,8 +442,7 @@ fn partial_out_with(dir: &Path, args: &[&str], state: &Path) -> String {
 
 fn toimija_out_exiting(dir: &Path, args: &[&str], state: &Path, code: i32) -> String {
     let home = tempfile::tempdir().unwrap();
-    let assert = Command::cargo_bin("toimija")
-        .unwrap()
+    let assert = common::toimija_command()
         .current_dir(dir)
         .envs(common::scenarios::HERMETIC_GIT_ENV)
         .env("HOME", home.path())
@@ -867,8 +864,7 @@ fn finished_worktrees_not_all_worked_out_exit_4() {
     // `git status` cannot read a candidate's index.
     fs::write(repo.join(".git/worktrees/gone/index"), "not an index").unwrap();
     let home = tempfile::tempdir().unwrap();
-    let output = Command::cargo_bin("toimija")
-        .unwrap()
+    let output = common::toimija_command()
         .current_dir(&repo)
         .envs(common::scenarios::HERMETIC_GIT_ENV)
         .env("HOME", home.path())
@@ -1228,4 +1224,53 @@ fn legitimate_unicode_and_multiline_text_pass_through_safely() {
     let value = sessions_json_with(temp.path(), state.path());
     assert_eq!(value["sessions"][0]["intent"], intent);
     assert_eq!(value["sessions"][0]["scope"][0], "docs/über.md");
+}
+
+/// CL-02-T T-5 (the owner's OQ-5 answer 2026-12-28): `sessions --json`
+/// carries `schema: "toimija-sessions.v1"` only under the default-off env
+/// opt-in shadow; the default document is the unversioned one vessa, leon
+/// and ohjaa already dual-read, byte-identical to today.
+#[test]
+fn the_sessions_schema_field_rides_the_default_off_env_shadow() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let state = tempfile::tempdir().unwrap();
+    write_marker(
+        temp.path(),
+        "100-1",
+        &marker_in("100-1", "codex", temp.path(), "budget", &[]),
+    );
+
+    // Default: no schema field, the unversioned document as today.
+    let plain = sessions_json_with(temp.path(), state.path());
+    assert!(plain.get("schema").is_none(), "{plain}");
+    assert_eq!(plain["sessions"][0]["id"], "100-1");
+
+    // Shadow on: the schema field appears and nothing else changes, so the
+    // landed dual-readers (vessa cockpit, leon live, ohjaa scan) read the
+    // same fields.
+    let assert = toimija_at(temp.path(), state.path())
+        .env("TOIMIJA_SESSIONS_V1", "1")
+        .args(["sessions", "--json"])
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let versioned: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(versioned["schema"], "toimija-sessions.v1");
+    let mut without_schema = versioned.clone();
+    without_schema.as_object_mut().unwrap().remove("schema");
+    assert_eq!(without_schema, plain, "only the schema field is added");
+
+    // Any other value of the gate keeps the default document.
+    let assert = toimija_at(temp.path(), state.path())
+        .env("TOIMIJA_SESSIONS_V1", "0")
+        .args(["sessions", "--json"])
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let other: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(other.get("schema").is_none(), "{other}");
 }

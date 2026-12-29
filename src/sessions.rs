@@ -796,6 +796,29 @@ pub fn liveness(marker: &SessionMarker, now_secs: u64) -> Liveness {
     }
 }
 
+/// The D-03 state of a listed session (CL-02-T T-4): three-valued liveness
+/// is preserved — an unknown pid probe is `unknown`, a stale heartbeat is
+/// `pending`, and neither is ever `absent`: a listed session exists. The
+/// exact token mapping is a per-consumer policy choice (the contract's OQ-6
+/// remains open); this is the ratified T-4 default. No v1 surface consumes
+/// it yet — the D-03 state rides on new or shadow readers alone (X-3).
+#[allow(dead_code)] // the D-03 state rides on new or shadow readers alone (X-3)
+pub fn d03_state(liveness: Liveness, pid_check: PidCheck) -> crate::coverage::State {
+    use crate::coverage::State;
+    match (liveness, pid_check) {
+        // The probe gave no certain answer: the fact is unknown, whatever
+        // the heartbeat says.
+        (_, PidCheck::Unknown) => State::Unknown,
+        // The process is alive but the heartbeat is overdue: pending, never
+        // absent — the session may still be working.
+        (Liveness::Stale, _) => State::Pending,
+        (Liveness::Active, PidCheck::Alive) => State::Readable,
+        // A listed session is never `dead` (dead markers are left out of the
+        // listing), but the mapping is total and never `absent`.
+        (Liveness::Active, PidCheck::Dead) => State::Unknown,
+    }
+}
+
 /// Whether the session marker's process is provably gone: a `run` killed
 /// before it could remove its marker. This process's own marker is never
 /// probed. Only `Dead` counts; an unanswered probe proves nothing.
@@ -1145,6 +1168,47 @@ fn join_labels(group: &[&SessionView]) -> String {
         .map(|view| session_label(view))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The schema ID of the versioned sessions document (CL-02-T T-5, the
+/// owner's OQ-5 answer 2026-12-28): `toimija-sessions.v1`. Consumers
+/// dual-read the unversioned document (no `schema` field) and this one —
+/// vessa (`src/cockpit.rs`), leon (`src/ui/live.rs`) and ohjaa
+/// (`src/scan.rs`) all landed that read; a document naming any other schema
+/// is refused by them, never parsed field by field.
+pub const SESSIONS_SCHEMA: &str = "toimija-sessions.v1";
+
+/// The env opt-in shadow gate for the versioned document (T-5, X-2): default
+/// off; `=1` emits `schema: toimija-sessions.v1`. Mirrors sykli's
+/// `SYKLI_COMMIT_STATUS_V2=1`. The default producer switch stays a separate
+/// explicit decision.
+pub const SESSIONS_SCHEMA_ENV: &str = "TOIMIJA_SESSIONS_V1";
+
+/// Whether the versioned sessions document is emitted (T-5): the env opt-in
+/// shadow, default off. Read at the command surface, never deep in a reader,
+/// so tests pass the choice explicitly.
+pub fn sessions_schema_shadow() -> bool {
+    std::env::var_os(SESSIONS_SCHEMA_ENV).is_some_and(|value| value == "1")
+}
+
+/// The sessions document as JSON. Default (shadow off): byte-identical to
+/// today — the unversioned document every consumer dual-reads. Shadow on:
+/// the same document with `schema: toimija-sessions.v1` added and nothing
+/// else changed, so a dual-reading consumer sees the same fields.
+pub fn report_json(report: &SessionsReport, versioned: bool) -> Result<String, serde_json::Error> {
+    if !versioned {
+        return serde_json::to_string_pretty(report);
+    }
+    #[derive(serde::Serialize)]
+    struct Versioned<'a> {
+        schema: &'static str,
+        #[serde(flatten)]
+        report: &'a SessionsReport,
+    }
+    serde_json::to_string_pretty(&Versioned {
+        schema: SESSIONS_SCHEMA,
+        report,
+    })
 }
 
 /// Render the report as the default human-readable listing: live sessions
@@ -2179,5 +2243,99 @@ mod tests {
         )];
         let warnings = overlap_warnings(&views);
         assert!(has_message(&warnings, "has not been seen for 90 minutes"));
+    }
+
+    fn sample_report() -> SessionsReport {
+        SessionsReport {
+            sessions: vec![view(
+                "1-1",
+                "codex",
+                "feat/x",
+                Liveness::Active,
+                Some("why"),
+                &[],
+            )],
+            warnings: vec![Warning {
+                severity: Severity::Warning,
+                message: "two sessions share a worktree".to_string(),
+            }],
+            coverage: Coverage::available(MARKER_SCAN_SOURCE),
+            finished_worktrees: Vec::new(),
+            elsewhere: Vec::new(),
+            by_work: false,
+            held: Held::default(),
+            finished_partial: false,
+        }
+    }
+
+    /// T-5/X-2: the default document is byte-identical to today — the
+    /// unversioned one every consumer dual-reads.
+    #[test]
+    fn the_default_sessions_document_is_byte_identical_to_today() {
+        let report = sample_report();
+        assert_eq!(
+            report_json(&report, false).unwrap(),
+            serde_json::to_string_pretty(&report).unwrap()
+        );
+        let document: serde_json::Value =
+            serde_json::from_str(&report_json(&report, false).unwrap()).unwrap();
+        assert!(document.get("schema").is_none(), "{document}");
+    }
+
+    /// T-5: the shadow document adds `schema: toimija-sessions.v1` and
+    /// changes nothing else, so a dual-reading consumer (vessa, leon,
+    /// ohjaa) sees the same fields — coverage.status, warnings[].message,
+    /// sessions[], elsewhere.
+    #[test]
+    fn the_shadow_document_adds_only_the_schema_field() {
+        let report = sample_report();
+        let plain: serde_json::Value =
+            serde_json::from_str(&report_json(&report, false).unwrap()).unwrap();
+        let versioned: serde_json::Value =
+            serde_json::from_str(&report_json(&report, true).unwrap()).unwrap();
+        assert_eq!(versioned["schema"], SESSIONS_SCHEMA);
+        let mut without_schema = versioned.clone();
+        without_schema.as_object_mut().unwrap().remove("schema");
+        assert_eq!(without_schema, plain, "only the schema field is added");
+        // The fields the landed consumers read are all still there.
+        assert_eq!(versioned["coverage"]["status"], "available");
+        assert_eq!(
+            versioned["warnings"][0]["message"],
+            "two sessions share a worktree"
+        );
+        assert_eq!(versioned["sessions"][0]["id"], "1-1");
+    }
+
+    /// T-4: three-valued liveness is preserved in the D-03 state — an
+    /// unknown probe is `unknown`, a stale heartbeat is `pending`, and
+    /// neither is ever `absent`.
+    #[test]
+    fn the_d03_state_preserves_three_valued_liveness() {
+        use crate::coverage::State;
+        assert_eq!(
+            d03_state(Liveness::Active, PidCheck::Alive),
+            State::Readable
+        );
+        assert_eq!(d03_state(Liveness::Stale, PidCheck::Alive), State::Pending);
+        assert_eq!(
+            d03_state(Liveness::Active, PidCheck::Unknown),
+            State::Unknown
+        );
+        assert_eq!(
+            d03_state(Liveness::Stale, PidCheck::Unknown),
+            State::Unknown
+        );
+        // Total, and never absent — a listed session exists.
+        assert_eq!(d03_state(Liveness::Active, PidCheck::Dead), State::Unknown);
+        assert_eq!(d03_state(Liveness::Stale, PidCheck::Dead), State::Pending);
+        for liveness in [Liveness::Active, Liveness::Stale] {
+            for pid_check in [PidCheck::Alive, PidCheck::Dead, PidCheck::Unknown] {
+                assert_ne!(
+                    d03_state(liveness, pid_check),
+                    State::Absent,
+                    "{liveness:?} {pid_check:?} is never absent"
+                );
+            }
+        }
     }
 }

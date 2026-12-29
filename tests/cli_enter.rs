@@ -173,8 +173,7 @@ fn enter_inside_a_run_session_names_the_session() {
 /// `toimija <args>` in `dir`, outside any session: whether it succeeded, its
 /// stdout and its stderr.
 fn toimija_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
-    let output = Command::cargo_bin("toimija")
-        .unwrap()
+    let output = common::toimija_command()
         .current_dir(dir)
         .env_remove("TOIMIJA_SESSION")
         .args(args)
@@ -1147,8 +1146,7 @@ fn hostile_handover_text_cannot_forge_the_enter_packet() {
     let repo = temp.path();
     init_git_repo(repo);
     let markers = ["FORGED HANDOVER"];
-    let declared = Command::cargo_bin("toimija")
-        .unwrap()
+    let declared = common::toimija_command()
         .current_dir(repo)
         .env("TOIMIJA_STATE_DIR", repo.join("test-state"))
         .env_remove("TOIMIJA_SESSION")
