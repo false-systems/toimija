@@ -1,0 +1,19 @@
+{
+  "schema": "sykli-status-pr.v1",
+  "pr": 332,
+  "head": "2b21aad4601c3ab24ea0e43f346890f49455d315",
+  "base": "75a967c0e1b2d3f4a5b6c7d8e9f0a1b2c3d4e5f6",
+  "head_tree": "0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6",
+  "review": {
+    "state": "fresh",
+    "level": "fine",
+    "findings": { "blocking": 0, "look": 2 },
+    "note_tree": "0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6",
+    "at": 1767225600,
+    "overruled": false
+  },
+  "gate": { "state": "proven", "receipt": "rcpt_01JWP13EXAMPLE0000000000000" },
+  "ci": { "state": "green" },
+  "missing": ["owner-word"],
+  "warnings": []
+}

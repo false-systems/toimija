@@ -40,6 +40,7 @@ later repository.
 | `more_in_base` | number \| absent | how many more in-base notes than `works` shows |
 | `finished_worktrees` | array \| absent | other worktrees whose work is done here |
 | `workspace` | object \| absent | what the workspace above this repository declares about it |
+| `pr` | object \| absent | WP-13 (toimija#333): the open PR of the branch checked out here and where it stands — below; absent where there is nothing to ask about (no GitHub remote in the clone's config, a detached HEAD, no open PR) |
 
 Optional fields are absent (not `null`) when they have nothing to say; `role`, `upstream` and
 similar always-present keys are `null` when unknown.
@@ -76,6 +77,31 @@ similar always-present keys are `null` when unknown.
 | `fast` / `strict` / `full` / `privileged` | array of strings | the validation tiers, as configured or inferred |
 | `notes` | array of strings | what the plan is and is not — e.g. inference "not proven by Sykli" |
 
+## `pr` (WP-13, toimija#333)
+
+Composed by `enter` from **one bounded `gh pr list --head <branch> --state open --limit 1
+--json number,title,state,url,headRefName` read** and, where that finds an open PR, **one
+bounded `sykli status --pr N --json` read** — both through the bounded runner (10s deadline,
+1 MiB cap, kill and reap; issue #328). Toimija stays a read-only composer: it writes nothing,
+posts nothing, and parses no PR page. `gh` is asked only where the clone's config files name a
+GitHub remote (read from the files, no git process); a clone with no GitHub remote cannot have
+a PR, and no read happens there at all.
+
+Adjacently tagged: `{"state": "open", "detail": {...}}` or `{"state": "unknown", "detail":
+"<reason>"}`.
+
+- `open.detail`: `{number, branch, title, state, url, status}` — the PR as `gh` reported it,
+  and `status`, adjacently tagged again: `{"state": "read", "detail": <record>}` or
+  `{"state": "unknown", "detail": "<reason>"}`.
+- The record is a validated `sykli-status-pr.v1` document (contract owned by sykli; see
+  `fixtures/sykli-status-pr.v1.fixture.PROVENANCE.md` for the assumptions this consumer made
+  and the re-alignment against the producer's in-progress code): `{head?, review: {state,
+  level?, blocking?, look?}, gate, ci, missing[]}` with `review.state` ∈
+  `fresh|stale|unreviewed|unreadable|no-evidence|unknown` (`no-evidence` — a kept review
+  whose reviewer evidence is unproven — reads as `unreadable`), `level` ∈
+  `fine|look|blocking` displayed **only** from a `fresh` review, `gate` ∈
+  `proven|unproven|unknown`, `ci` ∈ `green|failing|pending|unknown`.
+
 ## The launch-prompt text (a prose contract, kept per D-14)
 
 The packet also travels as text: `toimija run` composes a launch prompt whose fixed openings
@@ -101,3 +127,9 @@ tests:
    provenance (DOC-001).
 4. Identity fields that cannot be represented are said gaps (`identity_gaps`, warnings),
    never lossy strings and never silence.
+5. The `pr` block is fail-closed (WP-13): absent ≠ empty ≠ unreadable ≠ unknown. No GitHub
+   remote, a detached HEAD or no open PR is silent absence (no `pr` key); a `gh` that cannot
+   be asked or answered is `{"state": "unknown"}` — one said line, never a fabricated status;
+   a `sykli status --pr` that fails or does not validate leaves every state unknown. A verdict
+   — including `fine` — is displayed only from a record that parsed and validated as
+   `sykli-status-pr.v1` (sykli-review.v1 rule 1: a parse failure is unreadable, never fine).

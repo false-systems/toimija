@@ -1035,6 +1035,9 @@ struct Scene<'a> {
     here: Option<&'a follow::Here>,
     /// The files not committed where the shell is; `None` while asked.
     changed: Option<&'a Result<Vec<String>, String>>,
+    /// The PR context of the branch the shell is on, where it was asked and
+    /// answered (WP-13, toimija#333); `None` where there is nothing to say.
+    pr: Option<&'a crate::pr::PrContext>,
     turning: Option<char>,
     /// The mark of a gate that is running, a turn further each frame.
     spin: char,
@@ -1160,6 +1163,12 @@ impl Scene<'_> {
                         self.changed,
                         width,
                     ));
+                }
+                // The open PR of the branch the shell is on, and where it
+                // stands (WP-13, toimija#333): the same words the enter
+                // packet renders.
+                if let Some(pr) = self.pr {
+                    body.extend(look::pr_block(pr, width));
                 }
                 look::keys(key_row(&self.pane.showing))
             }
@@ -1366,6 +1375,14 @@ fn live(
     let mut changed: Option<(PathBuf, Changed)> = None;
     let mut changed_at: Option<Instant> = None;
     let mut changing: Option<(PathBuf, Job<Changed>)> = None;
+    // The PR context of the branch the shell is on (WP-13, toimija#333):
+    // for which working copy and branch, the answer, when it was asked, and
+    // the asking still under way. Asked on the tools' two-minute cycle — a
+    // bounded read that must never slow the pane — and on a background
+    // thread, like the tools themselves.
+    let mut pr: Option<(PathBuf, String, crate::pr::PrContext)> = None;
+    let mut pr_at: Option<Instant> = None;
+    let mut pr_asking: Option<(PathBuf, String, Job<Option<crate::pr::PrContext>>)> = None;
     // The frame on which news last arrived: a light then crosses the name.
     let mut news: Option<u64> = None;
     let mut frame: u64 = 0;
@@ -1458,6 +1475,65 @@ fn live(
                 }
             }
             None => changed = None,
+        }
+        // The PR context of the branch the shell is on is asked on the
+        // tools' two-minute cycle (WP-13, toimija#333): a push or a review
+        // moves no file here, so the timer — not the fingerprints — says
+        // when to ask again. The read runs on a background thread through
+        // the bounded runner; the pane never waits for it, and a `gh` that
+        // hangs is killed at the deadline and said unknown.
+        if let Some((top, branch, job)) = &pr_asking
+            && let Some(answer) = job.answer()
+        {
+            pr = answer.map(|context| (top.clone(), branch.clone(), context));
+            pr_asking = None;
+            redraw = true;
+        }
+        match &here {
+            Some(here) => match &here.branch {
+                Some(branch) => {
+                    let same = |top: &PathBuf, known: &String| top == &here.top && known == branch;
+                    let moved = pr.as_ref().is_some_and(|(top, known, _)| !same(top, known))
+                        || pr_asking
+                            .as_ref()
+                            .is_some_and(|(top, known, _)| !same(top, known));
+                    if moved {
+                        pr = None;
+                        pr_asking = None;
+                        pr_at = None;
+                    }
+                    let due = pr_at.is_none_or(|at| at.elapsed() >= TOOLS_RECHECK);
+                    if pr_asking.is_none() && due {
+                        let top = here.top.clone();
+                        let asked = branch.clone();
+                        pr_at = Some(Instant::now());
+                        pr_asking = Some((
+                            top.clone(),
+                            asked.clone(),
+                            Job::start(move || {
+                                let runner = crate::command::BoundedCommandRunner;
+                                match crate::git::discover(&runner, &top) {
+                                    Ok(worktree) => {
+                                        crate::pr::context(&runner, &worktree, Some(&asked))
+                                    }
+                                    Err(error) => Some(crate::pr::PrContext::Unknown(format!(
+                                        "the worktree could not be read: {error}"
+                                    ))),
+                                }
+                            }),
+                        ));
+                    }
+                }
+                // A detached HEAD is no branch: no PR head to ask about.
+                None => {
+                    pr = None;
+                    pr_at = None;
+                }
+            },
+            None => {
+                pr = None;
+                pr_at = None;
+            }
         }
         let facts = tools.facts();
         let lively = facts
@@ -1561,6 +1637,16 @@ fn live(
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|since| since.as_secs())
             .unwrap_or(0);
+        // The PR answer belongs on screen only while it answers for the
+        // branch the shell is on now (WP-13, toimija#333).
+        let pr_here = match (&here, &pr) {
+            (Some(here), Some((top, branch, context)))
+                if top == &here.top && Some(branch.as_str()) == here.branch.as_deref() =>
+            {
+                Some(context)
+            }
+            _ => None,
+        };
         macro_rules! scene {
             () => {
                 Scene {
@@ -1573,6 +1659,7 @@ fn live(
                     root,
                     here: here.as_ref(),
                     changed: changed.as_ref().map(|(_, lines)| lines),
+                    pr: pr_here,
                     turning,
                     spin: TURNING[(frame % 10) as usize],
                     pulse,

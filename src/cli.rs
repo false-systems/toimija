@@ -49,7 +49,9 @@ const VERSION: &str = concat!(
         it writes only under .toimija/ (session markers), under .toimija/ in the \
         clone's common git dir (the handovers, one per branch) and, for sessions \
         outside any repository or opted-in work titles, its state directory; it runs no checks, \
-        starts no daemons, and makes no network calls of its own."
+        starts no daemons, and makes no network calls of its own beyond one bounded, read-only \
+        `gh pr list` ask for the branch's open PR where the clone names a GitHub remote (WP-13, \
+        toimija#333)."
 )]
 pub struct Cli {
     /// Increase log verbosity: -v for info, -vv for debug. Logs go to stderr.
@@ -117,7 +119,12 @@ pub enum Command {
     /// is worked out each time it is asked for
     /// and never written to disk, so it cannot go stale. Under `toimija run`
     /// it carries the session's intent and scope. In a workspace folder it
-    /// prints the workspace packet. Read-only; runs no checks, no network.
+    /// prints the workspace packet. Read-only; runs no checks. Where the
+    /// clone names a GitHub remote it makes one bounded, read-only
+    /// `gh pr list` ask for the branch's open PR and one bounded
+    /// `sykli status --pr N --json` ask for its review, gate and CI state
+    /// (WP-13, toimija#333); where a read cannot answer, the packet says
+    /// `unknown`, never a guessed status.
     #[command(
         after_help = "Examples:\n  toimija enter --for-diff --budget 4000   # the standard agent preflight\n  \
         toimija enter --json                     # the whole packet as JSON\n  \
@@ -179,7 +186,11 @@ pub enum Command {
     /// sykli about a repository when its files move, every 20 seconds where
     /// a session is open or a gate runs and every 3 minutes elsewhere; runs
     /// `git status` every 20 seconds where the shell is; and asks vessa and
-    /// ohjaa every 2 minutes for what they already know.
+    /// ohjaa every 2 minutes for what they already know. Where the shell's
+    /// branch has an open PR in a clone that names a GitHub remote, it asks
+    /// `gh` and `sykli status --pr` for the PR's context on the same
+    /// two-minute cycle — bounded reads, said `unknown` where they cannot
+    /// answer (WP-13, toimija#333).
     #[command(
         after_help = "Examples:\n  toimija side --open               # a pane on the right, kept up to date\n  \
         toimija side --project SDLC       # one project\n  \
@@ -740,6 +751,17 @@ fn run_enter(args: EnterArgs) -> Result<i32> {
     };
     let mut packet = context::work_out(&runner, &worktree, args.for_diff)?;
     context::for_ambient_session(&mut packet);
+    // WP-13 (toimija#333): the open PR of the branch checked out here,
+    // asked in one bounded `gh` read and one bounded `sykli status --pr`
+    // read through the side-pane-class runner. Absent where there is
+    // nothing to ask about (no GitHub remote, a detached HEAD, no open
+    // PR); unknown where a read could not answer — never a fabricated
+    // status, and never unbounded: a hung `gh` is killed at the deadline.
+    packet.pr = crate::pr::context(
+        &BoundedCommandRunner,
+        &worktree,
+        packet.git.branch.as_deref(),
+    );
     if args.json {
         println!("{}", serde_json::to_string_pretty(&packet)?);
     } else {

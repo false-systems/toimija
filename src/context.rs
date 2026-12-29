@@ -72,6 +72,16 @@ pub struct ContextPacket {
     /// the declared relationships that touch it and what its neighbours are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<crate::workspace::Membership>,
+    /// The open PR of the branch checked out here and where it stands
+    /// (WP-13, toimija#333): composed from one bounded `gh pr list` read and
+    /// one bounded `sykli status --pr` read, both through the bounded
+    /// runner. Absent where there is nothing to ask about — no GitHub remote
+    /// in the clone's config, a detached HEAD, no open PR for the branch —
+    /// and `unknown` where a read could not answer, never a fabricated
+    /// status. `work_out` leaves it `None`; the caller that renders the
+    /// packet (`enter`) composes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<crate::pr::PrContext>,
 }
 
 /// The main working copy of the repository `git_dir` belongs to: the folder
@@ -512,6 +522,9 @@ pub fn compile_packet(collected: &git::Collected, for_diff: bool) -> anyhow::Res
         more_in_base: 0,
         finished_worktrees: Vec::new(),
         workspace,
+        // Composed by the caller that renders the packet (`enter`), which
+        // asks `gh` and sykli through the bounded runner.
+        pr: None,
     };
     debug!(
         event = "toimija.context.git_section.rendered",

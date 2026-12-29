@@ -1613,6 +1613,49 @@ pub fn you_are_here(
     card(&title, note, rows, width)
 }
 
+/// The open PR of the branch the shell is on, and where it stands (WP-13,
+/// toimija#333): the same words the enter packet renders, cut to the pane.
+/// A `gh` that could not answer is one said line with no card around it,
+/// so an unknown cannot be mistaken for a composed status.
+pub fn pr_block(context: &crate::pr::PrContext, width: usize) -> Vec<Text> {
+    let inner = width.saturating_sub(4);
+    match context {
+        crate::pr::PrContext::Unknown(_) => {
+            vec![Text::of(
+                Tone::Warn,
+                cut(&crate::pr::headline(context), inner),
+            )]
+        }
+        crate::pr::PrContext::Open(status) => {
+            let title = format!("PR #{}", status.number);
+            let name = if status.branch.is_empty() {
+                &status.title
+            } else {
+                &status.branch
+            };
+            let note = Text::of(
+                Tone::Cool,
+                cut(
+                    &format!("{name} — {}", status.state),
+                    inner.saturating_sub(title.chars().count() + 3),
+                ),
+            );
+            let rows = crate::pr::rows(context)
+                .into_iter()
+                .flat_map(|row| {
+                    let tone = match row.tone {
+                        crate::pr::RowTone::Plain => Tone::Plain,
+                        crate::pr::RowTone::Warn => Tone::Warn,
+                        crate::pr::RowTone::Dim => Tone::Dim,
+                    };
+                    wrapped(tone, &row.text, inner)
+                })
+                .collect();
+            card(&title, note, rows, width)
+        }
+    }
+}
+
 /// The declared relationships between the repositories shown.
 pub fn links(view: &View, width: usize) -> Vec<Text> {
     let inner = width.saturating_sub(4);
