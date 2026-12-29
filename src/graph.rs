@@ -1334,6 +1334,9 @@ fn carries_contract_with(
     commit: &str,
 ) -> ContractAt {
     let mut unknown: Option<String> = None;
+    // Asked once, and only where a read failed: whether this clone could
+    // fetch the object the read missed.
+    let partial = std::cell::OnceCell::new();
     for contract in ["sykli.json", "sykli.rs"] {
         // Pinned to this repository: no inherited GIT_DIR answers for another.
         match runner.run(
@@ -1342,7 +1345,19 @@ fn carries_contract_with(
             &["cat-file", "-e", &format!("{commit}:{contract}")],
         ) {
             Ok(output) if output.status == 0 => return ContractAt::Carries,
-            Ok(_) => {}
+            Ok(output) => {
+                // git answered "not there" — but the runner forbids lazy
+                // fetch, so in a partial clone a missing object may be one
+                // fetching is forbidden to fetch. That is not a definitive
+                // "no contract": say unknown (review round 1, blocking).
+                if *partial.get_or_init(|| crate::work::partial_clone(runner, repo_root)) {
+                    unknown = Some(format!(
+                        "git cat-file -e exited {} in a partial clone, which could fetch \
+                         {commit}:{contract}; fetching is forbidden",
+                        output.status
+                    ));
+                }
+            }
             Err(error) => unknown = Some(error.to_string()),
         }
     }
@@ -2872,15 +2887,30 @@ mod tests {
             Exit(i32),
             Fail(&'static str),
         }
-        struct Says(std::cell::RefCell<Vec<Answer>>);
+        struct Says {
+            answers: std::cell::RefCell<Vec<Answer>>,
+            partial: bool,
+        }
         impl crate::command::CommandRunner for Says {
             fn run(
                 &self,
                 _cwd: &Path,
                 _program: &str,
-                _args: &[&str],
+                args: &[&str],
             ) -> std::io::Result<crate::command::CommandOutput> {
-                match self.0.borrow_mut().remove(0) {
+                if args.first() == Some(&"config") {
+                    // The partial-clone check: a promisor remote, or none.
+                    return Ok(crate::command::CommandOutput {
+                        status: if self.partial { 0 } else { 1 },
+                        stdout: if self.partial {
+                            b"remote.origin.promisor true\n".to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        stderr: Vec::new(),
+                    });
+                }
+                match self.answers.borrow_mut().remove(0) {
                     Answer::Exit(status) => Ok(crate::command::CommandOutput {
                         status,
                         stdout: Vec::new(),
@@ -2890,18 +2920,21 @@ mod tests {
                 }
             }
         }
-        let says = |answers: Vec<Answer>| Says(std::cell::RefCell::new(answers));
+        let says = |answers: Vec<Answer>, partial: bool| Says {
+            answers: std::cell::RefCell::new(answers),
+            partial,
+        };
         let dir = tempfile::tempdir().unwrap();
         let commit = "abc123";
         // git answers "there" on the first contract read.
         assert_eq!(
-            carries_contract_with(&says(vec![Answer::Exit(0)]), dir.path(), commit),
+            carries_contract_with(&says(vec![Answer::Exit(0)], false), dir.path(), commit),
             ContractAt::Carries
         );
         // git answers "not there" for both contracts.
         assert_eq!(
             carries_contract_with(
-                &says(vec![Answer::Exit(1), Answer::Exit(1)]),
+                &says(vec![Answer::Exit(1), Answer::Exit(1)], false),
                 dir.path(),
                 commit
             ),
@@ -2910,10 +2943,13 @@ mod tests {
         // git cannot answer: unknown, the reason said — never Absent.
         assert_eq!(
             carries_contract_with(
-                &says(vec![
-                    Answer::Fail("the tool did not answer within 10s"),
-                    Answer::Exit(1)
-                ]),
+                &says(
+                    vec![
+                        Answer::Fail("the tool did not answer within 10s"),
+                        Answer::Exit(1),
+                    ],
+                    false,
+                ),
                 dir.path(),
                 commit
             ),
@@ -2922,15 +2958,33 @@ mod tests {
         // A read that cannot answer does not hide a contract that is there.
         assert_eq!(
             carries_contract_with(
-                &says(vec![
-                    Answer::Fail("the tool did not answer within 10s"),
-                    Answer::Exit(0)
-                ]),
+                &says(
+                    vec![
+                        Answer::Fail("the tool did not answer within 10s"),
+                        Answer::Exit(0),
+                    ],
+                    false,
+                ),
                 dir.path(),
                 commit
             ),
             ContractAt::Carries
         );
+        // A partial clone: a failed read may have needed a fetch that is
+        // forbidden, so the answer is unknown — not "no contract" (review
+        // round 1, blocking). The same failed reads in a full clone above
+        // answered Absent.
+        match carries_contract_with(
+            &says(vec![Answer::Exit(1), Answer::Exit(1)], true),
+            dir.path(),
+            commit,
+        ) {
+            ContractAt::Unknown(reason) => {
+                assert!(reason.contains("partial clone"), "{reason}");
+                assert!(reason.contains("fetching is forbidden"), "{reason}");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
     }
 
     /// Without sykli the branches' landing cannot be asked: said, never an

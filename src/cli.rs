@@ -1771,9 +1771,20 @@ fn run_side(args: SideArgs) -> Result<i32> {
                     .with_context(|| format!("{program} could not be run"))?;
                 let status = output.status;
                 if status != 0 {
+                    // The captured stderr is said with the failure: an
+                    // opener's diagnostics (a Ghostty automation permission
+                    // error, say) reached the user when stdio was inherited
+                    // (review round 1, look).
+                    let stderr = output.stderr_lossy();
+                    let stderr = stderr.trim();
+                    let detail = if stderr.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {stderr}")
+                    };
                     anyhow::bail!(
-                        "{program} did not open the pane ({status}). Open a split yourself and \
-                         run `toimija side` in it"
+                        "{program} did not open the pane (status {status}{detail}). Open a split \
+                         yourself and run `toimija side` in it"
                     );
                 }
                 Ok(0)

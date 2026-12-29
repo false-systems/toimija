@@ -1041,8 +1041,9 @@ impl DefaultBranch {
 
 /// Whether the clone fetches missing objects on demand (a promisor remote).
 /// One `git config` read, which follows includes and normalizes the value and
-/// touches no object; only asked where a handover outlived its branch.
-fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
+/// touches no object; only asked where a handover outlived its branch, or
+/// where a read that failed might have needed a fetch (graph's contract read).
+pub(crate) fn partial_clone(runner: &dyn CommandRunner, dir: &Path) -> bool {
     runner
         .run(
             dir,
