@@ -92,16 +92,6 @@ pub(crate) fn scrub_git_location_env(command: &mut Command) {
     }
 }
 
-/// A `git` pinned to `cwd`, for a caller that needs a [`Command`] of its own
-/// rather than the runner. The repo-locating variables it would inherit are
-/// removed, as the runner removes them.
-pub(crate) fn git_command(cwd: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.current_dir(cwd);
-    scrub_git_location_env(&mut command);
-    command
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessCommandRunner;
 

@@ -280,3 +280,82 @@ fn the_base_check_costs_one_git_process_per_reviewed_tip_and_none_otherwise() {
         .stdout(predicate::str::contains("review: stale"))
         .stdout(predicate::str::contains("review: fine").not());
 }
+
+/// PR #330 follow-up (owner item 4): the contract read behind `graph` was a
+/// raw `git cat-file -e` that waited unbounded. A git that cannot answer
+/// within the bound is now killed, reaped and said — never a hang, never a
+/// confident "no contract". The fake git below sleeps on the first
+/// `cat-file -e` (past any bound) and delegates everything else to the real
+/// git, so the rest of the graph read proceeds normally; sykli is kept off
+/// PATH so the prover's ask fails and the contract read is what runs. On the
+/// pre-fix tree this test hangs out the sleep and fails; with the bound it
+/// returns in about the deadline and says why.
+#[test]
+fn graph_says_the_contract_read_is_bounded_when_git_cannot_answer() {
+    if !git_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let real_git = {
+        let output = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let marker = dir.path().join("slept");
+    let fake = bin.join("git");
+    let script = r#"#!/bin/sh
+verb=""
+for a in "$@"; do case "$a" in -*) ;; *) verb="$a"; break;; esac; done
+if [ "$verb" = cat-file ] && [ ! -f "MARKER" ]; then
+  case " $* " in
+    *" -e "*)
+      : > "MARKER"
+      sleep 30
+      ;;
+  esac
+fi
+exec "REALGIT" "$@"
+"#;
+    fs::write(
+        &fake,
+        script
+            .replace("MARKER", &marker.display().to_string())
+            .replace("REALGIT", &real_git),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&fake).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&fake, permissions).unwrap();
+    }
+    // The fake git first, then the real tools; no sykli on PATH, so the
+    // prover's ask fails and the contract read is what runs.
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let started = std::time::Instant::now();
+    let output = Command::cargo_bin("toimija")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["graph", "--json"])
+        .env("PATH", &path)
+        .env_remove("TOIMIJA_SESSION")
+        .env_remove("TOIMIJA_RUN")
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        elapsed < std::time::Duration::from_secs(25),
+        "the contract read hung past the bound ({elapsed:?}): {stdout}"
+    );
+    assert!(
+        stdout.contains("did not answer within 10s"),
+        "the bound's reason was not said: {stdout}"
+    );
+}
