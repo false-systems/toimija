@@ -62,17 +62,25 @@ pub fn fingerprint(dir: &Path) -> Fingerprint {
             .ok()
             .and_then(|found| Some((found.modified().ok()?, found.len())))
     };
+    // T-6: the three sykli directory stats below are the registered set —
+    // defined in the read-scope register (src/read_scope.rs), not here, so
+    // the register cannot contradict the reads the code performs (review
+    // finding: these three were unregistered while the register denied
+    // unnamed `.sykli/` reads). Metadata only: mtime + length of the
+    // directories, never content.
+    let [sykli_receipts, worktree_receipts, sykli_runs] =
+        crate::read_scope::side_fingerprint_paths(&git_dir, dir, &common_dir(&git_dir));
     Fingerprint(vec![
         stamp(git_dir.join("HEAD")),
         stamp(git_dir.join("index")),
         stamp(git_dir.join("logs/HEAD")),
         stamp(git_dir.join("packed-refs")),
         stamp(git_dir.join("FETCH_HEAD")),
-        stamp(git_dir.join("sykli/receipts")),
-        stamp(dir.join(".sykli/receipts")),
+        stamp(sykli_receipts),
+        stamp(worktree_receipts),
         // A gate that starts adds its run here, in the clone's own git
         // directory, whichever working copy it runs in.
-        stamp(common_dir(&git_dir).join("sykli/runs")),
+        stamp(sykli_runs),
     ])
 }
 
