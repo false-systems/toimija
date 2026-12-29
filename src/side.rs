@@ -740,8 +740,12 @@ impl Seen {
         // The answer that gives a tip its proof also says what its gate is
         // doing: kept from the same sykli process, not asked for again.
         let gates = std::cell::RefCell::new(std::collections::HashMap::new());
+        // A receipt read the read-scope register denied is said in the
+        // graph's warnings, never silently dropped (review finding).
+        let denials = std::cell::RefCell::new(Vec::new());
         let prover = |dir: &Path, commit: &str| {
             let (proof, gate) = crate::graph::sykli_said(dir, commit);
+            denials.borrow_mut().extend(gate.gaps.iter().cloned());
             gates.borrow_mut().insert(commit.to_string(), gate);
             proof
         };
@@ -758,6 +762,11 @@ impl Seen {
         // landing waits for from a person.
         let status = crate::graph::sykli_branch_status(dir);
         if let Ok(graph) = &mut graph {
+            for gap in denials.borrow().iter() {
+                if !graph.warnings.contains(gap) {
+                    graph.warnings.push(gap.clone());
+                }
+            }
             crate::graph::with_approvals(graph, &status, &|commit| {
                 crate::graph::carries_contract(dir, commit)
             });

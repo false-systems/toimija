@@ -1672,9 +1672,14 @@ generated-state folders at the root.
   register §6.7): sykli's status documents and review notes, the `sykli.json`
   file, vessa's digest with `--no-collect` and its `share --dry-run --json`
   trace, and ohjaa's `check` and `review --list --json` — plus sykli receipt
-  files only at the paths a commit-status document names. The ohjaa home,
-  vessa's raw transcripts and refs, and any other `.sykli/` internal are not
-  read.
+  files only at the paths a commit-status document names **inside the
+  registered receipt locations** (the working copy's `.sykli/receipt.json`
+  and `.sykli/receipts/`, the common git dir's `sykli/receipts/`, and a run's
+  own kept `rcpt_*.json` in `sykli/runs/<run>/`), and the three directory
+  metadata stats (mtime and length, never content) `side` takes as its
+  change fingerprint. A read the register denies is said as a structured
+  gap and never performed. The ohjaa home, vessa's raw transcripts and refs,
+  and any other `.sykli/` internal or content read are not read.
 - Nothing is written or deleted through a symlink. Every directory Toimija
   writes into or deletes from under `.toimija/`, in the working copy or in
   the common git dir, must be a real directory, checked from there down.

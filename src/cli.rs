@@ -1844,8 +1844,21 @@ fn run_graph(args: GraphArgs) -> Result<i32> {
              workspace folder, not inside a repository"
         );
     }
-    let mut graph =
-        crate::graph::build(&runner, &repo_root, &args.base, &crate::graph::sykli_proof)?;
+    // A receipt read the read-scope register denied is said in the graph's
+    // warnings, never silently dropped (review finding): the prover
+    // collects the gate's said gaps and they join the warnings below.
+    let denials = std::cell::RefCell::new(Vec::new());
+    let prover = |dir: &std::path::Path, commit: &str| {
+        let (proof, gate) = crate::graph::sykli_said(dir, commit);
+        denials.borrow_mut().extend(gate.gaps.iter().cloned());
+        proof
+    };
+    let mut graph = crate::graph::build(&runner, &repo_root, &args.base, &prover)?;
+    for gap in denials.borrow().iter() {
+        if !graph.warnings.contains(gap) {
+            graph.warnings.push(gap.clone());
+        }
+    }
     // One more sykli process says, for every branch at once, what its
     // landing waits for from a person.
     crate::graph::with_approvals(

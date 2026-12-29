@@ -689,6 +689,10 @@ pub struct Gate {
     pub took: Option<Took>,
     /// Why sykli calls the commit's records a conflict, in its words.
     pub conflict: Option<String>,
+    /// Direct reads the read-scope register denied while composing this
+    /// answer, said in safe words (X-6) — never silently dropped (review
+    /// finding: the call site discarded the structured gap with `.ok()`).
+    pub gaps: Vec<String>,
 }
 
 /// How long a proof's tasks took to run.
@@ -699,12 +703,8 @@ pub enum Took {
     Cached,
 }
 
-/// What sykli says of a commit, asked of the installed sykli.
-pub fn sykli_proof(repo_root: &Path, commit: &str) -> Proof {
-    said_from("sykli", repo_root, commit).0
-}
-
-/// The same answer with what it says of the gate's runs: one sykli process.
+/// What sykli says of a commit, asked of the installed sykli, with what it
+/// says of the gate's runs: one sykli process.
 pub fn sykli_said(repo_root: &Path, commit: &str) -> (Proof, Gate) {
     said_from("sykli", repo_root, commit)
 }
@@ -975,25 +975,44 @@ pub fn said_from(sykli: &str, repo_root: &Path, commit: &str) -> (Proof, Gate) {
     let mut gate = gate_of(&status);
     // How long the proof took is in its receipt, not in sykli's answer.
     // The newest proof that ran its tasks says so; one that only served
-    // the cache says that where no other does.
-    let took: Vec<Took> = proving_receipts(&status)
-        .iter()
-        .filter_map(|(_, path)| {
-            // T-6: the read-scope register allows this direct read only at
-            // a path the commit-status document names (§6.7) inside the
-            // registered receipt locations of this repository; anything
-            // else is denied, not read — a foreign document cannot widen it.
-            crate::read_scope::named_receipt_path(&status, path, repo_root).ok()
-        })
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|receipt| took_from(&receipt))
-        .collect();
+    // the cache says that where no other does. A receipt read the
+    // read-scope register denied is said in the gate's gaps, never
+    // silently dropped (review finding).
+    let (took, denials) = took_and_denials(&status, repo_root);
     gate.took = took
         .iter()
         .find(|took| matches!(took, Took::Seconds(_)))
         .or(took.first())
         .copied();
+    gate.gaps = denials;
     (proof_of(&status), gate)
+}
+
+/// The took facts of one status document and the reads the read-scope
+/// register denied while collecting them. T-6: the register allows the
+/// direct receipt read only at a path the commit-status document names
+/// (§6.7) inside the registered receipt locations of this repository;
+/// anything else is denied, not read — a foreign document cannot widen
+/// it — and the denial is said here rather than discarded.
+fn took_and_denials(status: &serde_json::Value, repo_root: &Path) -> (Vec<Took>, Vec<String>) {
+    let mut denials: Vec<String> = Vec::new();
+    let took: Vec<Took> = proving_receipts(status)
+        .iter()
+        .filter_map(|(_, path)| {
+            match crate::read_scope::named_receipt_path(status, path, repo_root) {
+                Ok(path) => Some(path),
+                Err(gap) => {
+                    if !denials.contains(&gap.message) {
+                        denials.push(gap.message);
+                    }
+                    None
+                }
+            }
+        })
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|receipt| took_from(&receipt))
+        .collect();
+    (took, denials)
 }
 
 fn entries<'a>(status: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
@@ -1063,6 +1082,7 @@ fn gate_of(status: &serde_json::Value) -> Gate {
             .map(|ms| ms / 1000),
         took: None,
         conflict: status["conflict"].as_str().map(str::to_owned),
+        gaps: Vec::new(),
     }
 }
 
@@ -2464,6 +2484,44 @@ mod tests {
             all.contains("the review kept for work could not be read"),
             "{all}"
         );
+    }
+
+    /// Review finding (look): a receipt read the read-scope register denied
+    /// is said, never silently dropped. Mutation evidence: with the denials
+    /// discarded (the old `.ok()`), this test fails.
+    #[test]
+    fn a_denied_receipt_read_is_said_not_dropped() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let receipts = root.join(".sykli/receipts");
+        std::fs::create_dir_all(&receipts).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        // A receipt inside the registered locations, carrying a took fact.
+        std::fs::write(
+            receipts.join("abc.json"),
+            r#"{"started_at_ms": 1000, "tasks": [{"outcome": "passed", "started_at_ms": 1000, "duration_ms": 5000}]}"#,
+        )
+        .unwrap();
+        let inside = receipts.join("abc.json");
+        let inside = inside.to_str().unwrap();
+        // A foreign document naming a path outside the registered locations.
+        let outside = temp.path().join("outside.json");
+        std::fs::write(&outside, "{}").unwrap();
+        let outside = outside.to_str().unwrap();
+        let status = serde_json::json!({
+            "schema": "sykli-commit-status.v1",
+            "current": [
+                {"receipt": inside, "judgement": "verified", "started_at_ms": 1000},
+                {"receipt": outside, "judgement": "verified", "started_at_ms": 2000}
+            ]
+        });
+        let (took, denials) = took_and_denials(&status, &root);
+        assert_eq!(took, vec![Took::Seconds(5)], "{took:?}");
+        assert_eq!(denials.len(), 1, "{denials:?}");
+        assert!(denials[0].contains("read-scope register"), "{denials:?}");
+        // X-6: the said denial carries no path.
+        assert!(!denials[0].contains(outside), "{denials:?}");
+        assert!(!denials[0].contains(inside), "{denials:?}");
     }
 
     #[test]

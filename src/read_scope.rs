@@ -153,10 +153,31 @@ fn registered_receipt_location(path: &Path, repo_root: &Path) -> bool {
     let Ok(root) = repo_root.canonicalize() else {
         return false;
     };
+    // The clone's own store roots — the working copy and the common git
+    // dir, both resolved. A registered directory that resolves outside
+    // both authorizes nothing: the comparisons below resolve symlinks on
+    // both sides, so without this containment check a symlink from
+    // `.sykli/receipts` to an unrelated directory would widen the read to
+    // wherever it points (review finding: canonicalizing the allowlisted
+    // directory itself let such a link authorize reads outside the
+    // repository's registered stores).
+    let common = crate::work::git_dir_of(&root).map(|git_dir| crate::work::common_dir_of(&git_dir));
+    let in_stores = |dir: &Path| -> bool {
+        let Ok(dir) = dir.canonicalize() else {
+            return false;
+        };
+        dir.starts_with(&root)
+            || common
+                .as_ref()
+                .is_some_and(|common| dir.starts_with(common))
+    };
     // A single `*.json` file directly in `dir` (the parent check pins the
     // depth, so the name is one segment by construction; `.`/`..` and
     // separator-carrying names cannot appear as a file name here).
     let json_directly_in = |dir: PathBuf, prefix: &str| -> bool {
+        if !in_stores(&dir) {
+            return false;
+        }
         let Ok(dir) = dir.canonicalize() else {
             return false;
         };
@@ -172,7 +193,8 @@ fn registered_receipt_location(path: &Path, repo_root: &Path) -> bool {
     // The optional single receipt file, named exactly — and resolved, so a
     // link that would land the read outside `.sykli/` is denied like any
     // other escape.
-    if let Ok(dir) = dot_sykli.canonicalize()
+    if in_stores(&dot_sykli)
+        && let Ok(dir) = dot_sykli.canonicalize()
         && resolved.parent() == Some(dir.as_path())
         && resolved.file_name().and_then(|name| name.to_str()) == Some("receipt.json")
     {
@@ -185,9 +207,7 @@ fn registered_receipt_location(path: &Path, repo_root: &Path) -> bool {
     // keeps the clone-wide receipts and the runs' own kept copies. When it
     // cannot be resolved, those locations are simply not registered here —
     // fail-closed.
-    let Some(common) =
-        crate::work::git_dir_of(&root).map(|git_dir| crate::work::common_dir_of(&git_dir))
-    else {
+    let Some(common) = &common else {
         return false;
     };
     if json_directly_in(common.join("sykli").join("receipts"), "") {
@@ -196,6 +216,9 @@ fn registered_receipt_location(path: &Path, repo_root: &Path) -> bool {
     // The copy a run kept in its own directory: `rcpt_*.json` directly in
     // `<common>/sykli/runs/<run>/` — one run segment, one file segment.
     let runs = common.join("sykli").join("runs");
+    if !in_stores(&runs) {
+        return false;
+    }
     let Ok(runs) = runs.canonicalize() else {
         return false;
     };
@@ -319,6 +342,34 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// Review finding (look): a symlink from a registered directory to an
+    /// unrelated directory must not authorize reads outside the clone's own
+    /// stores — the containment check denies it even though the resolved
+    /// parent matches the resolved (linked) directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_registered_directory_does_not_widen_the_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".sykli")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.json"), "{}").unwrap();
+        // `.sykli/receipts` is a symlink to the unrelated directory.
+        std::os::unix::fs::symlink(&outside, root.join(".sykli/receipts")).unwrap();
+        let path = root.join(".sykli/receipts/secret.json");
+        let path = path.to_str().unwrap().to_string();
+        let status = serde_json::json!({
+            "schema": "sykli-commit-status.v1",
+            "current": [{"receipt": path, "judgement": "verified"}]
+        });
+        let denied = named_receipt_path(&status, &path, &root).unwrap_err();
+        assert_eq!(denied.kind, GapKind::Unavailable);
+        assert!(!denied.message.contains(&path), "{denied:?}");
+        assert_eq!(denied.scope, "read-scope-register");
     }
 
     /// Review finding (blocking): the three `toimija side` fingerprint stats
