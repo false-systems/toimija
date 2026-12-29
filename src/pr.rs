@@ -97,7 +97,9 @@ pub struct PrRecord {
     pub review: ReviewRecord,
     pub gate: GateState,
     pub ci: CiState,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Always serialized, empty included: a confirmed "nothing missing" must
+    /// stay distinguishable from an incomplete record (review round 8,
+    /// blocking — the empty list used to be dropped from the packet).
     pub missing: Vec<String>,
 }
 
@@ -238,13 +240,21 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
     let mut remotes: Vec<(String, String)> = Vec::new();
     let mut branch_remotes: Vec<(String, String)> = Vec::new();
     let mut unreadable: Option<String> = None;
-    for dir in [git_dir, common_dir].into_iter().flatten() {
+    let mut worktree_config = false;
+    // Git reads the common config first, then the worktree's own — and, only
+    // when extensions.worktreeConfig is set, config.worktree from the
+    // worktree's own git dir, whose values override the earlier files for
+    // the same key. Reading the same files in the same order keeps the scope
+    // the resolution gh itself makes (review round 8, blocking: ignoring
+    // config.worktree could scope the lookup to the wrong repository).
+    for dir in [common_dir, git_dir].into_iter().flatten() {
         let path = dir.join("config");
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let parsed = config_scope(&text);
-                remotes.extend(parsed.remotes);
-                branch_remotes.extend(parsed.branch_remotes);
+                worktree_config |= parsed.worktree_config;
+                upsert_all(&mut remotes, parsed.remotes);
+                upsert_all(&mut branch_remotes, parsed.branch_remotes);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -253,6 +263,44 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
                 }
             }
         }
+    }
+    if worktree_config {
+        // The extension is set, so git reads config.worktree; where the
+        // worktree's git dir cannot be named or the file cannot be read,
+        // the scope is unverifiable.
+        match git_dir {
+            Some(dir) => {
+                let path = dir.join("config.worktree");
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        let parsed = config_scope(&text);
+                        upsert_all(&mut remotes, parsed.remotes);
+                        upsert_all(&mut branch_remotes, parsed.branch_remotes);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        if unreadable.is_none() {
+                            unreadable =
+                                Some(format!("{} could not be read: {error}", path.display()));
+                        }
+                    }
+                }
+            }
+            None => {
+                if unreadable.is_none() {
+                    unreadable = Some(
+                        "extensions.worktreeConfig is set but the worktree's git dir cannot be named"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+    // Any config file that could not be read keeps the scope unverifiable:
+    // unknown WITHOUT asking `gh` — a read whose scope cannot be verified is
+    // not made at all (review round 8, blocking).
+    if let Some(why) = unreadable {
+        return GitHubRemote::Unknown(why);
     }
     // The scope every read is verified against: the remote the branch
     // tracks, else origin, else the first remote — the same resolution gh
@@ -270,10 +318,7 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
         })
         .or_else(|| remotes.first().map(|(name, _)| name.clone()));
     let Some(name) = scope_name else {
-        return match unreadable {
-            Some(why) => GitHubRemote::Unknown(why),
-            None => GitHubRemote::None,
-        };
+        return GitHubRemote::None;
     };
     let Some((_, url)) = remotes.iter().find(|(remote, _)| remote == &name) else {
         // The configured remote value is never echoed either: git allows it
@@ -285,12 +330,8 @@ fn github_remote(git_dir: Option<&Path>, common_dir: Option<&Path>, branch: &str
     };
     if !github_host(url) {
         // The scope remote is observed not to be GitHub: no GitHub PR scope
-        // for this branch — an observed absence, not a guess. An unreadable
-        // config alongside keeps it unknown.
-        return match unreadable {
-            Some(why) => GitHubRemote::Unknown(why),
-            None => GitHubRemote::None,
-        };
+        // for this branch — an observed absence, not a guess.
+        return GitHubRemote::None;
     }
     match owner_repo_of(url) {
         Some((owner, repo)) => GitHubRemote::Named { name, owner, repo },
@@ -311,12 +352,16 @@ struct ConfigScope {
     remotes: Vec<(String, String)>,
     /// (branch, remote name).
     branch_remotes: Vec<(String, String)>,
+    /// Whether the text sets extensions.worktreeConfig, which makes git read
+    /// config.worktree from the worktree's own git dir after these files.
+    worktree_config: bool,
 }
 
 fn config_scope(config: &str) -> ConfigScope {
     let mut scope = ConfigScope {
         remotes: Vec::new(),
         branch_remotes: Vec::new(),
+        worktree_config: false,
     };
     let mut section = String::new();
     for line in config.lines() {
@@ -346,8 +391,28 @@ fn config_scope(config: &str) -> ConfigScope {
                 .branch_remotes
                 .push((name.to_string(), value.to_string()));
         }
+        if section.eq_ignore_ascii_case("[extensions]")
+            && key.eq_ignore_ascii_case("worktreeConfig")
+            && matches!(
+                value.to_ascii_lowercase().as_str(),
+                "true" | "yes" | "on" | "1"
+            )
+        {
+            scope.worktree_config = true;
+        }
     }
     scope
+}
+
+/// Last value wins, as git reads its config files in order and a later file
+/// overrides an earlier one for the same key.
+fn upsert_all(into: &mut Vec<(String, String)>, entries: Vec<(String, String)>) {
+    for (key, value) in entries {
+        match into.iter_mut().find(|(k, _)| k == &key) {
+            Some(slot) => slot.1 = value,
+            None => into.push((key, value)),
+        }
+    }
 }
 
 /// Whether a url's host is exactly github.com — scp-like
@@ -1591,6 +1656,97 @@ mod tests {
             github_remote(Some(&git_dir), None, "work"),
             GitHubRemote::None
         ));
+    }
+
+    #[test]
+    fn the_worktree_config_is_honored_and_any_unreadable_config_blocks_the_ask() {
+        let temp = tempfile::tempdir().unwrap();
+        let git_dir = temp.path().join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let config = git_dir.join("config");
+
+        // extensions.worktreeConfig set: git reads config.worktree after the
+        // config files and its values override — the scope follows it
+        // (review round 8, blocking: ignoring config.worktree could scope
+        // the lookup to the wrong repository).
+        std::fs::write(
+            &config,
+            "[extensions]\n\tworktreeConfig = true\n\
+             [remote \"origin\"]\n\turl = git@github.com:someone-else/other.git\n\
+             [remote \"upstream\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        std::fs::write(
+            git_dir.join("config.worktree"),
+            "[branch \"work\"]\n\tremote = upstream\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, owner, repo } => {
+                assert_eq!(name, "upstream");
+                assert_eq!(
+                    (owner.as_str(), repo.as_str()),
+                    ("false-systems", "toimija")
+                );
+            }
+            other => panic!("expected the config.worktree scope, got {other:?}"),
+        }
+        // Without the extension git ignores config.worktree, and so does
+        // this read: the branch remote written there must not leak in.
+        std::fs::write(
+            &config,
+            "[remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        match github_remote(Some(&git_dir), None, "work") {
+            GitHubRemote::Named { name, .. } => assert_eq!(name, "origin"),
+            other => panic!("expected origin, got {other:?}"),
+        }
+        // A readable GitHub remote beside an UNREADABLE config file is still
+        // unknown — no gh read is made while any config file cannot be read
+        // (review round 8, blocking): a directory where the config file
+        // should be cannot be read as one.
+        let common = temp.path().join("common");
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::write(
+            common.join("config"),
+            "[remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        let broken = temp.path().join("broken");
+        std::fs::create_dir_all(broken.join("config")).unwrap();
+        assert!(matches!(
+            github_remote(Some(&broken), Some(&common), "work"),
+            GitHubRemote::Unknown(_)
+        ));
+        // The same when config.worktree itself cannot be read while the
+        // extension is set.
+        std::fs::write(
+            &config,
+            "[extensions]\n\tworktreeConfig = true\n\
+             [remote \"origin\"]\n\turl = git@github.com:false-systems/toimija.git\n",
+        )
+        .unwrap();
+        std::fs::remove_file(git_dir.join("config.worktree")).unwrap();
+        std::fs::create_dir_all(git_dir.join("config.worktree")).unwrap();
+        assert!(matches!(
+            github_remote(Some(&git_dir), None, "work"),
+            GitHubRemote::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn an_empty_missing_list_is_still_serialized() {
+        // Review round 8, blocking: the packet keeps "missing": [] so a
+        // confirmed nothing-missing stays distinguishable from an
+        // incomplete record downstream.
+        let value: serde_json::Value =
+            serde_json::from_str(&record_json("fresh", r#""fine""#, "proven", "green", "[]"))
+                .unwrap();
+        let record = record_from(&value, 332).expect("the record parses");
+        assert!(record.missing.is_empty());
+        let serialized = serde_json::to_value(&record).unwrap();
+        assert_eq!(serialized["missing"], serde_json::json!([]));
     }
 
     #[test]

@@ -96,9 +96,12 @@ different default repository and display another repository's review, gate and C
 PR; a sykli that does not know `--pr` or `--remote` fails the read, which reads as unknown.
 Only PRs whose head repository matches that remote are displayed — a fork's PR with the same
 branch name is silent absence, and a listed PR whose head repository gh did not name is
-unknown, never displayed. A config that cannot be read, a scope remote that is not
-GitHub-with-a-parseable-url, says unknown **without** asking `gh` when the scope cannot be
-verified: such a read is not made. Raw remote urls and configured remote values are never
+unknown, never displayed. The config files are read in git's own order — the common config,
+the worktree's own, then `config.worktree` where `extensions.worktreeConfig` is set, later
+files overriding earlier ones for the same key — and **any** config file that cannot be read
+says unknown **without** asking `gh`: the scope is unverifiable while a file cannot be read,
+so such a read is not made. A scope remote that is not GitHub-with-a-parseable-url is silent
+absence. Raw remote urls and configured remote values are never
 echoed into diagnostics — they can carry embedded credentials. An all-numeric owner
 (`https://github.com/12345/repo.git`) is parsed as an owner, never mistaken for a port.
 
@@ -111,7 +114,9 @@ Adjacently tagged: `{"state": "open", "detail": {...}}` or `{"state": "unknown",
 - The record is a validated `sykli-status-pr.v1` document (contract owned by sykli; see
   `fixtures/sykli-status-pr.v1.fixture.PROVENANCE.md` for the assumptions this consumer made
   and the re-alignment against the producer's in-progress code): `{head?, review: {state,
-  level?, blocking?, look?}, gate, ci, missing[]}` with `review.state` ∈
+  level?, blocking?, look?}, gate, ci, missing[]}` — `missing` is always present, empty
+  included, so a confirmed nothing-missing stays distinguishable from an incomplete record —
+  with `review.state` ∈
   `fresh|stale|unreviewed|unreadable|no-evidence|unknown` (`no-evidence` — a kept review
   whose reviewer evidence is unproven — reads as `unreadable`), `level` ∈
   `fine|look|blocking` displayed **only** from a `fresh` review, `gate` ∈

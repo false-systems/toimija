@@ -83,7 +83,7 @@ so a reviewer can judge them):
   the spec's rule 1, and consistent with toimija's graph vocabulary, where a
   stale review shows no level.
 
-Consumer-side read scope (review rounds 1–4):
+Consumer-side read scope (review rounds 1–8):
 
 - `gh` is asked only where a `[remote "..."]` section's url has host exactly
   github.com with a parseable owner/repository; a submodule or `insteadOf`
@@ -118,6 +118,16 @@ Consumer-side read scope (review rounds 1–4):
   default repository and display another repository's review, gate and CI
   against this PR (review round 4, blocking). A sykli that does not know
   `--pr` or `--remote` fails the read, which reads as unknown — fail-closed.
+- The config files are read in git's own order — common config, worktree
+  config, then `config.worktree` where `extensions.worktreeConfig` is set,
+  later files overriding earlier ones for the same key (review round 8,
+  blocking: ignoring `config.worktree` could scope the lookup to the wrong
+  repository). ANY config file that cannot be read makes the scope
+  unverifiable: unknown WITHOUT asking `gh`, even beside a readable GitHub
+  remote (review round 8, blocking).
+- The packet record always serializes `missing`, empty included, so a
+  confirmed nothing-missing stays distinguishable from an incomplete record
+  downstream (review round 8, blocking).
 
 ## Note for the main agent
 

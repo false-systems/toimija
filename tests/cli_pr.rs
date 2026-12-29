@@ -43,17 +43,20 @@ fn repo(root: &Path, github_remote: bool) -> PathBuf {
     repo
 }
 
-/// A fake tool first on PATH: it logs its argv (one per line) to
-/// `<bin>/<name>-args`, writes `<bin>/<name>-stderr` to stderr where that
-/// file exists, exits with the contents of `<bin>/<name>-exit` where that
-/// file exists, and otherwise prints `<bin>/<name>-answer`.
+/// A fake tool first on PATH: it APPENDS each invocation's argv to
+/// `<bin>/<name>-args` — one argument per line, then a line holding only the
+/// record-separator byte \x1e — so a test asserting exactly one read also
+/// fails on a duplicate call (review round 8, look: the log used to be
+/// overwritten per call). It writes `<bin>/<name>-stderr` to stderr where
+/// that file exists, exits with the contents of `<bin>/<name>-exit` where
+/// that file exists, and otherwise prints `<bin>/<name>-answer`.
 fn stub_tool(bin: &Path, name: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let script = bin.join(name);
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\ndir=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$dir/{name}-args\"\n\
+            "#!/bin/sh\ndir=$(dirname \"$0\")\n{{ printf '%s\\n' \"$@\"; printf '\\036\\n'; }} >> \"$dir/{name}-args\"\n\
              [ -f \"$dir/{name}-stderr\" ] && cat \"$dir/{name}-stderr\" >&2\n\
              [ -f \"$dir/{name}-exit\" ] && exit \"$(cat \"$dir/{name}-exit\")\"\n\
              cat \"$dir/{name}-answer\"\n"
@@ -102,11 +105,24 @@ fn toimija(root: &Path, repo: &Path, bin: &Path, args: &[&str]) -> std::process:
         .unwrap()
 }
 
-/// The argv a stub logged, one argument per line.
-fn logged_args(bin: &Path, name: &str) -> Option<Vec<String>> {
-    fs::read_to_string(bin.join(format!("{name}-args")))
-        .ok()
-        .map(|text| text.lines().map(str::to_string).collect())
+/// Every invocation a stub logged, in order: one inner vec of arguments per
+/// call, split on the record-separator line the stub appends after each
+/// call. `None` where the tool was never started.
+fn logged_args(bin: &Path, name: &str) -> Option<Vec<Vec<String>>> {
+    let text = fs::read_to_string(bin.join(format!("{name}-args"))).ok()?;
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line == "\u{1e}" {
+            calls.push(std::mem::take(&mut current));
+        } else {
+            current.push(line.to_string());
+        }
+    }
+    if !current.is_empty() {
+        calls.push(current);
+    }
+    Some(calls)
 }
 
 /// The open-PR answer of the fake `gh`, for PR 332 on `feat/pr-context`,
@@ -161,7 +177,7 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
     // for the PR that was found.
     assert_eq!(
         logged_args(&bin, "gh"),
-        Some(vec![
+        Some(vec![vec![
             "pr".to_string(),
             "list".to_string(),
             "--head".to_string(),
@@ -174,18 +190,18 @@ fn the_open_pr_block_renders_from_one_bounded_gh_and_one_bounded_sykli_read() {
             "github.com/false-systems/toimija".to_string(),
             "--json".to_string(),
             "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
-        ])
+        ]])
     );
     assert_eq!(
         logged_args(&bin, "sykli"),
-        Some(vec![
+        Some(vec![vec![
             "status".to_string(),
             "--pr".to_string(),
             "332".to_string(),
             "--json".to_string(),
             "--remote".to_string(),
             "origin".to_string()
-        ])
+        ]])
     );
 
     // The JSON packet carries the same block, in the contract's shape.
@@ -257,7 +273,7 @@ fn the_reads_are_pinned_to_the_branchs_remote_name_not_origin() {
 
     assert_eq!(
         logged_args(&bin, "gh"),
-        Some(vec![
+        Some(vec![vec![
             "pr".to_string(),
             "list".to_string(),
             "--head".to_string(),
@@ -270,18 +286,44 @@ fn the_reads_are_pinned_to_the_branchs_remote_name_not_origin() {
             "github.com/false-systems/toimija".to_string(),
             "--json".to_string(),
             "number,title,state,url,headRefName,headRepositoryOwner,headRepository".to_string(),
-        ])
+        ]])
     );
     assert_eq!(
         logged_args(&bin, "sykli"),
-        Some(vec![
+        Some(vec![vec![
             "status".to_string(),
             "--pr".to_string(),
             "332".to_string(),
             "--json".to_string(),
             "--remote".to_string(),
             "upstream".to_string()
-        ])
+        ]])
+    );
+}
+
+/// Review round 8, look: the stub log records EVERY invocation, so a
+/// duplicate read cannot hide behind the last one — two `enter` runs
+/// against the same stub bin log two gh calls and two sykli calls, and the
+/// exactly-one-read assertions above fail the moment a second call appears.
+#[cfg(unix)]
+#[test]
+fn the_stub_log_records_every_invocation_not_just_the_last() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repo(temp.path(), true);
+    let bin = stub_bin(temp.path(), GH_ONE_PR, Some(&fixture()));
+    for _ in 0..2 {
+        let output = toimija(temp.path(), &repo, &bin, &["enter"]);
+        assert_eq!(output.status.code(), Some(0));
+    }
+    let gh_calls = logged_args(&bin, "gh").expect("gh was asked");
+    assert_eq!(gh_calls.len(), 2, "two enters, two gh reads: {gh_calls:?}");
+    assert_eq!(
+        logged_args(&bin, "sykli").map(|calls| calls.len()),
+        Some(2),
+        "two enters, two sykli reads"
     );
 }
 
