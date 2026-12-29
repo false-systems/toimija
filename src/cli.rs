@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use tracing::{info, info_span, warn};
 
-use crate::command::{CommandRunner, ProcessCommandRunner};
+use crate::command::{BoundedCommandRunner, CommandRunner, ProcessCommandRunner};
 use crate::config::{self, RepoConfig};
 use crate::context;
 use crate::error::ToimijaError;
@@ -1759,11 +1759,18 @@ fn run_side(args: SideArgs) -> Result<i32> {
             follow,
         ) {
             Ok((program, arguments)) => {
-                let status = std::process::Command::new(&program)
-                    .args(&arguments)
-                    .status()
+                // Bounded like the pane's other tool children (PR #330
+                // follow-up, owner item 4): an opener that does not answer
+                // within the deadline is killed, reaped and said — never a
+                // hang. `Path::new(".")` is the directory the opener would
+                // inherit today; its output, far under the cap, is captured
+                // rather than inherited.
+                let args: Vec<&str> = arguments.iter().map(String::as_str).collect();
+                let output = BoundedCommandRunner
+                    .run(std::path::Path::new("."), &program, &args)
                     .with_context(|| format!("{program} could not be run"))?;
-                if !status.success() {
+                let status = output.status;
+                if status != 0 {
                     anyhow::bail!(
                         "{program} did not open the pane ({status}). Open a split yourself and \
                          run `toimija side` in it"
